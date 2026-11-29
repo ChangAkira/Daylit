@@ -81,7 +81,7 @@
             android:exported="false"
             android:label="@string/confirm_title"
             android:theme="@style/Theme.PHOTOSMANAGER"
-            android:taskAffinity="com.example.photosmanager.confirm"
+            android:taskAffinity="com.changakira.daylit.confirm"
             android:excludeFromRecents="true"
             android:launchMode="standard" />
         

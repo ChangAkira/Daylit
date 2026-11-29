@@ -15,17 +15,17 @@ val keystoreProperties = Properties().apply {
 }
 
 android {
-    namespace = "com.example.photosmanager"
+    namespace = "com.changakira.daylit"
     compileSdk {
         version = release(36)
     }
 
     defaultConfig {
-        applicationId = "com.example.photosmanager"
+        applicationId = "com.changakira.daylit"
         minSdk = 24
         targetSdk = 36
-        versionCode = 17
-        versionName = "1.16"
+        versionCode = 18
+        versionName = "1.17"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

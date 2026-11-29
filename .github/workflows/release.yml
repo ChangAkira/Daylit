@@ -9,7 +9,7 @@ on:
       tag_name:
         description: 'Release tag name (e.g. v1.14)'
         required: true
-        default: 'v1.16'
+        default: 'v1.17'
 
 permissions:
   contents: write
@@ -59,7 +59,7 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -alias "$KEY_ALIAS" \
               -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
-              -dname "CN=PhotosManagerNext, OU=Release, O=ChangAkira, L=Beijing, ST=Beijing, C=CN"
+              -dname "CN=Daylit, OU=Release, O=ChangAkira, L=Beijing, ST=Beijing, C=CN"
           fi
           printf 'storeFile=keystore/photosmanager-next-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
             "$STORE_PASS" "$KEY_ALIAS" "$KEY_PASS" > keystore.properties
@@ -90,10 +90,10 @@ jobs:
         run: |
           TAG="${{ steps.apk.outputs.tag }}"
           APK_OUT="${{ steps.apk.outputs.apk_path }}"
-          TITLE="${TAG} 见光（Daylit）全新更名与图标重绘"
+          TITLE="${TAG} 正式启用独立包名 com.changakira.daylit"
           NOTES_FILE="docs/RELEASE_NOTES.md"
           if [ ! -f "$NOTES_FILE" ]; then
-            echo "PhotosManagerNext ${TAG}" > /tmp/release_notes.md
+            echo "Daylit ${TAG}" > /tmp/release_notes.md
             NOTES_FILE="/tmp/release_notes.md"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then

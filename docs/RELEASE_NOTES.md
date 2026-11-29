@@ -1,4 +1,4 @@
-### 本次更新（v1.16）
-- **应用正式更名为「见光」（英文名 `Daylit`）**：更新应用显示名称、文档与发布产物命名；底层包名（`com.example.photosmanager`）保持不变，老用户可直接覆盖升级。
-- **全新应用图标**：围绕「见光」意象重绘暖砂米白风格图标（倾斜相片卡片 + 晨曦暖阳与光束），同步补齐 Android 8+ 自适应图标、Android 13+ 单色主题图标、通知栏矢量小图标与多分辨率旧版图标。
-- **全自动官方签名发布**：本版本起由 GitHub Actions 直接读取加密签名 Secrets 自动完成官方密钥（`photosmanager-release`，SHA-256 `A0:3F:3E:E2:...ED:F4`）签名与校验。
+### 本次更新（v1.17）
+- **正式切换独立包名**：应用 `applicationId` 与代码命名空间统一迁移为 `com.changakira.daylit`，项目名同步更新为 `Daylit`，与同系列项目命名保持一致。
+- **更新入口同步新仓库地址**：关于页「检查更新」链接直接指向 `https://github.com/ChangAkira/Daylit/releases`。
+- **安装说明**：由于本版本更换了包名，安装后将作为独立应用存在（不会覆盖旧包名 `com.example.photosmanager` 的版本）；配置好相册与权限后可直接卸载旧版本，后续 `Daylit` 新版均支持直接覆盖升级。

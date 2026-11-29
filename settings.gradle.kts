@@ -19,6 +19,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PHOTOSMANAGER"
+rootProject.name = "Daylit"
 include(":app")
  
