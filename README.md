@@ -13,6 +13,19 @@
 
 ---
 
+## 界面预览
+
+<div align="center">
+  <table>
+    <tr>
+      <td align="center"><img src="docs/screenshots/floating.jpg" width="200" alt="亮屏浮层整理"/><br/><sub>亮屏浮层</sub></td>
+      <td align="center"><img src="docs/screenshots/confirm.jpg" width="200" alt="确认整理"/><br/><sub>确认整理</sub></td>
+      <td align="center"><img src="docs/screenshots/settings.jpg" width="200" alt="个性设置"/><br/><sub>个性设置</sub></td>
+      <td align="center"><img src="docs/screenshots/home.jpg" width="200" alt="应用主页"/><br/><sub>应用主页</sub></td>
+    </tr>
+  </table>
+</div>
+
 ## 核心功能
 
 - **亮屏即整理**：每次点亮屏幕弹出底部整理卡片，随机展示设定张数（3 / 5 / 8 / 10 / 15 / 20）的未整理照片，支持左右拖动切图与顶部下拉关闭。
