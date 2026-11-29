@@ -9,7 +9,7 @@ on:
       tag_name:
         description: 'Release tag name (e.g. v1.14)'
         required: true
-        default: 'v1.15'
+        default: 'v1.16'
 
 permissions:
   contents: write
@@ -76,10 +76,10 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          APK_OUT="PhotosManagerNext-${TAG}.apk"
+          APK_OUT="Daylit-${TAG}.apk"
           cp "$APK_SRC" "$APK_OUT"
           APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --verbose "$APK_OUT"
+          "$APKSIGNER" verify --verbose --print-certs "$APK_OUT"
           ls -lh "$APK_OUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "apk_path=${APK_OUT}" >> "$GITHUB_OUTPUT"
@@ -90,7 +90,7 @@ jobs:
         run: |
           TAG="${{ steps.apk.outputs.tag }}"
           APK_OUT="${{ steps.apk.outputs.apk_path }}"
-          TITLE="${TAG} 体验细节优化与统一签名"
+          TITLE="${TAG} 见光（Daylit）全新更名与图标重绘"
           NOTES_FILE="docs/RELEASE_NOTES.md"
           if [ ! -f "$NOTES_FILE" ]; then
             echo "PhotosManagerNext ${TAG}" > /tmp/release_notes.md
