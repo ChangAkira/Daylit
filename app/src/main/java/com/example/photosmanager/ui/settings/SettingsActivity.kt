@@ -7,6 +7,19 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,9 +35,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,7 +49,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -45,6 +60,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -67,6 +84,7 @@ import com.example.photosmanager.ui.components.PaletteCard
 import com.example.photosmanager.ui.components.SectionDivider
 import com.example.photosmanager.ui.components.SectionTitle
 import com.example.photosmanager.ui.components.SettingRow
+import com.example.photosmanager.ui.components.pressScale
 import com.example.photosmanager.ui.onboarding.OnboardingActivity
 import com.example.photosmanager.ui.theme.PHOTOSMANAGERTheme
 import com.example.photosmanager.ui.theme.Palette
@@ -79,8 +97,6 @@ import java.util.Locale
 /**
  * 设置页五块，和孪生项目 ScreenshotBye 的分卡方式一致：
  * ① 启用服务（独立一卡，只有一个开关行）②旋钮 ③无感删除 ④免打扰时段 ⑤主题颜色 + 次级入口。
- * 次级页面（相册、使用引导、关于）收进最后一张卡，免得几十本相册把开关和旋钮挤出首屏。
- * ③ 只在 Android 11 及以上出现——那一版以下没有「所有文件访问」，本来也不弹确认框。
  */
 class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -100,8 +116,6 @@ fun SettingsScreen(onBack: () -> Unit) {
     val preferencesRepository = remember { PreferencesRepository(context) }
     val scope = rememberCoroutineScope()
 
-    // 全部直接订阅 DataStore：从相册次级页面返回、换主题之后，这一页要立刻反映最新值，
-    // 之前手动记一份 var 的写法会留下过期状态。
     val photosPerSession by preferencesRepository.photosPerSession
         .collectAsState(initial = PreferencesRepository.DEFAULT_PHOTOS_PER_SESSION)
     val nearbyCount by preferencesRepository.nearbyPhotosCount
@@ -117,8 +131,6 @@ fun SettingsScreen(onBack: () -> Unit) {
     val enabledAlbums by preferencesRepository.enabledAlbums
         .collectAsState(initial = emptySet())
 
-    // 「无感删除」读的是系统里的实测状态，不进 DataStore：用户在系统授权页可能开、可能关、
-    // 也可能原样返回，所以每次回到本页（ON_RESUME）重新问一次，别停在进页时那个旧读数上。
     var allFilesGranted by remember {
         mutableStateOf(PermissionHelper.canDeleteWithoutConfirm(context))
     }
@@ -175,12 +187,12 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            // ② 两个旋钮并排：可选值就那几档，摊成一圈数字比连续滑块好点
+            // ② 两个旋钮并排
             item {
-                PaletteCard(contentPadding = PaddingValues(horizontal = 2.dp, vertical = 12.dp)) {
+                PaletteCard(contentPadding = PaddingValues(horizontal = 2.dp, vertical = 14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         DetentDial(
                             label = stringResource(R.string.dial_session),
@@ -206,14 +218,13 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            // ③ 无感删除：授了「所有文件访问」就跳过系统确认弹窗。Android 11 以下没有这一项，整卡不出现
+            // ③ 无感删除（Android 11+）
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                 item {
                     var showCostDialog by remember { mutableStateOf(false) }
                     PaletteCard {
                         SettingRow(
                             label = stringResource(R.string.settings_all_files),
-                            // 感叹号只管说明代价，整行点进去才是系统授权页——两件事别挤在同一次点击里
                             labelExtra = {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_warning),
@@ -227,8 +238,6 @@ fun SettingsScreen(onBack: () -> Unit) {
                                         .padding(4.dp)
                                 )
                             },
-                            // 行尾只承诺这一项权限真正改变的东西：不弹系统确认框。
-                            // 原件去哪了由系统定，而三方应用查不到答案，所以这里一个字都不提回收站。
                             value = stringResource(
                                 if (allFilesGranted) R.string.settings_all_files_on
                                 else R.string.settings_all_files_off
@@ -256,7 +265,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            // ④ 免打扰时段：只管"下一次亮屏要不要浮出来"
+            // ④ 免打扰时段（展开/收起带流畅动画）
             item {
                 PaletteCard {
                     SettingRow(
@@ -270,43 +279,54 @@ fun SettingsScreen(onBack: () -> Unit) {
                             )
                         }
                     )
-                    if (dndEnabled) {
-                        SectionDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            DndTimeField(
-                                captionRes = R.string.dnd_start,
-                                minute = dndStart,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    pickTime(context, dndStart) { hour, minute ->
-                                        scope.launch {
-                                            preferencesRepository.setDndStartMinute(hour * 60 + minute)
+                    AnimatedVisibility(
+                        visible = dndEnabled,
+                        enter = expandVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) + fadeIn(tween(200)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                        Column {
+                            SectionDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                DndTimeField(
+                                    captionRes = R.string.dnd_start,
+                                    minute = dndStart,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        pickTime(context, dndStart) { hour, minute ->
+                                            scope.launch {
+                                                preferencesRepository.setDndStartMinute(hour * 60 + minute)
+                                            }
                                         }
                                     }
-                                }
-                            )
-                            Text(
-                                text = "—",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.outline
-                            )
-                            DndTimeField(
-                                captionRes = R.string.dnd_end,
-                                minute = dndEnd,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    pickTime(context, dndEnd) { hour, minute ->
-                                        scope.launch {
-                                            preferencesRepository.setDndEndMinute(hour * 60 + minute)
+                                )
+                                Text(
+                                    text = "—",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.outline
+                                )
+                                DndTimeField(
+                                    captionRes = R.string.dnd_end,
+                                    minute = dndEnd,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        pickTime(context, dndEnd) { hour, minute ->
+                                            scope.launch {
+                                                preferencesRepository.setDndEndMinute(hour * 60 + minute)
+                                            }
                                         }
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                 }
@@ -320,7 +340,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         PaletteCatalog.ordered.forEach { palette ->
                             ThemeSwatch(
@@ -332,9 +352,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                             )
                         }
                     }
-
                     SectionDivider(verticalMargin = 8.dp)
-
                     SettingRow(
                         label = stringResource(R.string.main_open_guide),
                         onClick = {
@@ -361,10 +379,6 @@ fun SettingsScreen(onBack: () -> Unit) {
     }
 }
 
-/**
- * 打开「启用服务」只启动一个前台服务：亮屏的广播接收器在它里面，整理界面是它拉起来的普通服务。
- * 以前这里同时 startForegroundService 三个，通知栏就多三条，用户看到的是一模一样的应用名重复三遍。
- */
 private fun startServices(context: Context) {
     val intent = Intent(context, BackgroundService::class.java)
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -382,8 +396,7 @@ private fun stopServices(context: Context) {
 }
 
 /**
- * 一个色块代表一套配色：只有选中那个带同色粗环，其余是细细的 outline 环，
- * 和 ScreenshotBye 的 swatchView 一样。环比色块大 10dp，点起来是一整块 40dp。
+ * 主题色块：选中时外环柔和加粗上色、色块微弹并淡入对勾图标。
  */
 @Composable
 private fun ThemeSwatch(
@@ -392,15 +405,34 @@ private fun ThemeSwatch(
     onClick: () -> Unit
 ) {
     val name = stringResource(palette.nameRes)
-    val ringColor = if (isSelected) palette.swatch else MaterialTheme.colorScheme.outline
-    val ringWidth = if (isSelected) 3.dp else 1.5.dp
+    val interactionSource = remember { MutableInteractionSource() }
+    val ringColor by animateColorAsState(
+        targetValue = if (isSelected) palette.swatch else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+        animationSpec = tween(220),
+        label = "swatchRingColor"
+    )
+    val ringWidth by animateDpAsState(
+        targetValue = if (isSelected) 2.5.dp else 1.25.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "swatchRingWidth"
+    )
+    val innerScale by animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0.92f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "swatchInnerScale"
+    )
+
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(42.dp)
+            .pressScale(interactionSource, pressedScale = 0.90f)
             .clip(CircleShape)
             .border(ringWidth, ringColor, CircleShape)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
@@ -414,9 +446,32 @@ private fun ThemeSwatch(
         Box(
             modifier = Modifier
                 .size(30.dp)
+                .graphicsLayer {
+                    scaleX = innerScale
+                    scaleY = innerScale
+                }
                 .clip(CircleShape)
-                .background(palette.swatch)
-        )
+                .background(palette.swatch),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = isSelected,
+                enter = scaleIn(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                ) + fadeIn(tween(150)),
+                exit = scaleOut(tween(120)) + fadeOut(tween(120))
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
     }
 }
 
@@ -430,11 +485,10 @@ private fun DndTimeField(
 ) {
     val caption = stringResource(captionRes)
     val clockText = formatMinute(minute)
-    // semantics 里不能调 stringResource（不是组合作用域），先在这里取好
     val description = stringResource(R.string.dnd_time_desc, caption, clockText)
     Column(
         modifier = modifier
-            .clip(MaterialTheme.shapes.small)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .semantics { contentDescription = description }
             .padding(vertical = 8.dp),
@@ -453,7 +507,6 @@ private fun DndTimeField(
     }
 }
 
-/** 时间戳读法："开始 22:00"，给读屏用 */
 private fun formatMinute(minute: Int): String =
     String.format(Locale.US, "%02d:%02d", minute / 60, minute % 60)
 

@@ -9,9 +9,16 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,13 +28,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.rememberAsyncImagePainter
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.photosmanager.ui.components.pressScale
 import com.example.photosmanager.R
 import com.example.photosmanager.data.model.PendingMove
 import com.example.photosmanager.data.repository.PhotoRepository
@@ -347,47 +359,85 @@ fun ConfirmActionsScreen(
             stringResource(R.string.confirm_delete_n, selectedDeletes.size)
     }
 
+    val confirmBgColor by animateColorAsState(
+        targetValue = if (selectedDeletes.isNotEmpty()) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.primary
+        },
+        animationSpec = tween(220),
+        label = "confirmBgColor"
+    )
+    val confirmFgColor by animateColorAsState(
+        targetValue = if (selectedDeletes.isNotEmpty()) {
+            MaterialTheme.colorScheme.onError
+        } else {
+            MaterialTheme.colorScheme.onPrimary
+        },
+        animationSpec = tween(220),
+        label = "confirmFgColor"
+    )
+
     Scaffold(
         topBar = {
             TopAppBar(title = { Text(titleText) })
         },
         bottomBar = {
-            BottomAppBar {
+            BottomAppBar(
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val cancelInteraction = remember { MutableInteractionSource() }
                     OutlinedButton(
                         onClick = onCancel,
                         enabled = !isProcessing,
-                        modifier = Modifier.weight(1f)
+                        interactionSource = cancelInteraction,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .pressScale(cancelInteraction)
                     ) {
                         Text(stringResource(R.string.confirm_cancel))
                     }
+                    val confirmInteraction = remember { MutableInteractionSource() }
                     Button(
                         onClick = {
                             val chosenDeletes = photosToDelete.filter { it in selectedDeletes }
                             val chosenMoves = photosToMove.filter { it.uri in selectedMoveUris }
                             onConfirm(chosenDeletes, chosenMoves)
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .pressScale(confirmInteraction),
+                        interactionSource = confirmInteraction,
                         enabled = !isProcessing && totalSelected > 0,
-                        colors = if (selectedDeletes.isNotEmpty()) {
-                            ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                        } else {
-                            ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                        }
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = confirmBgColor,
+                            contentColor = confirmFgColor
+                        )
                     ) {
-                        if (isProcessing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        } else {
-                            Text(confirmButtonText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        AnimatedContent(
+                            targetState = isProcessing to confirmButtonText,
+                            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                            label = "confirmBtnContent"
+                        ) { (processing, label) ->
+                            if (processing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = confirmFgColor
+                                )
+                            } else {
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
@@ -397,15 +447,16 @@ fun ConfirmActionsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(padding),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (hasMoves) {
                 item(key = "section_moves") {
-                    Text(
+                    ConfirmSectionHeader(
                         text = stringResource(R.string.confirm_section_move, selectedMoveUris.size),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
                 items(photosToMove, key = { "move_${it.uri}" }) { pendingMove ->
@@ -413,6 +464,7 @@ fun ConfirmActionsScreen(
                         pendingMove = pendingMove,
                         isSelected = pendingMove.uri in selectedMoveUris,
                         enabled = !isProcessing,
+                        modifier = Modifier.animateItem(),
                         onToggle = {
                             selectedMoveUris = if (pendingMove.uri in selectedMoveUris) {
                                 selectedMoveUris - pendingMove.uri
@@ -427,16 +479,16 @@ fun ConfirmActionsScreen(
             if (hasDeletes) {
                 if (hasMoves) {
                     item(key = "section_divider") {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        )
                     }
-                }
-                if (hasMoves) {
                     item(key = "section_deletes") {
-                        Text(
+                        ConfirmSectionHeader(
                             text = stringResource(R.string.confirm_section_delete, selectedDeletes.size),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer
                         )
                     }
                 }
@@ -445,6 +497,7 @@ fun ConfirmActionsScreen(
                         uri = uri,
                         isSelected = selectedDeletes.contains(uri),
                         enabled = !isProcessing,
+                        modifier = Modifier.animateItem(),
                         onToggle = {
                             selectedDeletes = if (selectedDeletes.contains(uri)) {
                                 selectedDeletes - uri
@@ -460,61 +513,123 @@ fun ConfirmActionsScreen(
 }
 
 @Composable
-fun PhotoMoveItem(
-    pendingMove: PendingMove,
-    isSelected: Boolean,
-    enabled: Boolean = true,
-    onToggle: () -> Unit
+private fun ConfirmSectionHeader(
+    text: String,
+    containerColor: Color,
+    contentColor: Color
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onToggle)
-            .heightIn(min = ThumbnailSize + 16.dp)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Image(
-            painter = rememberAsyncImagePainter(Uri.parse(pendingMove.uri)),
-            contentDescription = stringResource(R.string.dialog_preview),
-            modifier = Modifier
-                .size(ThumbnailSize)
-                .clip(RoundedCornerShape(4.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentScale = ContentScale.Crop
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 12.dp)
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = containerColor
         ) {
             Text(
-                text = pendingMove.displayName.ifBlank {
-                    Uri.parse(pendingMove.uri).lastPathSegment ?: pendingMove.uri
-                },
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = stringResource(
-                    R.string.confirm_move_route,
-                    pendingMove.sourceAlbum,
-                    pendingMove.target.albumName
-                ),
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = contentColor,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
             )
         }
-        Checkbox(
-            checked = isSelected,
-            enabled = enabled,
-            onCheckedChange = { onToggle() }
-        )
+    }
+}
+
+@Composable
+fun PhotoMoveItem(
+    pendingMove: PendingMove,
+    isSelected: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onToggle: () -> Unit
+) {
+    val context = LocalContext.current
+    val itemAlpha by animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0.48f,
+        animationSpec = tween(180),
+        label = "moveItemAlpha"
+    )
+    val rowBg by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.surface
+        else Color.Transparent,
+        animationSpec = tween(180),
+        label = "moveRowBg"
+    )
+    val imageRequest = remember(pendingMove.uri, context) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(pendingMove.uri))
+            .crossfade(180)
+            .build()
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = rowBg
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled, onClick = onToggle)
+                .heightIn(min = ThumbnailSize + 16.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = stringResource(R.string.dialog_preview),
+                modifier = Modifier
+                    .size(ThumbnailSize)
+                    .graphicsLayer { alpha = itemAlpha }
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentScale = ContentScale.Crop
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .graphicsLayer { alpha = itemAlpha }
+                    .padding(horizontal = 12.dp)
+            ) {
+                Text(
+                    text = pendingMove.displayName.ifBlank {
+                        Uri.parse(pendingMove.uri).lastPathSegment ?: pendingMove.uri
+                    },
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.confirm_move_route,
+                            pendingMove.sourceAlbum,
+                            pendingMove.target.albumName
+                        ),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Checkbox(
+                checked = isSelected,
+                enabled = enabled,
+                onCheckedChange = { onToggle() }
+            )
+        }
     }
 }
 
@@ -523,39 +638,68 @@ fun PhotoDeleteItem(
     uri: String,
     isSelected: Boolean,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     onToggle: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onToggle)
-            .heightIn(min = ThumbnailSize + 16.dp)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val context = LocalContext.current
+    val itemAlpha by animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0.48f,
+        animationSpec = tween(180),
+        label = "deleteItemAlpha"
+    )
+    val rowBg by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.surface
+        else Color.Transparent,
+        animationSpec = tween(180),
+        label = "deleteRowBg"
+    )
+    val imageRequest = remember(uri, context) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(uri))
+            .crossfade(180)
+            .build()
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = rowBg
     ) {
-        Image(
-            painter = rememberAsyncImagePainter(Uri.parse(uri)),
-            contentDescription = stringResource(R.string.dialog_preview),
+        Row(
             modifier = Modifier
-                .size(ThumbnailSize)
-                .clip(RoundedCornerShape(4.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentScale = ContentScale.Crop
-        )
-        Text(
-            text = Uri.parse(uri).lastPathSegment ?: uri,
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 12.dp),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        Checkbox(
-            checked = isSelected,
-            enabled = enabled,
-            onCheckedChange = { onToggle() }
-        )
+                .fillMaxWidth()
+                .clickable(enabled = enabled, onClick = onToggle)
+                .heightIn(min = ThumbnailSize + 16.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = stringResource(R.string.dialog_preview),
+                modifier = Modifier
+                    .size(ThumbnailSize)
+                    .graphicsLayer { alpha = itemAlpha }
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentScale = ContentScale.Crop
+            )
+            Text(
+                text = Uri.parse(uri).lastPathSegment ?: uri,
+                modifier = Modifier
+                    .weight(1f)
+                    .graphicsLayer { alpha = itemAlpha }
+                    .padding(horizontal = 12.dp),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Checkbox(
+                checked = isSelected,
+                enabled = enabled,
+                onCheckedChange = { onToggle() }
+            )
+        }
     }
 }

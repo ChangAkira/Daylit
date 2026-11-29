@@ -1,6 +1,12 @@
 package com.example.photosmanager.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,14 +14,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -24,14 +35,11 @@ import androidx.compose.ui.unit.sp
 /**
  * 全站共用的"设置项外观"约定，对应孪生项目 ScreenshotBye 的 themes.xml 里那几套文字样式：
  * SectionTitle / BodyHint / SettingRowLabel / SettingRowValue / SectionChevron。
- * 两边一个是 Views 一个是 Compose，抄不了 XML，但字号、颜色角色和行高必须一样——
- * 否则同样的两个应用并排打开，设置页看着就是两种东西。
  */
 
 /**
  * 卡片：背景钉死成中性的 colorScheme.surface（每套配色里都是同一个 #EEEDEB / #2F2E30），
- * 不用 Material3 默认的容器色。默认那层在配色表里各带色温，换主题时卡片会跟着变色，
- * 而主题颜色本该只管按钮、旋钮这些控件。
+ * 搭配 16dp 柔和圆角与极细轮廓线，层次更清晰，同时不破坏换色时的中性观感。
  */
 @Composable
 fun PaletteCard(
@@ -40,6 +48,11 @@ fun PaletteCard(
     contentPadding: PaddingValues = PaddingValues(vertical = 8.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val shape = RoundedCornerShape(16.dp)
+    val border = BorderStroke(
+        width = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    )
     val colors = CardDefaults.cardColors(
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
@@ -48,9 +61,42 @@ fun PaletteCard(
         Column(modifier = Modifier.padding(contentPadding), content = content)
     }
     if (onClick == null) {
-        Card(modifier = modifier, colors = colors, content = body)
+        Card(
+            modifier = modifier,
+            shape = shape,
+            border = border,
+            colors = colors,
+            content = body
+        )
     } else {
-        Card(modifier = modifier, onClick = onClick, colors = colors, content = body)
+        Card(
+            modifier = modifier,
+            onClick = onClick,
+            shape = shape,
+            border = border,
+            colors = colors,
+            content = body
+        )
+    }
+}
+
+/** 轻柔按压回弹效果：按下微缩，松手弹簧回弹，不干扰系统点击涟漪与无障碍语义 */
+fun Modifier.pressScale(
+    interactionSource: InteractionSource,
+    pressedScale: Float = 0.96f
+): Modifier = composed {
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "pressScale"
+    )
+    this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
     }
 }
 
@@ -64,7 +110,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
             .padding(horizontal = 16.dp, vertical = 0.dp)
             .padding(bottom = 6.dp),
         fontSize = 15.sp,
-        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+        fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.onSurface
     )
 }
@@ -94,11 +140,7 @@ fun SectionChevron(modifier: Modifier = Modifier) {
 
 /**
  * 一行设置项：左标签（15sp）占满剩余宽度，右侧依次是可选的控件、当前值（13sp）和箭头。
- * 行高至少 48dp，横向内边距 16dp——和参考仓库里每个 SettingRow 的 minHeight 一样，
- * 不然同一张卡里开关行比跳转行矮一截，看着就乱了。
- *
- * [labelExtra] 紧跟在标题文字后面（参考仓库「无感删除」名字后面那个感叹号就是这么排的），
- * 不传就和以前一样；它和整行的点击是分开的两件事，别挤在同一次点击里。
+ * 行高至少 48dp，横向内边距 16dp。
  */
 @Composable
 fun SettingRow(
@@ -146,8 +188,8 @@ fun SettingRow(
 @Composable
 fun SectionDivider(verticalMargin: Dp = 4.dp) {
     HorizontalDivider(
-        modifier = Modifier.padding(vertical = verticalMargin),
-        color = MaterialTheme.colorScheme.outlineVariant
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = verticalMargin),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
     )
 }
 

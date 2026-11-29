@@ -12,19 +12,41 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.photosmanager.data.repository.PreferencesRepository
 import com.example.photosmanager.service.BackgroundService
 import com.example.photosmanager.ui.components.PaletteCard
+import com.example.photosmanager.ui.components.pressScale
 import com.example.photosmanager.ui.onboarding.OnboardingActivity
 import com.example.photosmanager.ui.settings.SettingsActivity
 import com.example.photosmanager.ui.theme.PHOTOSMANAGERTheme
@@ -36,25 +58,22 @@ class MainActivity : ComponentActivity() {
     private lateinit var preferencesRepository: PreferencesRepository
 
     /**
-     * 权限是系统那边改的，从系统设置页回来只会走 onResume，不会重建本页。
-     * 状态放在 Activity 身上、onResume 里刷一次就够了——之前挂的是 2 秒一次的轮询，
-     * 页面看不见时也在跑，而且从授权页回来还要等最多两秒才更新。
+     * 权限与电池优化状态均由系统控制，每次回到前台（onResume）同步刷新一次。
      */
     private val permissionsGranted = mutableStateOf(false)
+    private val batteryOptimizationIgnored = mutableStateOf(true)
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
-            // 继续请求其他权限
             requestPermissions()
         }
     }
 
     private val requestMultiplePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        // 检查所有权限是否已授予
+    ) { _ ->
         requestPermissions()
     }
 
@@ -67,20 +86,25 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         preferencesRepository = PreferencesRepository(this)
-
+        batteryOptimizationIgnored.value = isIgnoringBatteryOptimizations(this)
         enableEdgeToEdge()
         setContent {
             PHOTOSMANAGERTheme {
-                MainScreen(
-                    hasAllPermissions = permissionsGranted.value,
-                    onRequestPermissions = { requestPermissions() },
-                    onOpenSettings = {
-                        startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
-                    }
-                )
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    MainScreen(
+                        hasAllPermissions = permissionsGranted.value,
+                        isBatteryOptimizationIgnored = batteryOptimizationIgnored.value,
+                        onRequestPermissions = { requestPermissions() },
+                        onOpenSettings = {
+                            startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                        }
+                    )
+                }
             }
         }
-
         checkFirstLaunch()
         checkAndStartServices()
     }
@@ -88,6 +112,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         permissionsGranted.value = hasAllCorePermissions(this)
+        batteryOptimizationIgnored.value = isIgnoringBatteryOptimizations(this)
     }
 
     private fun checkFirstLaunch() {
@@ -106,33 +131,28 @@ class MainActivity : ComponentActivity() {
     private fun requestPermissions() {
         val permissionsToRequest = mutableListOf<String>()
 
-        // 检查并添加存储权限
         if (!PermissionHelper.hasStoragePermission(this)) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 permissionsToRequest.add(Manifest.permission.READ_MEDIA_IMAGES)
             } else {
                 permissionsToRequest.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-                // Android 10以下还需要写权限
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     permissionsToRequest.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 }
             }
         }
 
-        // 检查并添加通知权限
         if (!PermissionHelper.hasNotificationPermission(this)) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
 
-        // 如果有需要请求的权限，批量请求
         if (permissionsToRequest.isNotEmpty()) {
             requestMultiplePermissionsLauncher.launch(permissionsToRequest.toTypedArray())
             return
         }
 
-        // 请求悬浮窗权限（需要跳转到设置）
         if (!PermissionHelper.hasOverlayPermission(this)) {
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -151,11 +171,11 @@ class MainActivity : ComponentActivity() {
             android.util.Log.d("MainActivity", "权限未完全授予，跳过服务启动")
             return
         }
+
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
         scope.launch {
             try {
                 if (preferencesRepository.isServiceEnabled.first()) {
-                    // 只有一个常驻前台服务：亮屏的广播接收器已经并进去，不再单独占一条通知
                     startBackgroundService()
                 }
             } catch (e: Exception) {
@@ -183,18 +203,10 @@ private fun hasAllCorePermissions(context: Context): Boolean =
         PermissionHelper.hasNotificationPermission(context) &&
         PermissionHelper.hasOverlayPermission(context)
 
-/**
- * 首页版式和 ScreenshotBye 的 activity_main.xml 一致：顶部不再叠一条 toolbar
- * （页面没有二级操作，标题就是那行大字），下面居中一列，24dp 内边距，
- * 标题 / 副标题 / 一行运行状态，然后两个整宽按钮，最后是电池优化卡（仅未放行时出现）
- * 与自启动卡（常驻、只给说明不放跳转按钮）。
- *
- * 权限授予状态全部由「请求权限」这一个按钮的启用与文案体现，不再逐行说明，
- * 也不放那条解释「附近」的长提示——那句写进使用引导和 README 更合适。
- */
 @Composable
 fun MainScreen(
     hasAllPermissions: Boolean,
+    isBatteryOptimizationIgnored: Boolean,
     onRequestPermissions: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -203,17 +215,12 @@ fun MainScreen(
     val isServiceEnabled by preferencesRepository.isServiceEnabled.collectAsState(initial = false)
     val photosPerSession by preferencesRepository.photosPerSession
         .collectAsState(initial = PreferencesRepository.DEFAULT_PHOTOS_PER_SESSION)
-
     val scroll = rememberScrollState()
-    // 内容不满一屏时垂直居中（和参考仓库的 fillViewport + center_vertical 一样）；
-    // 超过一屏就老实地从头排，免得标题被顶出可滚动范围。
     val centered = scroll.maxValue == 0
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            // targetSdk 36 之后系统强制内容顶到状态栏底下，本页又没有 Scaffold 帮忙留白，
-            // 所以系统栏那圈内边距要自己加。加在 verticalScroll 之前，是让滚动视口跟着缩。
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .verticalScroll(scroll)
             .padding(24.dp),
@@ -223,31 +230,40 @@ fun MainScreen(
         Text(
             text = stringResource(R.string.app_name),
             style = MaterialTheme.typography.headlineLarge,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface
         )
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         Text(
             text = stringResource(R.string.home_subtitle),
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        Text(
-            text = if (isServiceEnabled) stringResource(R.string.main_running, photosPerSession)
-            else stringResource(R.string.main_stopped),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        ServiceStatusPill(
+            isRunning = isServiceEnabled,
+            text = if (isServiceEnabled) {
+                stringResource(R.string.main_running, photosPerSession)
+            } else {
+                stringResource(R.string.main_stopped)
+            }
         )
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(28.dp))
 
+        val permInteraction = remember { MutableInteractionSource() }
         Button(
             onClick = onRequestPermissions,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .pressScale(permInteraction),
+            interactionSource = permInteraction,
+            shape = RoundedCornerShape(14.dp),
             enabled = !hasAllPermissions
         ) {
             Text(
@@ -258,29 +274,45 @@ fun MainScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
+        val settingsInteraction = remember { MutableInteractionSource() }
         Button(
             onClick = onOpenSettings,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .pressScale(settingsInteraction),
+            interactionSource = settingsInteraction,
+            shape = RoundedCornerShape(14.dp)
         ) {
             Text(stringResource(R.string.home_open_settings))
         }
 
-        // 电池优化卡：只在系统没放行时出现，和参考仓库一致
-        if (!isIgnoringBatteryOptimizations(context)) {
-            Spacer(modifier = Modifier.height(16.dp))
-            PaletteCard(contentPadding = PaddingValues(0.dp)) {
-                WarningCardBody(
-                    title = stringResource(R.string.home_battery_title),
-                    body = stringResource(R.string.home_battery_body),
-                    actionText = stringResource(R.string.home_battery_settings),
-                    onAction = { openBatteryOptimizationSettings(context) }
+        // 电池优化卡：未放行时平滑出现，放行返回后柔和收起
+        AnimatedVisibility(
+            visible = !isBatteryOptimizationIgnored,
+            enter = expandVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
                 )
+            ) + fadeIn(tween(220)),
+            exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+        ) {
+            Column {
+                Spacer(modifier = Modifier.height(16.dp))
+                PaletteCard(contentPadding = PaddingValues(0.dp)) {
+                    WarningCardBody(
+                        title = stringResource(R.string.home_battery_title),
+                        body = stringResource(R.string.home_battery_body),
+                        actionText = stringResource(R.string.home_battery_settings),
+                        onAction = { openBatteryOptimizationSettings(context) }
+                    )
+                }
             }
         }
 
-        // 自启动引导：常驻，只放说明文字，不放跳转按钮（各家 ROM 入口不同，跳过去也未必是这一页）
         Spacer(modifier = Modifier.height(16.dp))
         PaletteCard(contentPadding = PaddingValues(0.dp)) {
             Column(
@@ -290,6 +322,7 @@ fun MainScreen(
                 Text(
                     text = stringResource(R.string.home_autostart_title),
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
@@ -298,6 +331,95 @@ fun MainScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ServiceStatusPill(
+    isRunning: Boolean,
+    text: String
+) {
+    val dotColor by animateColorAsState(
+        targetValue = if (isRunning) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outline
+        },
+        animationSpec = tween(250),
+        label = "statusDotColor"
+    )
+    val pillBg by animateColorAsState(
+        targetValue = if (isRunning) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(250),
+        label = "statusPillBg"
+    )
+    val infiniteTransition = rememberInfiniteTransition(label = "statusPulse")
+    val pulseScale by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = if (isRunning) 1.75f else 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulseScale"
+    )
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = if (isRunning) 0.45f else 0f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulseAlpha"
+    )
+
+    Surface(
+        shape = CircleShape,
+        color = pillBg
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isRunning) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .graphicsLayer {
+                                scaleX = pulseScale
+                                scaleY = pulseScale
+                                alpha = pulseAlpha
+                            }
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isRunning) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
         }
     }
 }
@@ -316,6 +438,7 @@ private fun WarningCardBody(
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface
         )
         Text(
@@ -323,7 +446,12 @@ private fun WarningCardBody(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Button(onClick = onAction, modifier = Modifier.fillMaxWidth()) {
+        Spacer(modifier = Modifier.height(2.dp))
+        Button(
+            onClick = onAction,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) {
             Text(actionText)
         }
     }
