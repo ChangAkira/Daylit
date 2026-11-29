@@ -1,6 +1,8 @@
 package com.example.photosmanager.ui.about
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -36,7 +38,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.pm.PackageInfoCompat
 import com.example.photosmanager.R
 import com.example.photosmanager.ui.components.PaletteCard
+import com.example.photosmanager.ui.components.SectionDivider
+import com.example.photosmanager.ui.components.SettingRow
 import com.example.photosmanager.ui.theme.PHOTOSMANAGERTheme
+
+private const val GITHUB_RELEASES_URL = "https://github.com/ChangAkira/PhotosManagerNext/releases"
 
 class AboutActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -114,7 +120,35 @@ fun AboutScreen(onBack: () -> Unit) {
                     )
                 }
             }
+            Spacer(modifier = Modifier.height(16.dp))
+            PaletteCard(modifier = Modifier.fillMaxWidth()) {
+                SettingRow(
+                    label = stringResource(R.string.about_check_update),
+                    value = stringResource(R.string.about_check_update_value),
+                    onClick = { openReleasesPage(context) }
+                )
+                SectionDivider()
+                SettingRow(
+                    label = stringResource(R.string.about_license),
+                    trailing = {
+                        Text(
+                            text = stringResource(R.string.about_license_value),
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+            }
         }
+    }
+}
+
+private fun openReleasesPage(context: Context) {
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_RELEASES_URL))
+        context.startActivity(intent)
+    }.onFailure { e ->
+        android.util.Log.e("AboutActivity", "打开更新页面失败", e)
     }
 }
 

@@ -25,6 +25,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -126,6 +127,8 @@ fun FloatingWindowContent(
 
     var sheetVisible by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
+    val sheetDragOffset = remember { Animatable(0f) }
+    val dismissDragThresholdPx = remember(density) { with(density) { 88.dp.toPx() } }
 
     var photos by remember { mutableStateOf<List<PhotoSelection>>(emptyList()) }
     var currentIndex by remember { mutableIntStateOf(0) }
@@ -260,9 +263,47 @@ fun FloatingWindowContent(
                 targetOffsetY = { it / 2 }
             ) + fadeOut(tween(150))
         ) {
+            val sheetDragModifier = Modifier.pointerInput(dismissDragThresholdPx) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        if (sheetDragOffset.value >= dismissDragThresholdPx) {
+                            closeWithAnimation(onDismiss)
+                        } else {
+                            scope.launch {
+                                sheetDragOffset.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                )
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch {
+                            sheetDragOffset.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            )
+                        }
+                    },
+                    onVerticalDrag = { _, dragAmount ->
+                        val next = (sheetDragOffset.value + dragAmount).coerceAtLeast(0f)
+                        scope.launch { sheetDragOffset.snapTo(next) }
+                    }
+                )
+            }
             val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
             Surface(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = sheetDragOffset.value.coerceAtLeast(0f)
+                    },
                 shape = sheetShape,
                 color = MaterialTheme.colorScheme.background,
                 tonalElevation = 1.dp,
@@ -274,19 +315,20 @@ fun FloatingWindowContent(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // 顶部柔和把手条，强化底部抽屉的层次感
+                        // 顶部拖拽把手条：支持向下拖动关闭浮窗，未达阈值时弹性回位
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 10.dp, bottom = 2.dp),
+                                .then(sheetDragModifier)
+                                .padding(top = 12.dp, bottom = 6.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .width(36.dp)
+                                    .width(40.dp)
                                     .height(4.dp)
                                     .clip(RoundedCornerShape(2.dp))
-                                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
+                                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f))
                             )
                         }
 
@@ -303,6 +345,7 @@ fun FloatingWindowContent(
                             } else if (allReviewed) {
                                 SessionCompleteContent(
                                     totalPhotos = reviewedTotal,
+                                    headerDragModifier = sheetDragModifier,
                                     onDismiss = { closeWithAnimation(onDismiss) },
                                     onOpenSettings = {
                                         closeWithAnimation {
@@ -357,6 +400,7 @@ fun FloatingWindowContent(
                                     photoSelection = currentPhoto,
                                     albumName = currentPhoto.photoInfo.albumName,
                                     screenWidthPx = screenWidthPx,
+                                    headerDragModifier = sheetDragModifier,
                                     swipeThreshold = swipeThreshold,
                                     slideDirection = slideDirection,
                                     nearbyEnabled = !currentPhoto.fromNearby,
@@ -502,6 +546,44 @@ private fun MoveAlbumPickerOverlay(
         albums.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
     }
 
+    val pickerScope = rememberCoroutineScope()
+    val pickerDragOffset = remember { Animatable(0f) }
+    val pickerDismissThresholdPx = with(LocalDensity.current) { 80.dp.toPx() }
+    val pickerDragModifier = Modifier.pointerInput(pickerDismissThresholdPx) {
+        detectVerticalDragGestures(
+            onDragEnd = {
+                if (pickerDragOffset.value >= pickerDismissThresholdPx) {
+                    onClose()
+                } else {
+                    pickerScope.launch {
+                        pickerDragOffset.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                    }
+                }
+            },
+            onDragCancel = {
+                pickerScope.launch {
+                    pickerDragOffset.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    )
+                }
+            },
+            onVerticalDrag = { _, dragAmount ->
+                val next = (pickerDragOffset.value + dragAmount).coerceAtLeast(0f)
+                pickerScope.launch { pickerDragOffset.snapTo(next) }
+            }
+        )
+    }
+
     DisposableEffect(creatingNew) {
         onFocusableChange(creatingNew)
         onDispose {
@@ -510,7 +592,11 @@ private fun MoveAlbumPickerOverlay(
     }
 
     Surface(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationY = pickerDragOffset.value.coerceAtLeast(0f)
+            },
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         color = MaterialTheme.colorScheme.background
     ) {
@@ -522,20 +608,23 @@ private fun MoveAlbumPickerOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp),
+                    .then(pickerDragModifier)
+                    .padding(top = 2.dp, bottom = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .width(36.dp)
+                        .width(40.dp)
                         .height(4.dp)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f))
                 )
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(pickerDragModifier),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -769,6 +858,7 @@ private fun MoveAlbumPickerOverlay(
 @Composable
 fun SessionCompleteContent(
     totalPhotos: Int,
+    headerDragModifier: Modifier = Modifier,
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit,
     onRestartCycle: () -> Unit
@@ -782,7 +872,9 @@ fun SessionCompleteContent(
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(headerDragModifier),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -874,6 +966,7 @@ fun PhotoViewerContent(
     photoSelection: PhotoSelection,
     albumName: String,
     screenWidthPx: Float,
+    headerDragModifier: Modifier = Modifier,
     swipeThreshold: Float,
     slideDirection: Int,
     nearbyEnabled: Boolean,
@@ -920,9 +1013,11 @@ fun PhotoViewerContent(
             .fillMaxSize()
             .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)
     ) {
-        // 顶部相册信息与当前标记状态
+        // 顶部相册信息与当前标记状态（同样支持下拉关闭）
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(headerDragModifier),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {

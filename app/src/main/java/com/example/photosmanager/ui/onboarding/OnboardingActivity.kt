@@ -71,8 +71,13 @@ import kotlinx.coroutines.launch
  * 首次引导：支持点击或左右滑动翻页，配备方向感知滑入动效与胶囊式页码指示条。
  */
 class OnboardingActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_FROM_SETTINGS = "from_settings"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val fromSettings = intent.getBooleanExtra(EXTRA_FROM_SETTINGS, false)
         setContent {
             PHOTOSMANAGERTheme {
                 Surface(
@@ -81,9 +86,12 @@ class OnboardingActivity : ComponentActivity() {
                 ) {
                     OnboardingScreen {
                         finish()
-                        startActivity(
-                            android.content.Intent(this@OnboardingActivity, MainActivity::class.java)
-                        )
+                        if (!fromSettings) {
+                            startActivity(
+                                android.content.Intent(this@OnboardingActivity, MainActivity::class.java)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            )
+                        }
                     }
                 }
             }
@@ -109,7 +117,12 @@ fun OnboardingScreen(onComplete: () -> Unit) {
             .padding(24.dp)
     ) {
         TextButton(
-            onClick = onComplete,
+            onClick = {
+                scope.launch {
+                    preferencesRepository.setFirstLaunch(false)
+                    onComplete()
+                }
+            },
             modifier = Modifier.align(Alignment.End)
         ) {
             Text(stringResource(R.string.onb_skip))

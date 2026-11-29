@@ -1,6 +1,5 @@
 package com.example.photosmanager.ui.settings
 
-import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -29,10 +28,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,15 +42,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -70,8 +77,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -94,9 +104,11 @@ import com.example.photosmanager.util.PermissionHelper
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+private enum class DndPickerTarget { START, END }
+
 /**
- * 设置页五块，和孪生项目 ScreenshotBye 的分卡方式一致：
- * ① 启用服务（独立一卡，只有一个开关行）②旋钮 ③无感删除 ④免打扰时段 ⑤主题颜色 + 次级入口。
+ * 设置页五块：
+ * ① 启用服务 ② 旋钮 ③ 无感删除 ④ 免打扰时段 ⑤ 主题颜色 + 次级入口。
  */
 class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -130,6 +142,8 @@ fun SettingsScreen(onBack: () -> Unit) {
         .collectAsState(initial = PreferencesRepository.DEFAULT_DND_END)
     val enabledAlbums by preferencesRepository.enabledAlbums
         .collectAsState(initial = emptySet())
+
+    var activeDndPicker by remember { mutableStateOf<DndPickerTarget?>(null) }
 
     var allFilesGranted by remember {
         mutableStateOf(PermissionHelper.canDeleteWithoutConfirm(context))
@@ -167,7 +181,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // ① 启用服务：独立一卡
+            // ① 启用服务
             item {
                 PaletteCard {
                     SettingRow(
@@ -252,7 +266,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                             text = {
                                 Text(
                                     text = stringResource(R.string.settings_all_files_warn_body),
-                                    fontSize = 13.sp
+                                    fontSize = 13.sp,
+                                    lineHeight = 20.sp
                                 )
                             },
                             confirmButton = {
@@ -265,7 +280,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            // ④ 免打扰时段（展开/收起带流畅动画）
+            // ④ 免打扰时段
             item {
                 PaletteCard {
                     SettingRow(
@@ -301,13 +316,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                                     captionRes = R.string.dnd_start,
                                     minute = dndStart,
                                     modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        pickTime(context, dndStart) { hour, minute ->
-                                            scope.launch {
-                                                preferencesRepository.setDndStartMinute(hour * 60 + minute)
-                                            }
-                                        }
-                                    }
+                                    onClick = { activeDndPicker = DndPickerTarget.START }
                                 )
                                 Text(
                                     text = "—",
@@ -318,13 +327,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                                     captionRes = R.string.dnd_end,
                                     minute = dndEnd,
                                     modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        pickTime(context, dndEnd) { hour, minute ->
-                                            scope.launch {
-                                                preferencesRepository.setDndEndMinute(hour * 60 + minute)
-                                            }
-                                        }
-                                    }
+                                    onClick = { activeDndPicker = DndPickerTarget.END }
                                 )
                             }
                         }
@@ -356,7 +359,10 @@ fun SettingsScreen(onBack: () -> Unit) {
                     SettingRow(
                         label = stringResource(R.string.main_open_guide),
                         onClick = {
-                            context.startActivity(Intent(context, OnboardingActivity::class.java))
+                            context.startActivity(
+                                Intent(context, OnboardingActivity::class.java)
+                                    .putExtra(OnboardingActivity.EXTRA_FROM_SETTINGS, true)
+                            )
                         }
                     )
                     SettingRow(
@@ -373,6 +379,110 @@ fun SettingsScreen(onBack: () -> Unit) {
                             context.startActivity(Intent(context, AboutActivity::class.java))
                         }
                     )
+                }
+            }
+        }
+    }
+
+    // 随当前应用配色动态着色的 Material 3 时间选择框（替换系统默认绿色 TimePickerDialog）
+    activeDndPicker?.let { target ->
+        val isStart = target == DndPickerTarget.START
+        val initialMinute = if (isStart) dndStart else dndEnd
+        val caption = stringResource(if (isStart) R.string.dnd_start else R.string.dnd_end)
+        ThemedTimePickerDialog(
+            title = stringResource(R.string.dnd_picker_title, caption),
+            initialMinute = initialMinute,
+            is24Hour = android.text.format.DateFormat.is24HourFormat(context),
+            onDismiss = { activeDndPicker = null },
+            onConfirm = { hour, minute ->
+                activeDndPicker = null
+                val totalMinutes = hour * 60 + minute
+                scope.launch {
+                    if (isStart) {
+                        preferencesRepository.setDndStartMinute(totalMinutes)
+                    } else {
+                        preferencesRepository.setDndEndMinute(totalMinutes)
+                    }
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThemedTimePickerDialog(
+    title: String,
+    initialMinute: Int,
+    is24Hour: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (hour: Int, minute: Int) -> Unit
+) {
+    val state = rememberTimePickerState(
+        initialHour = (initialMinute / 60).coerceIn(0, 23),
+        initialMinute = (initialMinute % 60).coerceIn(0, 59),
+        is24Hour = is24Hour
+    )
+    val colors = MaterialTheme.colorScheme
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = colors.background,
+            tonalElevation = 2.dp,
+            shadowElevation = 8.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = title,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+                TimePicker(
+                    state = state,
+                    colors = TimePickerDefaults.colors(
+                        clockDialColor = colors.surface,
+                        selectorColor = colors.primary,
+                        containerColor = colors.background,
+                        periodSelectorBorderColor = colors.outlineVariant,
+                        clockDialSelectedContentColor = colors.onPrimary,
+                        clockDialUnselectedContentColor = colors.onSurface,
+                        periodSelectorSelectedContainerColor = colors.primaryContainer,
+                        periodSelectorUnselectedContainerColor = colors.surface,
+                        periodSelectorSelectedContentColor = colors.onPrimaryContainer,
+                        periodSelectorUnselectedContentColor = colors.onSurfaceVariant,
+                        timeSelectorSelectedContainerColor = colors.primaryContainer,
+                        timeSelectorUnselectedContainerColor = colors.surface,
+                        timeSelectorSelectedContentColor = colors.onPrimaryContainer,
+                        timeSelectorUnselectedContentColor = colors.onSurface
+                    )
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.confirm_cancel))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = { onConfirm(state.hour, state.minute) },
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(stringResource(R.string.dnd_picker_confirm))
+                    }
                 }
             }
         }
@@ -395,9 +505,6 @@ private fun stopServices(context: Context) {
     ).forEach { context.stopService(Intent(context, it)) }
 }
 
-/**
- * 主题色块：选中时外环柔和加粗上色、色块微弹并淡入对勾图标。
- */
 @Composable
 private fun ThemeSwatch(
     palette: Palette,
@@ -475,7 +582,6 @@ private fun ThemeSwatch(
     }
 }
 
-/** 免打扰的起止时间：整块可点，点开是系统时间选择框 */
 @Composable
 private fun DndTimeField(
     @StringRes captionRes: Int,
@@ -509,17 +615,3 @@ private fun DndTimeField(
 
 private fun formatMinute(minute: Int): String =
     String.format(Locale.US, "%02d:%02d", minute / 60, minute % 60)
-
-private fun pickTime(
-    context: Context,
-    initialMinute: Int,
-    onPicked: (hour: Int, minute: Int) -> Unit
-) {
-    TimePickerDialog(
-        context,
-        { _, hour, minute -> onPicked(hour, minute) },
-        initialMinute / 60,
-        initialMinute % 60,
-        android.text.format.DateFormat.is24HourFormat(context)
-    ).show()
-}

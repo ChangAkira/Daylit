@@ -120,6 +120,8 @@ class MainActivity : ComponentActivity() {
         scope.launch {
             try {
                 if (preferencesRepository.isFirstLaunch.first()) {
+                    // 只要首次自动展示过引导就立即记录，避免跳过或返回键导致反复弹出
+                    preferencesRepository.setFirstLaunch(false)
                     startActivity(Intent(this@MainActivity, OnboardingActivity::class.java))
                 }
             } catch (e: Exception) {

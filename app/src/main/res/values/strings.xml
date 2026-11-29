@@ -1,24 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PhotosManager</string>
+
     <string name="ch_service">照片整理结果</string>
-    <string name="ch_service_desc">删完一批照片之后的结果提醒</string>
+    <string name="ch_service_desc">整理完成后的结果提醒</string>
     <string name="ch_bg">后台服务</string>
-    <string name="ch_bg_desc">应用在后台运行，亮屏时提醒你整理照片</string>
+    <string name="ch_bg_desc">维持后台运行，亮屏时弹出整理界面</string>
     <string name="notif_background_body">后台服务运行中</string>
     <string name="notif_milestone_body">已帮您删除超过 %1$d 张图片啦！o(^▽^)o</string>
 
-    <string name="home_subtitle">在每次亮屏的碎片时间里管理相册</string>
+    <string name="home_subtitle">利用每次亮屏的碎片时间整理相册</string>
     <string name="main_running">运行中 · 每次 %1$d 张</string>
     <string name="main_stopped">未运行</string>
     <string name="home_request_perms">请求权限</string>
     <string name="home_request_perms_done">权限已授予</string>
     <string name="home_open_settings">设置</string>
     <string name="home_battery_title">电池优化</string>
-    <string name="home_battery_body">设为「无限制」，否则应用被系统清掉后，亮屏时不会再提醒你整理照片</string>
+    <string name="home_battery_body">请设为「无限制」，避免应用在后台被清理导致亮屏不弹出</string>
     <string name="home_battery_settings">前往设置</string>
     <string name="home_autostart_title">自启动</string>
-    <string name="home_autostart_body">请允许自启动与后台活动，否则应用被杀掉后，亮屏就不会再提醒</string>
+    <string name="home_autostart_body">请在系统设置中允许自启动与后台运行，确保亮屏正常触发</string>
 
     <string name="settings_title">设置</string>
     <string name="main_service_switch">启用服务</string>
@@ -29,19 +30,22 @@
     <string name="dnd_start">开始</string>
     <string name="dnd_end">结束</string>
     <string name="dnd_time_desc">%1$s %2$s</string>
+    <string name="dnd_picker_title">选择%1$s时间</string>
+    <string name="dnd_picker_confirm">确定</string>
     <string name="settings_album">相册设置</string>
     <string name="settings_album_none">未选择</string>
     <string name="settings_album_count">已选 %1$d 个</string>
     <string name="settings_theme">主题颜色</string>
     <string name="main_open_guide">使用引导</string>
     <string name="settings_about">关于</string>
-
     <string name="settings_all_files">无感删除</string>
     <string name="settings_all_files_on">已开启 · 不弹确认</string>
     <string name="settings_all_files_off">未授予</string>
-    <string name="settings_all_files_warn">无感删除的代价说明</string>
-    <string name="settings_all_files_warn_title">无感删除的代价</string>
-    <string name="settings_all_files_warn_body">开了它，删除当场生效、不再弹系统确认框。某些系统上被删的照片不会进相册回收站，删掉就彻底没了，请谨慎开启。\n\n至于这台机器会不会进回收站，本应用查不出来，所以界面上一律不写。原因：原生安卓是直接从媒体库抹掉；有的系统会认账，把条目标成「已回收」，这种能确认；更多定制系统（比如小米把文件挪进 DCIM/.globalTrash 这类不被媒体库索引的目录）会让条目和原路径一起消失——这跟「真删了」在应用侧长得一模一样，分不出来。\n\n想知道某张还能不能找回，只能去相册的回收站看一眼。用不带无感删除的那条路（系统弹窗确认）删的，才是明确交给系统回收站的。</string>
+    <string name="settings_all_files_warn">无感删除说明</string>
+    <string name="settings_all_files_warn_title">无感删除说明</string>
+    <string name="settings_all_files_warn_body">开启后，确认页的移动与删除将跳过系统授权弹窗并直接生效。
+
+注意：部分系统上无感删除的照片不会进入相册回收站，删除后无法恢复，请谨慎开启。</string>
     <string name="settings_all_files_warn_ok">知道了</string>
 
     <string name="palette_beige">米白</string>
@@ -52,13 +56,19 @@
 
     <string name="album_title">相册设置</string>
     <string name="album_empty">没有读取到相册</string>
-    <string name="album_hold_hint">长按一行，等灰色进度条走满可以给这个相册插一面小旗当记号，再长按一次取掉。点一行仍然是勾选或取消勾选。</string>
+    <string name="album_hold_hint">点击勾选要整理的相册；长按可插旗做记号，再次长按取消。</string>
     <string name="cd_album_flagged">已作记号</string>
     <string name="album_unknown">未知相册</string>
 
     <string name="about_title">关于</string>
     <string name="about_version">版本 %1$s (%2$d)</string>
-    <string name="about_body">PhotosManager 做的事情很小：每次你点亮屏幕，它从你选好的相册里挑几张照片出来，你可以选择保留、移动到其他相册，或者标记删除。判断过的不再重复出现，觉得某张值得再看时，还可以把它附近的几张一起拉进这一轮。\n\n移动与删除默认都会在确认页汇总并由系统弹窗授权（设置页开启「无感删除」可跳过弹窗），本应用不保存照片副本，卸载也不会带走你的相册。</string>
+    <string name="about_body">在每次亮屏的几秒里顺手整理相册：随机展示所选相册中的照片，快速保留、移动或删除，已判断过的不再重复出现。
+
+完全离线运行，不保存照片副本，所有变更均在确认页核对后执行。</string>
+    <string name="about_check_update">检查更新</string>
+    <string name="about_check_update_value">GitHub Releases</string>
+    <string name="about_license">开源协议</string>
+    <string name="about_license_value">MIT</string>
 
     <string name="confirm_title">确认删除</string>
     <string name="confirm_title_move">确认移动</string>
@@ -108,18 +118,21 @@
     <string name="onb_prev">上一步</string>
     <string name="onb_start">开始使用</string>
     <string-array name="onb_titles">
-        <item>PhotosManager 做什么</item>
-        <item>一次整理长什么样</item>
-        <item>为什么要这些权限</item>
-        <item>移动与删除怎么确认</item>
-        <item>最后一步</item>
+        <item>亮屏顺手整理</item>
+        <item>四种快捷操作</item>
+        <item>所需权限</item>
+        <item>确认后才执行</item>
+        <item>准备就绪</item>
     </string-array>
     <string-array name="onb_bodies">
-        <item>相册里攒着大量只看过的照片，但专门腾出时间去清理总也排不上。这个应用换个办法：每次你点亮屏幕的那十几秒，随机拿出几张照片（默认 5 张，可选 3／5／8／10／15／20），你只判断保留、归类到其他相册，还是删掉。</item>
-        <item>亮屏后弹出的整理界面里一张一张过：要留着点「保留」，想归类到别的文件夹点「移动」（支持已有相册或新建相册），想连旁边几张一起看就点「附近」，不要就点「删除」。判断过的不会再出现，一轮走完会告诉你这批一共多少张。</item>
-        <item>读取相册：不授权看不到照片。通知：不授权应用在后台跑不住。显示在其他应用上层：亮屏时那层整理界面靠它。缺任一项，应用都会在首页把「请求权限」按钮留着，点一下就能补齐。</item>
-        <item>你在整理界面里选「移动」或「删除」只是先把它们标出来，本轮结束进确认页统一核对、支持反选，最后交给系统执行——默认会弹一次系统授权框，设置里的「无感删除」可以跳过弹窗。本应用不保存照片副本，也不替你决定什么该留。</item>
-        <item>进设置页：先选好要管理的相册，再定每次显示几张、加入附近几张，最后打开顶部的「启用服务」。之后每次亮屏都会是新一轮整理。</item>
+        <item>每次点亮屏幕随机展示几张照片，利用碎片时间轻松清理相册，已看过的不会重复出现。</item>
+        <item>保留：跳过下一张
+移动：归类到已有或新建相册
+附近：拉入前后相邻照片一起看
+删除：标记待删，左右滑可随时回改</item>
+        <item>相册权限用于读取照片，悬浮窗用于在亮屏时弹出卡片，通知用于维持后台运行。</item>
+        <item>整理时仅做标记，一轮结束后在确认页统一核对并支持反选，不会私自修改或备份相册。</item>
+        <item>前往设置选择要整理的相册并开启「启用服务」，下次亮屏即刻开始。</item>
     </string-array>
 
     <string name="dial_desc_with_label">%1$s，当前 %2$d %3$s</string>
