@@ -5,39 +5,84 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.changakira.daylit.MainActivity
 import com.changakira.daylit.R
+import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.data.session.SessionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
+ * 亮屏/解锁触发状态机：
+ * 确保每一次「息屏 → 亮屏解锁」周期内最多触发一次整理弹窗，
+ * 避免 ACTION_SCREEN_ON 与 ACTION_USER_PRESENT 连续到达或用户刚关闭弹窗时二次弹出。
+ */
+internal class WakeTriggerCoordinator {
+    @Volatile
+    private var triggeredInCurrentWakeCycle: Boolean = false
+
+    val isTriggered: Boolean
+        get() = triggeredInCurrentWakeCycle
+
+    fun onScreenOff() {
+        triggeredInCurrentWakeCycle = false
+    }
+
+    fun shouldSchedule(action: String?, isKeyguardLocked: Boolean): Boolean {
+        if (triggeredInCurrentWakeCycle) return false
+        return when (action) {
+            Intent.ACTION_SCREEN_ON -> !isKeyguardLocked
+            Intent.ACTION_USER_PRESENT -> !isKeyguardLocked
+            else -> false
+        }
+    }
+
+    fun markTriggered() {
+        triggeredInCurrentWakeCycle = true
+    }
+
+    fun onOverlayDismissed() {
+        triggeredInCurrentWakeCycle = true
+    }
+}
+
+/**
  * 应用唯一的常驻前台服务，也是唯一一条通知。
  *
- * 之前有三个前台服务，各自的常驻通知就是三条——「后台服务运行中」「屏幕监听服务运行中」
- * 「照片管理界面」，用户只想知道"这个应用在后台活着"，三条只是噪音。
- * 而 Android 8 起前台服务必须挂一条通知，没法让它显示但不出现，
- * 所以只能把服务收成一个：亮屏这件事本来也只是 BackgroundService 里注册的一个广播接收器，
- * 单独给它开一个前台服务换来的只有多一条通知。
- * 悬浮窗服务留着，但降级成普通服务——它不需要常驻，只在亮屏时被拉起来挂一层界面，
- * 进程由这个前台服务保住，界面不会因为不是前台服务而消失。
+ * 亮屏与相册变更监听都收在这一条服务里，避免多条常驻通知打扰用户。
+ * 悬浮窗服务保持普通服务形态，用完即停。
  */
 class BackgroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var preferencesRepository: PreferencesRepository
+    private lateinit var photoRepository: PhotoRepository
     private var screenReceiver: BroadcastReceiver? = null
+    private var mediaObserver: ContentObserver? = null
+
+    private val wakeCoordinator = WakeTriggerCoordinator()
+    private var pendingShowJob: Job? = null
+    private var mediaSyncJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         createNotificationChannel()
         try {
             startForeground(NOTIFICATION_ID, createNotification())
@@ -46,21 +91,19 @@ class BackgroundService : Service() {
         }
         acquireWakeLock()
         preferencesRepository = PreferencesRepository(this)
+        photoRepository = PhotoRepository(this)
         registerScreenReceiver()
+        registerMediaObserver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // 收进来重新注册一次：START_STICKY 重启后 onCreate 已经跑过，
-        // 但被 START_REDELIVER_INTENT 再拉起时不能假定接收器还在
         registerScreenReceiver()
-        // 使用START_STICKY确保服务被杀死后自动重启
-        // 同时使用START_REDELIVER_INTENT确保Intent被重新传递
+        registerMediaObserver()
         return START_STICKY or START_REDELIVER_INTENT
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        // 当任务被移除时（如"全部清除"），尝试重启服务
         android.util.Log.d("BackgroundService", "任务被移除，尝试重启服务")
         val restartIntent = Intent(applicationContext, BackgroundService::class.java)
         restartIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -89,10 +132,6 @@ class BackgroundService : Service() {
         }
     }
 
-    /**
-     * 收掉多余的前台服务，它们那条渠道要一起删掉——留着的话系统「通知管理」里
-     * 还会挂着两个永远不会响的渠道，用户点进去只会更糊涂。
-     */
     private fun notificationChannelCleanup(notificationManager: NotificationManager) {
         OBSOLETE_CHANNEL_IDS.forEach { notificationManager.deleteNotificationChannel(it) }
     }
@@ -123,7 +162,17 @@ class BackgroundService : Service() {
         }
     }
 
-    // ---- 亮屏时提醒整理照片（原先是独立的 ScreenMonitorService）----
+    private fun isKeyguardLockedNow(): Boolean {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        return km?.isKeyguardLocked == true
+    }
+
+    private fun isScreenInteractiveNow(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return pm?.isInteractive ?: true
+    }
+
+    // ---- 亮屏 / 解锁提醒整理照片（每个亮屏周期只触发一次）----
 
     private fun registerScreenReceiver() {
         screenReceiver?.let {
@@ -136,22 +185,42 @@ class BackgroundService : Service() {
 
         screenReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == Intent.ACTION_SCREEN_ON ||
-                    intent.action == Intent.ACTION_USER_PRESENT
-                ) {
-                    serviceScope.launch {
-                        try {
-                            val isEnabled = preferencesRepository.isServiceEnabled.first()
-                            if (!isEnabled) return@launch
-                            if (inDoNotDisturbNow()) {
-                                android.util.Log.d("BackgroundService", "处于免打扰时段，跳过")
-                            } else {
-                                // 延迟一小段时间确保屏幕完全亮起
-                                kotlinx.coroutines.delay(300)
+                when (intent.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        pendingShowJob?.cancel()
+                        pendingShowJob = null
+                        wakeCoordinator.onScreenOff()
+                        // 息屏时收起残留浮窗，下次亮屏解锁时再以最新队列状态重新弹出
+                        runCatching {
+                            stopService(Intent(this@BackgroundService, FloatingWindowService::class.java))
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON,
+                    Intent.ACTION_USER_PRESENT -> {
+                        val keyguardLocked = isKeyguardLockedNow()
+                        if (!wakeCoordinator.shouldSchedule(intent.action, keyguardLocked)) {
+                            return
+                        }
+                        pendingShowJob?.cancel()
+                        pendingShowJob = serviceScope.launch {
+                            try {
+                                val isEnabled = preferencesRepository.isServiceEnabled.first()
+                                if (!isEnabled) return@launch
+                                if (inDoNotDisturbNow()) {
+                                    android.util.Log.d("BackgroundService", "处于免打扰时段，跳过")
+                                    return@launch
+                                }
+                                delay(180L)
+                                if (!isScreenInteractiveNow() || isKeyguardLockedNow() || wakeCoordinator.isTriggered) {
+                                    return@launch
+                                }
+                                wakeCoordinator.markTriggered()
                                 startFloatingWindow()
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                android.util.Log.e("BackgroundService", "处理亮屏事件失败", e)
                             }
-                        } catch (e: Exception) {
-                            android.util.Log.e("BackgroundService", "处理亮屏事件失败", e)
                         }
                     }
                 }
@@ -159,21 +228,55 @@ class BackgroundService : Service() {
         }
 
         val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT) // 也响应解锁，亮屏后直接进桌面的机器上这条更早到
+            addAction(Intent.ACTION_USER_PRESENT)
         }
         try {
-            // 只收系统自带广播，用 NOT_EXPORTED 注册；个别 ROM 上 registerReceiver 会抛，兜住别把服务带崩
             ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         } catch (e: Exception) {
             android.util.Log.e("BackgroundService", "注册亮屏广播失败", e)
         }
     }
 
-    /**
-     * 免打扰时段内不弹整理界面。时段可能跨午夜（默认 22:00-07:00），
-     * 判断放在 PreferencesRepository 里，设置页要显示同样的区间。
-     */
+    // ---- 监听系统相册变化，后台自动同步已选相册与待判断队列 ----
+
+    private fun registerMediaObserver() {
+        if (mediaObserver != null) return
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                mediaSyncJob?.cancel()
+                mediaSyncJob = serviceScope.launch(Dispatchers.IO) {
+                    delay(1200L)
+                    try {
+                        val cleanedAlbums = photoRepository.syncStoredAlbums(preferencesRepository)
+                        SessionStore.syncWithMediaStore(this@BackgroundService, cleanedAlbums)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        android.util.Log.w("BackgroundService", "后台同步相册与队列失败", e)
+                    }
+                }
+            }
+        }
+        try {
+            contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+            mediaObserver = observer
+        } catch (e: Exception) {
+            android.util.Log.w("BackgroundService", "注册相册变化监听失败", e)
+        }
+    }
+
+    private fun onOverlayDismissed() {
+        pendingShowJob?.cancel()
+        pendingShowJob = null
+        wakeCoordinator.onOverlayDismissed()
+    }
+
     private suspend fun inDoNotDisturbNow(): Boolean {
         if (!preferencesRepository.dndEnabled.first()) return false
         val now = java.util.Calendar.getInstance()
@@ -187,7 +290,6 @@ class BackgroundService : Service() {
 
     private fun startFloatingWindow() {
         try {
-            // 普通服务：进程由本前台服务保住，它只负责挂上/收起那一层界面，不再占一条常驻通知
             startService(Intent(this, FloatingWindowService::class.java))
         } catch (e: Exception) {
             android.util.Log.e("BackgroundService", "拉起整理界面失败", e)
@@ -196,6 +298,12 @@ class BackgroundService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        pendingShowJob?.cancel()
+        mediaSyncJob?.cancel()
+        serviceScope.cancel()
         screenReceiver?.let {
             try {
                 unregisterReceiver(it)
@@ -204,6 +312,10 @@ class BackgroundService : Service() {
             }
         }
         screenReceiver = null
+        mediaObserver?.let {
+            runCatching { contentResolver.unregisterContentObserver(it) }
+        }
+        mediaObserver = null
         wakeLock?.release()
         wakeLock = null
     }
@@ -212,7 +324,13 @@ class BackgroundService : Service() {
         private const val CHANNEL_ID = "background_service_channel"
         private const val NOTIFICATION_ID = 1003
 
-        /** 上一版那两个前台服务留下的渠道，收到一条通知之后就没人管了 */
         private val OBSOLETE_CHANNEL_IDS = listOf("screen_monitor_channel", "floating_window_channel")
+
+        @Volatile
+        private var activeInstance: BackgroundService? = null
+
+        fun notifyOverlayDismissed() {
+            activeInstance?.onOverlayDismissed()
+        }
     }
 }

@@ -1,7 +1,11 @@
 package com.changakira.daylit.ui.settings
 
+import android.database.ContentObserver
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.view.ViewConfiguration
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -42,6 +46,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -58,10 +63,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.changakira.daylit.R
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.data.session.SessionStore
 import com.changakira.daylit.ui.components.EmptyState
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -89,18 +100,61 @@ fun AlbumPickerScreen(onBack: () -> Unit) {
     val enabledAlbums by preferencesRepository.enabledAlbums.collectAsState(initial = emptySet())
     val flaggedAlbums by preferencesRepository.flaggedAlbums.collectAsState(initial = emptySet())
 
-    LaunchedEffect(Unit) {
-        allAlbums = try {
-            photoRepository.getAllAlbumNames()
+    suspend fun refreshAlbumsAndSync() {
+        try {
+            val latestAlbums = photoRepository.getAllAlbumNames()
+            allAlbums = latestAlbums
+            val cleanedEnabled = photoRepository.syncStoredAlbums(preferencesRepository)
+            SessionStore.syncWithMediaStore(context, cleanedEnabled)
         } catch (e: Exception) {
             android.util.Log.e("AlbumPickerActivity", "读取相册失败", e)
-            emptyList()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshAlbumsAndSync()
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { refreshAlbumsAndSync() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+
+        var debounceJob: Job? = null
+        val contentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                debounceJob?.cancel()
+                debounceJob = scope.launch {
+                    delay(350L)
+                    refreshAlbumsAndSync()
+                }
+            }
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                contentObserver
+            )
+        }
+
+        onDispose {
+            debounceJob?.cancel()
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            runCatching { context.contentResolver.unregisterContentObserver(contentObserver) }
         }
     }
 
     fun toggle(album: String) {
         val next = if (enabledAlbums.contains(album)) enabledAlbums - album else enabledAlbums + album
-        scope.launch { preferencesRepository.setEnabledAlbums(next) }
+        scope.launch {
+            preferencesRepository.setEnabledAlbums(next)
+            SessionStore.syncWithMediaStore(context, next)
+        }
     }
 
     fun toggleFlag(album: String) {

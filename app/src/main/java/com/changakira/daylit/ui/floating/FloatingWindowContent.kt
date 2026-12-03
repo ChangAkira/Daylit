@@ -1,6 +1,10 @@
 package com.changakira.daylit.ui.floating
 
+import android.database.ContentObserver
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -16,15 +20,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +43,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,15 +75,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -101,7 +109,9 @@ import com.changakira.daylit.data.repository.ReviewRepository
 import com.changakira.daylit.data.session.SessionStore
 import com.changakira.daylit.ui.components.pressScale
 import com.changakira.daylit.ui.settings.SettingsActivity
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -110,6 +120,7 @@ import kotlin.math.abs
 fun FloatingWindowContent(
     onDismiss: () -> Unit,
     onFocusableChange: (Boolean) -> Unit = {},
+    onRegisterBackHandler: (() -> Unit) -> Unit = {},
     onComplete: (List<String>, List<PendingMove>) -> Unit
 ) {
     val context = LocalContext.current
@@ -119,20 +130,16 @@ fun FloatingWindowContent(
     val scope = rememberCoroutineScope()
 
     val density = LocalDensity.current
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val screenWidthPx = remember(screenWidthDp) {
-        with(density) { screenWidthDp.dp.toPx() }
-    }
-    val swipeThreshold = remember(screenWidthPx) { screenWidthPx * 0.14f }
-
     var sheetVisible by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
     val sheetDragOffset = remember { Animatable(0f) }
-    val dismissDragThresholdPx = remember(density) { with(density) { 88.dp.toPx() } }
+    // 放宽下拉关闭阈值：距离 48dp 或轻快下滑即可关闭
+    val dismissDragThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
+    val dismissMinFlickPx = remember(density) { with(density) { 16.dp.toPx() } }
+    val dismissVelocityThresholdPx = remember(density) { with(density) { 450.dp.toPx() } }
 
     var photos by remember { mutableStateOf<List<PhotoSelection>>(emptyList()) }
     var currentIndex by remember { mutableIntStateOf(0) }
-    var slideDirection by remember { mutableIntStateOf(1) }
     var enabledAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
     var photosPerSession by remember { mutableIntStateOf(5) }
     var nearbyCount by remember { mutableIntStateOf(10) }
@@ -161,11 +168,21 @@ fun FloatingWindowContent(
         }
     }
 
+    DisposableEffect(onRegisterBackHandler) {
+        onRegisterBackHandler {
+            if (showMovePicker) {
+                showMovePicker = false
+            } else {
+                closeWithAnimation(onDismiss)
+            }
+        }
+        onDispose { }
+    }
+
     fun finishOrAdvance(position: Int) {
         val snapshotQueue = SessionStore.queue
         photos = snapshotQueue
         if (position < snapshotQueue.size - 1) {
-            slideDirection = 1
             val next = position + 1
             currentIndex = next
             SessionStore.setIndex(context, next)
@@ -201,14 +218,15 @@ fun FloatingWindowContent(
         isLoading = true
         allReviewed = false
         try {
-            val albums = preferencesRepository.enabledAlbums.first()
+            // 先清理已失效的幽灵相册，再与 MediaStore 对账当前待判断队列
+            val albums = photoRepository.syncStoredAlbums(preferencesRepository)
             val sessionCount = preferencesRepository.photosPerSession.first()
             val nearby = preferencesRepository.nearbyPhotosCount.first()
             enabledAlbums = albums
             photosPerSession = sessionCount
             nearbyCount = nearby
 
-            SessionStore.restoreIfNeeded(context)
+            SessionStore.syncWithMediaStore(context, albums)
             if (SessionStore.isActive) {
                 photos = SessionStore.queue
                 currentIndex = SessionStore.currentIndex
@@ -247,6 +265,46 @@ fun FloatingWindowContent(
         }
     }
 
+    // 浮窗显示期间若用户在外部删除/移动照片或删除相册，实时刷新待判断队列
+    DisposableEffect(context) {
+        var syncJob: Job? = null
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                syncJob?.cancel()
+                syncJob = scope.launch {
+                    delay(350L)
+                    if (isClosing) return@launch
+                    try {
+                        val cleanedAlbums = photoRepository.syncStoredAlbums(preferencesRepository)
+                        enabledAlbums = cleanedAlbums
+                        val changed = SessionStore.syncWithMediaStore(context, cleanedAlbums)
+                        if (changed) {
+                            if (SessionStore.isActive) {
+                                photos = SessionStore.queue
+                                currentIndex = SessionStore.currentIndex
+                            } else {
+                                reloadTick++
+                            }
+                        }
+                    } catch (e: Exception) {
+                        android.util.Log.w("FloatingWindowContent", "实时同步待判断队列失败", e)
+                    }
+                }
+            }
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+        }
+        onDispose {
+            syncJob?.cancel()
+            runCatching { context.contentResolver.unregisterContentObserver(observer) }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = sheetVisible,
@@ -263,10 +321,19 @@ fun FloatingWindowContent(
                 targetOffsetY = { it / 2 }
             ) + fadeOut(tween(150))
         ) {
-            val sheetDragModifier = Modifier.pointerInput(dismissDragThresholdPx) {
+            val sheetDragModifier = Modifier.pointerInput(dismissDragThresholdPx, dismissVelocityThresholdPx) {
+                val velocityTracker = VelocityTracker()
                 detectVerticalDragGestures(
+                    onDragStart = {
+                        velocityTracker.resetTracking()
+                    },
                     onDragEnd = {
-                        if (sheetDragOffset.value >= dismissDragThresholdPx) {
+                        if (isClosing) return@detectVerticalDragGestures
+                        val velocityY = velocityTracker.calculateVelocity().y
+                        val dragged = sheetDragOffset.value
+                        val shouldDismiss = dragged >= dismissDragThresholdPx ||
+                            (velocityY >= dismissVelocityThresholdPx && dragged >= dismissMinFlickPx)
+                        if (shouldDismiss) {
                             closeWithAnimation(onDismiss)
                         } else {
                             scope.launch {
@@ -281,6 +348,7 @@ fun FloatingWindowContent(
                         }
                     },
                     onDragCancel = {
+                        if (isClosing) return@detectVerticalDragGestures
                         scope.launch {
                             sheetDragOffset.animateTo(
                                 targetValue = 0f,
@@ -291,8 +359,10 @@ fun FloatingWindowContent(
                             )
                         }
                     },
-                    onVerticalDrag = { _, dragAmount ->
+                    onVerticalDrag = { change, dragAmount ->
+                        if (isClosing) return@detectVerticalDragGestures
                         val next = (sheetDragOffset.value + dragAmount).coerceAtLeast(0f)
+                        velocityTracker.addPosition(change.uptimeMillis, Offset(0f, next))
                         scope.launch { sheetDragOffset.snapTo(next) }
                     }
                 )
@@ -320,7 +390,7 @@ fun FloatingWindowContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .then(sheetDragModifier)
-                                .padding(top = 12.dp, bottom = 6.dp),
+                                .padding(top = 12.dp, bottom = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Box(
@@ -370,7 +440,9 @@ fun FloatingWindowContent(
                                         .padding(horizontal = 16.dp, vertical = 8.dp)
                                 ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(sheetDragModifier),
                                         horizontalArrangement = Arrangement.End,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -394,22 +466,19 @@ fun FloatingWindowContent(
                                         )
                                     }
                                 }
-                            } else if (currentIndex < photos.size) {
-                                val currentPhoto = photos[currentIndex]
+                            } else if (photos.isNotEmpty()) {
+                                val safeIndex = currentIndex.coerceIn(0, photos.lastIndex)
                                 PhotoViewerContent(
-                                    photoSelection = currentPhoto,
-                                    albumName = currentPhoto.photoInfo.albumName,
-                                    screenWidthPx = screenWidthPx,
+                                    photos = photos,
+                                    currentIndex = safeIndex,
                                     headerDragModifier = sheetDragModifier,
-                                    swipeThreshold = swipeThreshold,
-                                    slideDirection = slideDirection,
-                                    nearbyEnabled = !currentPhoto.fromNearby,
                                     onAction = { action ->
-                                        val position = currentIndex
+                                        val position = currentIndex.coerceIn(0, photos.lastIndex)
+                                        val activePhoto = photos[position]
                                         when (action) {
                                             PhotoAction.KEEP, PhotoAction.MARK_DELETE -> {
                                                 SessionStore.setAction(context, position, action)
-                                                reviewRepository.markReviewedAsync(photos[position].photoInfo.uri)
+                                                reviewRepository.markReviewedAsync(activePhoto.photoInfo.uri)
                                                 finishOrAdvance(position)
                                             }
                                             PhotoAction.MARK_MOVE -> {
@@ -424,8 +493,8 @@ fun FloatingWindowContent(
                                                         flaggedAlbums = flagged
                                                         availableAlbums = PhotoRepository.sortAlbumsForMove(
                                                             albums = all,
-                                                            currentBucketId = currentPhoto.photoInfo.bucketId,
-                                                            currentAlbumName = currentPhoto.photoInfo.albumName,
+                                                            currentBucketId = activePhoto.photoInfo.bucketId,
+                                                            currentAlbumName = activePhoto.photoInfo.albumName,
                                                             recentRelativePaths = recents
                                                         )
                                                     } catch (e: Exception) {
@@ -439,7 +508,7 @@ fun FloatingWindowContent(
                                             PhotoAction.VIEW_NEARBY -> {
                                                 scope.launch {
                                                     val nearby = photoRepository.getNearbyPhotos(
-                                                        currentPhoto.photoInfo,
+                                                        activePhoto.photoInfo,
                                                         nearbyCount
                                                     )
                                                     val existingUris = photos.map { it.photoInfo.uri }.toSet()
@@ -455,24 +524,12 @@ fun FloatingWindowContent(
                                         }
                                     },
                                     onDismiss = { closeWithAnimation(onDismiss) },
-                                    onSwipeLeft = {
-                                        if (currentIndex < photos.size - 1) {
-                                            slideDirection = 1
-                                            val next = currentIndex + 1
-                                            currentIndex = next
-                                            SessionStore.setIndex(context, next)
+                                    onPageChanged = { newPage ->
+                                        if (newPage in photos.indices && newPage != currentIndex) {
+                                            currentIndex = newPage
+                                            SessionStore.setIndex(context, newPage)
                                         }
-                                    },
-                                    onSwipeRight = {
-                                        if (currentIndex > 0) {
-                                            slideDirection = -1
-                                            val previous = currentIndex - 1
-                                            currentIndex = previous
-                                            SessionStore.setIndex(context, previous)
-                                        }
-                                    },
-                                    currentIndex = currentIndex,
-                                    totalCount = photos.size
+                                    }
                                 )
                             }
                         }
@@ -548,11 +605,22 @@ private fun MoveAlbumPickerOverlay(
 
     val pickerScope = rememberCoroutineScope()
     val pickerDragOffset = remember { Animatable(0f) }
-    val pickerDismissThresholdPx = with(LocalDensity.current) { 80.dp.toPx() }
-    val pickerDragModifier = Modifier.pointerInput(pickerDismissThresholdPx) {
+    val pickerDensity = LocalDensity.current
+    val pickerDismissThresholdPx = remember(pickerDensity) { with(pickerDensity) { 48.dp.toPx() } }
+    val pickerMinFlickPx = remember(pickerDensity) { with(pickerDensity) { 16.dp.toPx() } }
+    val pickerVelocityThresholdPx = remember(pickerDensity) { with(pickerDensity) { 450.dp.toPx() } }
+    val pickerDragModifier = Modifier.pointerInput(pickerDismissThresholdPx, pickerVelocityThresholdPx) {
+        val velocityTracker = VelocityTracker()
         detectVerticalDragGestures(
+            onDragStart = {
+                velocityTracker.resetTracking()
+            },
             onDragEnd = {
-                if (pickerDragOffset.value >= pickerDismissThresholdPx) {
+                val velocityY = velocityTracker.calculateVelocity().y
+                val dragged = pickerDragOffset.value
+                val shouldClose = dragged >= pickerDismissThresholdPx ||
+                    (velocityY >= pickerVelocityThresholdPx && dragged >= pickerMinFlickPx)
+                if (shouldClose) {
                     onClose()
                 } else {
                     pickerScope.launch {
@@ -577,8 +645,9 @@ private fun MoveAlbumPickerOverlay(
                     )
                 }
             },
-            onVerticalDrag = { _, dragAmount ->
+            onVerticalDrag = { change, dragAmount ->
                 val next = (pickerDragOffset.value + dragAmount).coerceAtLeast(0f)
+                velocityTracker.addPosition(change.uptimeMillis, Offset(0f, next))
                 pickerScope.launch { pickerDragOffset.snapTo(next) }
             }
         )
@@ -963,26 +1032,55 @@ fun SessionCompleteContent(
 
 @Composable
 fun PhotoViewerContent(
-    photoSelection: PhotoSelection,
-    albumName: String,
-    screenWidthPx: Float,
+    photos: List<PhotoSelection>,
+    currentIndex: Int,
     headerDragModifier: Modifier = Modifier,
-    swipeThreshold: Float,
-    slideDirection: Int,
-    nearbyEnabled: Boolean,
     onAction: (PhotoAction) -> Unit,
     onDismiss: () -> Unit,
-    onSwipeLeft: () -> Unit,
-    onSwipeRight: () -> Unit,
-    currentIndex: Int,
-    totalCount: Int
+    onPageChanged: (Int) -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val dragOffset = remember { Animatable(0f) }
+    val totalCount = photos.size
+    val safeIndex = currentIndex.coerceIn(0, (totalCount - 1).coerceAtLeast(0))
+    val photoSelection = photos[safeIndex]
+    val albumName = photoSelection.photoInfo.albumName
+    val nearbyEnabled = !photoSelection.fromNearby
 
-    LaunchedEffect(photoSelection.photoInfo.uri) {
-        dragOffset.snapTo(0f)
+    val pagerState = rememberPagerState(
+        initialPage = safeIndex,
+        pageCount = { photos.size }
+    )
+
+    val latestCurrentIndex by rememberUpdatedState(safeIndex)
+    val latestTotalCount by rememberUpdatedState(totalCount)
+    val latestOnPageChanged by rememberUpdatedState(onPageChanged)
+
+    // 手指滑动切页后立即同步外部索引与会话状态
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                if (page in 0 until latestTotalCount && page != latestCurrentIndex) {
+                    latestOnPageChanged(page)
+                }
+            }
+    }
+
+    // 按钮触发前进或队列外部更新时，平滑滚动到目标页（零闪回）
+    LaunchedEffect(safeIndex, totalCount) {
+        if (totalCount > 0 && pagerState.currentPage != safeIndex) {
+            if (abs(pagerState.currentPage - safeIndex) == 1) {
+                pagerState.animateScrollToPage(
+                    page = safeIndex,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
+            } else {
+                pagerState.scrollToPage(safeIndex)
+            }
+        }
     }
 
     val statusHint = when (photoSelection.action) {
@@ -995,7 +1093,7 @@ fun PhotoViewerContent(
     val isDeleteStatus = photoSelection.action == PhotoAction.MARK_DELETE
 
     val targetProgress = if (totalCount > 0) {
-        ((currentIndex + 1).toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
+        ((safeIndex + 1).toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -1078,90 +1176,50 @@ fun PhotoViewerContent(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // 照片视口：支持实时水平跟手拖动、边缘阻尼回弹、方向感知切换动画，且不与长图竖向滚动冲突
+        // 照片视口：预渲染相邻照片，滑动过程中实时跟随显示下一张，松手直接完成切换无闪回；
+        // 阈值调轻至 10% 卡片宽度并支持轻快甩动切页，同时保留长图竖向滚动。
+        val pagerFlingBehavior = PagerDefaults.flingBehavior(
+            state = pagerState,
+            pagerSnapDistance = PagerSnapDistance.atMost(1),
+            snapAnimationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium
+            ),
+            snapPositionalThreshold = 0.10f
+        )
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surface)
-                .pointerInput(swipeThreshold, currentIndex, totalCount) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            val offset = dragOffset.value
-                            if (offset > swipeThreshold && currentIndex > 0) {
-                                onSwipeRight()
-                            } else if (offset < -swipeThreshold && currentIndex < totalCount - 1) {
-                                onSwipeLeft()
-                            }
-                            scope.launch {
-                                dragOffset.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                )
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch {
-                                dragOffset.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMedium
-                                    )
-                                )
-                            }
-                        },
-                        onHorizontalDrag = { _, dragAmount ->
-                            val atLeftEdge = currentIndex == 0 && (dragOffset.value + dragAmount) > 0f
-                            val atRightEdge = currentIndex >= totalCount - 1 && (dragOffset.value + dragAmount) < 0f
-                            val resistance = if (atLeftEdge || atRightEdge) 0.25f else 1f
-                            val maxOffset = (screenWidthPx * 0.65f).coerceAtLeast(180f)
-                            val next = (dragOffset.value + dragAmount * resistance)
-                                .coerceIn(-maxOffset, maxOffset)
-                            scope.launch {
-                                dragOffset.snapTo(next)
-                            }
-                        }
-                    )
-                }
         ) {
-            AnimatedContent(
-                targetState = photoSelection.photoInfo.uri,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val dx = dragOffset.value
-                        translationX = dx
-                        rotationZ = (dx / 72f).coerceIn(-3.5f, 3.5f)
-                        val norm = abs(dx) / screenWidthPx.coerceAtLeast(1f)
-                        alpha = (1f - norm * 0.45f).coerceIn(0.65f, 1f)
-                    },
-                transitionSpec = {
-                    val forward = slideDirection >= 0
-                    val enter = slideInHorizontally(
-                        animationSpec = tween(230, easing = FastOutSlowInEasing),
-                        initialOffsetX = { if (forward) it / 4 else -it / 4 }
-                    ) + fadeIn(tween(220)) + scaleIn(
-                        initialScale = 0.96f,
-                        animationSpec = tween(220)
-                    )
-                    val exit = slideOutHorizontally(
-                        animationSpec = tween(170, easing = FastOutSlowInEasing),
-                        targetOffsetX = { if (forward) -it / 5 else it / 5 }
-                    ) + fadeOut(tween(150)) + scaleOut(
-                        targetScale = 0.96f,
-                        animationSpec = tween(150)
-                    )
-                    enter togetherWith exit
-                },
-                label = "photoTransition"
-            ) { photoUriString ->
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+                pageSpacing = 12.dp,
+                beyondViewportPageCount = 1,
+                flingBehavior = pagerFlingBehavior,
+                key = { index -> photos.getOrNull(index)?.photoInfo?.uri ?: index }
+            ) { page ->
+                val pageSelection = photos.getOrNull(page) ?: return@HorizontalPager
+                val photoUriString = pageSelection.photoInfo.uri
                 val scrollState = rememberScrollState()
-                Box(modifier = Modifier.fillMaxSize()) {
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val pageOffset = ((pagerState.currentPage - page) +
+                                pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
+                            val absOffset = abs(pageOffset)
+                            val scale = 1f - absOffset * 0.04f
+                            scaleX = scale
+                            scaleY = scale
+                            alpha = 1f - absOffset * 0.25f
+                        }
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1175,7 +1233,7 @@ fun PhotoViewerContent(
                             val request = remember(imageUri, context) {
                                 ImageRequest.Builder(context)
                                     .data(imageUri)
-                                    .crossfade(200)
+                                    .crossfade(false)
                                     .build()
                             }
                             AsyncImage(
@@ -1402,7 +1460,7 @@ fun PhotoViewerContent(
                 )
             }
             AnimatedContent(
-                targetState = currentIndex to totalCount,
+                targetState = safeIndex to totalCount,
                 transitionSpec = {
                     fadeIn(tween(160)) togetherWith fadeOut(tween(120))
                 },

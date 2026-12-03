@@ -1,14 +1,13 @@
 package com.changakira.daylit.data.session
 
 import android.content.Context
-import android.net.Uri
-import android.provider.MediaStore
 import android.util.Log
 import com.changakira.daylit.R
 import com.changakira.daylit.data.model.MoveTarget
 import com.changakira.daylit.data.model.PhotoAction
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.model.PhotoSelection
+import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,12 +19,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object SessionStore {
+    internal data class ReconcileResult(
+        val photos: List<PhotoSelection>,
+        val index: Int,
+        val changed: Boolean
+    )
+
     private val lock = Any()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var photos: MutableList<PhotoSelection> = mutableListOf()
     private var index: Int = 0
     private var restored = false
+    private var generation: Long = 0L
 
     val queue: List<PhotoSelection>
         get() = synchronized(lock) { photos.map { it.copy() } }
@@ -36,6 +42,9 @@ object SessionStore {
     val isActive: Boolean
         get() = synchronized(lock) { photos.isNotEmpty() }
 
+    /**
+     * 首次启动时从 DataStore 恢复未完成的一轮；之后常驻内存。
+     */
     suspend fun restoreIfNeeded(context: Context) {
         synchronized(lock) {
             if (restored) return
@@ -47,41 +56,188 @@ object SessionStore {
         val (savedPhotos, savedIndex) = parsed
         if (savedPhotos.isEmpty()) return
 
-        val alive = withContext(Dispatchers.IO) {
-            savedPhotos.filter { existsInMediaStore(appContext, it.photoInfo.uri) }
+        synchronized(lock) {
+            if (photos.isEmpty()) {
+                photos = savedPhotos.toMutableList()
+                index = savedIndex.coerceIn(0, savedPhotos.lastIndex)
+                generation++
+            }
         }
-        if (alive.isEmpty()) {
-            finish(appContext)
-            return
+        Log.d("SessionStore", "从本地恢复未完成的一轮：${savedPhotos.size} 张，进度 $savedIndex")
+    }
+
+    /**
+     * 将当前待判断队列与系统 MediaStore 实时对账：
+     * - 用户在系统相册中删除的照片会自动移出队列；
+     * - 用户移出已选相册的照片会自动移出队列；
+     * - 用户在已选相册之间移动的照片会自动更新所属相册与元数据（若已移入预设目标则清除重复移动标记）；
+     * - 若整轮照片均已失效，则自动结束本轮以便重新抽图。
+     */
+    suspend fun syncWithMediaStore(
+        context: Context,
+        enabledAlbums: Set<String>
+    ): Boolean {
+        val appContext = context.applicationContext
+        restoreIfNeeded(appContext)
+
+        val (snapshotPhotos, snapshotIndex, snapshotGen) = synchronized(lock) {
+            Triple(photos.map { it.copy() }, index, generation)
+        }
+        if (snapshotPhotos.isEmpty()) return false
+
+        val repo = PhotoRepository(appContext)
+        val lookups = withContext(Dispatchers.IO) {
+            snapshotPhotos.associate { sel ->
+                sel.photoInfo.uri to repo.queryLivePhoto(sel.photoInfo.uri)
+            }
         }
 
-        val currentUri = savedPhotos.getOrNull(savedIndex)?.photoInfo?.uri
-        val dropped = alive.size != savedPhotos.size
+        val reconciled = reconcileQueue(
+            currentPhotos = snapshotPhotos,
+            currentIndex = snapshotIndex,
+            enabledAlbums = enabledAlbums,
+            lookup = { sel -> lookups[sel.photoInfo.uri] ?: PhotoRepository.LivePhotoLookup.Unavailable }
+        )
+
+        if (!reconciled.changed) return false
+
+        var jsonToPersist: String? = null
+        var shouldClear = false
+        var applied = false
+
         synchronized(lock) {
-            photos = alive.toMutableList()
-            index = currentUri?.let { uri ->
-                alive.indexOfFirst { it.photoInfo.uri == uri }
-            }?.takeIf { it >= 0 } ?: 0
+            if (generation != snapshotGen) return false
+            applied = true
+            if (reconciled.photos.isEmpty()) {
+                photos = mutableListOf()
+                index = 0
+                generation++
+                shouldClear = true
+            } else {
+                photos = reconciled.photos.toMutableList()
+                index = reconciled.index
+                generation++
+                jsonToPersist = snapshot()
+            }
         }
-        if (dropped) write(appContext, snapshot())
-        Log.d("SessionStore", "恢复未完成的一轮：${alive.size} 张，进度 $currentIndex")
+
+        if (applied) {
+            write(appContext, if (shouldClear) null else jsonToPersist)
+            Log.d(
+                "SessionStore",
+                "待判断队列已与系统相册同步：${snapshotPhotos.size} -> ${reconciled.photos.size} 张，进度 ${reconciled.index}"
+            )
+        }
+        return applied
+    }
+
+    internal fun reconcileQueue(
+        currentPhotos: List<PhotoSelection>,
+        currentIndex: Int,
+        enabledAlbums: Set<String>,
+        lookup: (PhotoSelection) -> PhotoRepository.LivePhotoLookup
+    ): ReconcileResult {
+        if (currentPhotos.isEmpty()) {
+            return ReconcileResult(emptyList(), 0, changed = false)
+        }
+
+        var changed = false
+        val alive = ArrayList<PhotoSelection>(currentPhotos.size)
+
+        for (selection in currentPhotos) {
+            when (val live = lookup(selection)) {
+                is PhotoRepository.LivePhotoLookup.Missing -> {
+                    changed = true
+                }
+                is PhotoRepository.LivePhotoLookup.Unavailable -> {
+                    alive.add(selection.copy())
+                }
+                is PhotoRepository.LivePhotoLookup.Found -> {
+                    val liveInfo = live.photoInfo
+                    val oldInfo = selection.photoInfo
+                    val albumChanged =
+                        (oldInfo.bucketId > 0L && liveInfo.bucketId > 0L && liveInfo.bucketId != oldInfo.bucketId) ||
+                            liveInfo.albumName != oldInfo.albumName
+
+                    // 用户将照片移出了当前勾选的相册范围，或该相册已被取消勾选/删除
+                    val outOfScope = enabledAlbums.isEmpty() || liveInfo.albumName !in enabledAlbums
+                    if (outOfScope) {
+                        changed = true
+                        continue
+                    }
+
+                    var nextAction = selection.action
+                    var nextMoveTarget = selection.moveTarget
+                    if (nextAction == PhotoAction.MARK_MOVE && nextMoveTarget != null) {
+                        val sameBucket =
+                            nextMoveTarget.bucketId > 0L &&
+                                liveInfo.bucketId > 0L &&
+                                nextMoveTarget.bucketId == liveInfo.bucketId
+                        val sameRelPath = !live.relativePath.isNullOrEmpty() &&
+                            PhotoRepository.normalizeRelativePath(live.relativePath)
+                                .equals(
+                                    PhotoRepository.normalizeRelativePath(nextMoveTarget.relativePath),
+                                    ignoreCase = true
+                                )
+                        val sameName = albumChanged && nextMoveTarget.albumName == liveInfo.albumName
+                        if (sameBucket || sameRelPath || sameName) {
+                            nextAction = PhotoAction.KEEP
+                            nextMoveTarget = null
+                            changed = true
+                        }
+                    }
+
+                    if (liveInfo != oldInfo) {
+                        changed = true
+                    }
+
+                    alive.add(
+                        selection.copy(
+                            photoInfo = liveInfo,
+                            action = nextAction,
+                            moveTarget = nextMoveTarget
+                        )
+                    )
+                }
+            }
+        }
+
+        if (alive.isEmpty()) {
+            return ReconcileResult(emptyList(), 0, changed = true)
+        }
+
+        val currentUri = currentPhotos.getOrNull(currentIndex)?.photoInfo?.uri
+        val keptPosition = currentUri?.let { uri ->
+            alive.indexOfFirst { it.photoInfo.uri == uri }
+        }?.takeIf { it >= 0 }
+        val nextIndex = keptPosition ?: currentIndex.coerceIn(0, alive.lastIndex)
+
+        return ReconcileResult(
+            photos = alive,
+            index = nextIndex,
+            changed = changed || nextIndex != currentIndex
+        )
     }
 
     fun startRound(context: Context, selections: List<PhotoSelection>) {
         val appContext = context.applicationContext
-        synchronized(lock) {
+        val json = synchronized(lock) {
             photos = selections.toMutableList()
             index = 0
             restored = true
+            generation++
+            snapshot()
         }
-        write(appContext, snapshot())
+        write(appContext, json)
     }
 
     fun setIndex(context: Context, position: Int) {
         val appContext = context.applicationContext
         val json = synchronized(lock) {
             if (photos.isEmpty()) return
-            index = position.coerceIn(0, photos.size - 1)
+            val clamped = position.coerceIn(0, photos.size - 1)
+            if (index == clamped) return
+            index = clamped
             snapshot()
         }
         write(appContext, json)
@@ -122,6 +278,7 @@ object SessionStore {
             val before = photos.take(index + 1)
             val after = photos.drop(index + 1)
             photos = (before + extra + after).toMutableList()
+            generation++
             snapshot()
         }
         write(appContext, json)
@@ -133,6 +290,7 @@ object SessionStore {
             photos = mutableListOf()
             index = 0
             restored = true
+            generation++
         }
         write(appContext, null)
     }
@@ -236,18 +394,6 @@ object SessionStore {
         } catch (e: Exception) {
             Log.e("SessionStore", "会话数据解析失败，丢弃本轮", e)
             null
-        }
-    }
-
-    private fun existsInMediaStore(context: Context, uriString: String): Boolean {
-        return try {
-            val projection = arrayOf(MediaStore.Images.Media._ID)
-            context.contentResolver.query(Uri.parse(uriString), projection, null, null, null)?.use {
-                it.moveToFirst()
-            } ?: true
-        } catch (e: Exception) {
-            Log.d("SessionStore", "存在性检查失败，保留该照片: $uriString")
-            true
         }
     }
 

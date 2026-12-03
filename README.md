@@ -4,7 +4,7 @@
   <p>每次点亮屏幕，让相册里吃灰的照片<b>见光</b>一次，顺手决定留、移、删。无网络权限，照片不出设备。</p>
   <p>
     <img alt="platform" src="https://img.shields.io/badge/Android-7.0%2B-green"/>
-    <img alt="release" src="https://img.shields.io/badge/release-v1.17-blue"/>
+    <img alt="release" src="https://img.shields.io/badge/release-v1.18-blue"/>
     <img alt="lang" src="https://img.shields.io/badge/Kotlin-2.0.21-orange"/>
     <img alt="offline" src="https://img.shields.io/badge/联网-不需要-informational"/>
     <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/License-MIT-brightgreen"/></a>

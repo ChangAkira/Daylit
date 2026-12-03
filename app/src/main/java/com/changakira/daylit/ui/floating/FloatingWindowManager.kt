@@ -1,12 +1,19 @@
 package com.changakira.daylit.ui.floating
 
+import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Build
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import androidx.annotation.RequiresApi
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -23,14 +30,17 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.changakira.daylit.data.model.PendingMove
+import com.changakira.daylit.service.BackgroundService
 import com.changakira.daylit.ui.confirm.ConfirmDeleteActivity
 import com.changakira.daylit.util.PermissionHelper
 
 class FloatingWindowManager(private val context: Context) {
     private var windowManager: WindowManager? = null
+    private var rootContainer: FrameLayout? = null
     private var composeView: ComposeView? = null
     private var lifecycleOwner: LifecycleOwner? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var backAction: (() -> Unit)? = null
 
     fun show() {
         try {
@@ -38,7 +48,7 @@ class FloatingWindowManager(private val context: Context) {
                 Log.e("FloatingWindowManager", "没有悬浮窗权限")
                 return
             }
-            if (composeView != null) {
+            if (rootContainer != null) {
                 Log.d("FloatingWindowManager", "悬浮窗已在显示，保持当前进度")
                 return
             }
@@ -49,7 +59,7 @@ class FloatingWindowManager(private val context: Context) {
                 return
             }
 
-            val appContext = if (context is android.app.Service) {
+            val appContext = if (context is Service) {
                 context.applicationContext
             } else {
                 context
@@ -81,22 +91,40 @@ class FloatingWindowManager(private val context: Context) {
 
             lifecycleOwner = owner
 
-            composeView = ComposeView(appContext).apply {
+            val container = BackInterceptContainer(appContext) {
+                backAction?.invoke() ?: dismiss(notifyUserDismiss = true)
+            }.apply {
                 setViewTreeLifecycleOwner(owner)
                 setViewTreeSavedStateRegistryOwner(owner)
                 setViewTreeViewModelStoreOwner(owner)
             }
 
-            composeView?.setContent {
+            val cv = ComposeView(appContext).apply {
+                setViewTreeLifecycleOwner(owner)
+                setViewTreeSavedStateRegistryOwner(owner)
+                setViewTreeViewModelStoreOwner(owner)
+            }
+            container.addView(
+                cv,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+            rootContainer = container
+            composeView = cv
+
+            cv.setContent {
                 com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme {
                     CompositionLocalProvider(
                         LocalContentColor provides MaterialTheme.colorScheme.onSurface
                     ) {
                         FloatingWindowContent(
-                            onDismiss = { dismiss() },
-                            onFocusableChange = { focusable -> setFocusable(focusable) },
+                            onDismiss = { dismiss(notifyUserDismiss = true) },
+                            onFocusableChange = { needsKeyboard -> setKeyboardMode(needsKeyboard) },
+                            onRegisterBackHandler = { handler -> backAction = handler },
                             onComplete = { photosToDelete, photosToMove ->
-                                dismiss()
+                                dismiss(notifyUserDismiss = true)
                                 if (photosToDelete.isNotEmpty() || photosToMove.isNotEmpty()) {
                                     showConfirmDeleteActivity(photosToDelete, photosToMove)
                                 }
@@ -120,10 +148,11 @@ class FloatingWindowManager(private val context: Context) {
                     WindowManager.LayoutParams.TYPE_PHONE
                 }
                 format = PixelFormat.TRANSLUCENT
-                flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                // 允许获取焦点以便接收系统返回键 / 侧滑返回手势，同时保留 NOT_TOUCH_MODAL 不拦截上方空白区域操作
+                flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                         WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
                 width = WindowManager.LayoutParams.MATCH_PARENT
                 height = windowHeight
                 gravity = Gravity.BOTTOM
@@ -132,41 +161,41 @@ class FloatingWindowManager(private val context: Context) {
             }
             layoutParams = params
 
-            windowManager?.addView(composeView, params)
+            windowManager?.addView(container, params)
+            container.requestFocus()
         } catch (e: Exception) {
             Log.e("FloatingWindowManager", "显示悬浮窗失败", e)
+            dismiss(notifyUserDismiss = false)
         }
     }
 
-    fun setFocusable(focusable: Boolean) {
-        val view = composeView ?: return
+    private fun setKeyboardMode(needsKeyboard: Boolean) {
+        val view = rootContainer ?: return
         val params = layoutParams ?: return
         val wm = windowManager ?: return
         try {
-            val newFlags = if (focusable) {
-                params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-            } else {
-                params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            }
-            val newSoftInputMode = if (focusable) {
+            val newSoftInputMode = if (needsKeyboard) {
                 @Suppress("DEPRECATION")
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                         WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
             } else {
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
             }
-            if (params.flags != newFlags || params.softInputMode != newSoftInputMode) {
-                params.flags = newFlags
+            if (params.softInputMode != newSoftInputMode) {
                 params.softInputMode = newSoftInputMode
                 wm.updateViewLayout(view, params)
             }
         } catch (e: Exception) {
-            Log.w("FloatingWindowManager", "更新悬浮窗焦点标志失败", e)
+            Log.w("FloatingWindowManager", "更新悬浮窗输入法模式失败", e)
         }
     }
 
-    fun dismiss() {
+    fun dismiss(notifyUserDismiss: Boolean = false) {
+        val hadView = rootContainer != null
         try {
+            if (notifyUserDismiss) {
+                BackgroundService.notifyOverlayDismissed()
+            }
             lifecycleOwner?.let { owner ->
                 val lifecycle = owner.lifecycle
                 if (lifecycle is LifecycleRegistry) {
@@ -176,16 +205,21 @@ class FloatingWindowManager(private val context: Context) {
                     owner.viewModelStore.clear()
                 }
             }
-            composeView?.let { view ->
+            rootContainer?.let { view ->
                 windowManager?.removeView(view)
             }
         } catch (e: Exception) {
             Log.e("FloatingWindowManager", "关闭悬浮窗失败", e)
         } finally {
+            rootContainer = null
             composeView = null
             windowManager = null
             lifecycleOwner = null
             layoutParams = null
+            backAction = null
+        }
+        if (notifyUserDismiss && hadView) {
+            (context as? Service)?.stopSelf()
         }
     }
 
@@ -201,5 +235,70 @@ class FloatingWindowManager(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         }
         context.startActivity(intent)
+    }
+
+    /**
+     * 拦截系统返回键（Android 7–12 / 三键导航）与系统侧滑返回（Android 13+ OnBackInvokedCallback）。
+     */
+    private class BackInterceptContainer(
+        context: Context,
+        private val onBackPressed: () -> Unit
+    ) : FrameLayout(context) {
+        private var backInvokedToken: Any? = null
+
+        init {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            requestFocus()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                backInvokedToken = BackInvokedHelper.register(this, onBackPressed)
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                BackInvokedHelper.unregister(this, backInvokedToken)
+                backInvokedToken = null
+            }
+            super.onDetachedFromWindow()
+        }
+
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    keyDispatcherState?.startTracking(event, this)
+                    return true
+                } else if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                    if (keyDispatcherState?.isTracking(event) == true) {
+                        onBackPressed()
+                        return true
+                    }
+                }
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private object BackInvokedHelper {
+        fun register(view: View, onBackPressed: () -> Unit): Any? {
+            val dispatcher = view.findOnBackInvokedDispatcher() ?: return null
+            val callback = OnBackInvokedCallback { onBackPressed() }
+            dispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                callback
+            )
+            return callback
+        }
+
+        fun unregister(view: View, token: Any?) {
+            val callback = token as? OnBackInvokedCallback ?: return
+            view.findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(callback)
+        }
     }
 }

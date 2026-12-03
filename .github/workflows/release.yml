@@ -9,7 +9,7 @@ on:
       tag_name:
         description: 'Release tag name (e.g. v1.14)'
         required: true
-        default: 'v1.17'
+        default: 'v1.18'
 
 permissions:
   contents: write
@@ -90,7 +90,7 @@ jobs:
         run: |
           TAG="${{ steps.apk.outputs.tag }}"
           APK_OUT="${{ steps.apk.outputs.apk_path }}"
-          TITLE="${TAG} 正式启用独立包名 com.changakira.daylit"
+          TITLE="${TAG} 相册队列实时同步、返回键关闭与无缝滑图"
           NOTES_FILE="docs/RELEASE_NOTES.md"
           if [ ! -f "$NOTES_FILE" ]; then
             echo "Daylit ${TAG}" > /tmp/release_notes.md

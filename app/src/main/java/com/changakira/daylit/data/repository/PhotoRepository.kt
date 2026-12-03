@@ -18,8 +18,10 @@ import com.changakira.daylit.data.model.MoveTarget
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.util.PermissionHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
@@ -43,6 +45,12 @@ class PhotoRepository(private val context: Context) {
         data class Success(val newUri: String) : MoveResult()
         data class NeedsPermission(val intentSender: IntentSender) : MoveResult()
         data class Failure(val reason: String) : MoveResult()
+    }
+
+    sealed class LivePhotoLookup {
+        data class Found(val photoInfo: PhotoInfo, val relativePath: String?) : LivePhotoLookup()
+        data object Missing : LivePhotoLookup()
+        data object Unavailable : LivePhotoLookup()
     }
 
     companion object {
@@ -123,6 +131,9 @@ class PhotoRepository(private val context: Context) {
                 )
             )
         }
+
+        fun pruneMissingAlbums(stored: Set<String>, existing: Set<String>): Set<String> =
+            stored.intersect(existing)
     }
 
     suspend fun getAllPhotosFromAlbums(albumNames: Set<String>): List<PhotoInfo> = withContext(Dispatchers.IO) {
@@ -195,21 +206,157 @@ class PhotoRepository(private val context: Context) {
     }
 
     suspend fun getAllAlbumNames(): List<String> = withContext(Dispatchers.IO) {
-        val albums = mutableSetOf<String>()
-        val projection = arrayOf(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-        context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            null,
-            null,
-            null
-        )?.use { cursor ->
-            val bucketColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            while (cursor.moveToNext()) {
-                cursor.getString(bucketColumn)?.let { albums.add(it) }
+        getAllAlbumNamesOrNull()?.toList()?.sorted() ?: emptyList()
+    }
+
+    /**
+     * 查询当前系统 MediaStore 中真实存在的相册名集合。
+     * 无存储权限或查询失败时返回 null，避免误清空用户已选相册。
+     */
+    suspend fun getAllAlbumNamesOrNull(): Set<String>? = withContext(Dispatchers.IO) {
+        if (!PermissionHelper.hasStoragePermission(context)) return@withContext null
+        try {
+            val albums = mutableSetOf<String>()
+            val projection = arrayOf(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+            val cursor = context.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                null,
+                null,
+                null
+            ) ?: return@withContext null
+            cursor.use {
+                val bucketColumn = it.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                while (it.moveToNext()) {
+                    it.getString(bucketColumn)?.takeIf { name -> name.isNotBlank() }?.let { name ->
+                        albums.add(name)
+                    }
+                }
             }
+            albums
+        } catch (e: Exception) {
+            Log.w(TAG, "查询现存相册列表失败", e)
+            null
         }
-        albums.toList().sorted()
+    }
+
+    /**
+     * 清理已被用户在系统相册中删除（或清空）的幽灵相册记录，
+     * 同步修正「已选相册」与「插旗记号」状态，并返回清理后的已选相册集合。
+     */
+    suspend fun syncStoredAlbums(preferencesRepository: PreferencesRepository): Set<String> {
+        val currentEnabled = preferencesRepository.enabledAlbums.first()
+        val existing = getAllAlbumNamesOrNull() ?: return currentEnabled
+        val cleanedEnabled = pruneMissingAlbums(currentEnabled, existing)
+        if (cleanedEnabled != currentEnabled) {
+            preferencesRepository.setEnabledAlbums(cleanedEnabled)
+            Log.d(TAG, "已自动移除失效相册：${currentEnabled - cleanedEnabled}")
+        }
+        val currentFlagged = preferencesRepository.flaggedAlbums.first()
+        val cleanedFlagged = pruneMissingAlbums(currentFlagged, existing)
+        if (cleanedFlagged != currentFlagged) {
+            preferencesRepository.setFlaggedAlbums(cleanedFlagged)
+        }
+        return cleanedEnabled
+    }
+
+    /**
+     * 查询单张照片在 MediaStore 中的最新状态（是否仍存在、是否进了回收站、当前所在相册与路径）。
+     */
+    suspend fun queryLivePhoto(uriString: String): LivePhotoLookup = withContext(Dispatchers.IO) {
+        if (!PermissionHelper.hasStoragePermission(context)) {
+            return@withContext LivePhotoLookup.Unavailable
+        }
+        val photoUri = runCatching { Uri.parse(uriString) }.getOrNull()
+            ?: return@withContext LivePhotoLookup.Missing
+        val cols = mutableListOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media.DATE_MODIFIED,
+            MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.WIDTH,
+            MediaStore.Images.Media.HEIGHT,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Images.Media.BUCKET_ID
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            cols.add(MediaStore.Images.Media.RELATIVE_PATH)
+            cols.add(MediaStore.MediaColumns.IS_PENDING)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            cols.add(MediaStore.MediaColumns.IS_TRASHED)
+        }
+        try {
+            val cursor = context.contentResolver.query(
+                photoUri,
+                cols.toTypedArray(),
+                null,
+                null,
+                null
+            ) ?: return@withContext LivePhotoLookup.Unavailable
+            cursor.use {
+                if (!it.moveToFirst()) return@withContext LivePhotoLookup.Missing
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val pendingIdx = it.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                    if (pendingIdx >= 0 && it.getInt(pendingIdx) != 0) {
+                        return@withContext LivePhotoLookup.Missing
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val trashedIdx = it.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                    if (trashedIdx >= 0 && it.getInt(trashedIdx) != 0) {
+                        return@withContext LivePhotoLookup.Missing
+                    }
+                }
+                // 再校验底层文件句柄是否存在，避免部分 ROM 回收站/删除后 MediaStore 延迟刷新
+                try {
+                    context.contentResolver.openAssetFileDescriptor(photoUri, "r")?.close()
+                        ?: return@withContext LivePhotoLookup.Missing
+                } catch (_: FileNotFoundException) {
+                    return@withContext LivePhotoLookup.Missing
+                } catch (_: Exception) {
+                    // 权限或其他系统差异不误判删除，沿用 MediaStore 行结果
+                }
+                val nameCol = it.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+                val dateAddedCol = it.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+                val dateModifiedCol = it.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
+                val sizeCol = it.getColumnIndex(MediaStore.Images.Media.SIZE)
+                val widthCol = it.getColumnIndex(MediaStore.Images.Media.WIDTH)
+                val heightCol = it.getColumnIndex(MediaStore.Images.Media.HEIGHT)
+                val bucketCol = it.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                val bucketIdCol = it.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
+                val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    it.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                } else {
+                    -1
+                }
+                val relPath = if (relPathCol >= 0) {
+                    it.getString(relPathCol)?.let { raw -> normalizeRelativePath(raw) }?.ifEmpty { null }
+                } else {
+                    null
+                }
+                val info = PhotoInfo(
+                    uri = uriString,
+                    albumName = if (bucketCol >= 0) (it.getString(bucketCol) ?: unknownAlbum) else unknownAlbum,
+                    dateAdded = if (dateAddedCol >= 0) it.getLong(dateAddedCol) * 1000 else 0L,
+                    dateModified = if (dateModifiedCol >= 0) it.getLong(dateModifiedCol) * 1000 else 0L,
+                    size = if (sizeCol >= 0) it.getLong(sizeCol) else 0L,
+                    width = if (widthCol >= 0) it.getInt(widthCol) else 0,
+                    height = if (heightCol >= 0) it.getInt(heightCol) else 0,
+                    displayName = if (nameCol >= 0) (it.getString(nameCol) ?: "") else "",
+                    bucketId = if (bucketIdCol >= 0) it.getLong(bucketIdCol) else -1L
+                )
+                LivePhotoLookup.Found(info, relPath)
+            }
+        } catch (_: FileNotFoundException) {
+            LivePhotoLookup.Missing
+        } catch (_: IllegalArgumentException) {
+            LivePhotoLookup.Missing
+        } catch (e: Exception) {
+            Log.d(TAG, "查询照片实时状态失败，暂保留: $uriString (${e.message})")
+            LivePhotoLookup.Unavailable
+        }
     }
 
     suspend fun getAllAlbums(): List<AlbumInfo> = withContext(Dispatchers.IO) {

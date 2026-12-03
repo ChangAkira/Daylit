@@ -85,8 +85,16 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import com.changakira.daylit.R
+import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.data.session.SessionStore
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import com.changakira.daylit.service.BackgroundService
 import com.changakira.daylit.service.FloatingWindowService
 import com.changakira.daylit.ui.about.AboutActivity
@@ -125,6 +133,7 @@ class SettingsActivity : ComponentActivity() {
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val photoRepository = remember { PhotoRepository(context) }
     val preferencesRepository = remember { PreferencesRepository(context) }
     val scope = rememberCoroutineScope()
 
@@ -153,10 +162,38 @@ fun SettingsScreen(onBack: () -> Unit) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 allFilesGranted = PermissionHelper.canDeleteWithoutConfirm(context)
+                scope.launch {
+                    val cleaned = photoRepository.syncStoredAlbums(preferencesRepository)
+                    SessionStore.syncWithMediaStore(context, cleaned)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+
+        var syncJob: Job? = null
+        val contentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                syncJob?.cancel()
+                syncJob = scope.launch {
+                    delay(350L)
+                    val cleaned = photoRepository.syncStoredAlbums(preferencesRepository)
+                    SessionStore.syncWithMediaStore(context, cleaned)
+                }
+            }
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                contentObserver
+            )
+        }
+
+        onDispose {
+            syncJob?.cancel()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { context.contentResolver.unregisterContentObserver(contentObserver) }
+        }
     }
 
     Scaffold(
