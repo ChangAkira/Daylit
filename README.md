@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/logo.png" width="132" alt="见光 (Daylit) logo"/>
   <h1>见光 · Daylit</h1>
-  <p>每次点亮屏幕，让相册里吃灰的照片<b>见光</b>一次，顺手决定留、移、删。无网络权限，照片不出设备。</p>
+  <p>每次点亮屏幕，让相册里几张吃灰的照片<b>见光</b>一次，顺手决定留、移、删。无网络权限，照片不出设备。</p>
   <p>
     <img alt="platform" src="https://img.shields.io/badge/Android-7.0%2B-green"/>
     <img alt="release" src="https://img.shields.io/badge/release-v1.18-blue"/>
