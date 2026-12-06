@@ -1,6 +1,11 @@
 package com.changakira.daylit
 
 import android.app.Application
+import android.os.Build
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.ui.theme.ThemeState
 import kotlinx.coroutines.CoroutineScope
@@ -9,7 +14,20 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
-class PhotosManagerApp : Application() {
+class PhotosManagerApp : Application(), ImageLoaderFactory {
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .components {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .build()
+    }
+
     override fun onCreate() {
         super.onCreate()
         val repository = PreferencesRepository(applicationContext)

@@ -137,9 +137,6 @@ class FloatingWindowManager(private val context: Context) {
             (lifecycleOwner?.lifecycle as? LifecycleRegistry)?.currentState = Lifecycle.State.STARTED
             (lifecycleOwner?.lifecycle as? LifecycleRegistry)?.currentState = Lifecycle.State.RESUMED
 
-            val displayMetrics = android.content.res.Resources.getSystem().displayMetrics
-            val windowHeight = (displayMetrics.heightPixels * 0.75).toInt()
-
             val params = WindowManager.LayoutParams().apply {
                 type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -148,13 +145,12 @@ class FloatingWindowManager(private val context: Context) {
                     WindowManager.LayoutParams.TYPE_PHONE
                 }
                 format = PixelFormat.TRANSLUCENT
-                // 允许获取焦点以便接收系统返回键 / 侧滑返回手势，同时保留 NOT_TOUCH_MODAL 不拦截上方空白区域操作
+                // 全屏透明宿主窗口：既能稳定接收系统返回键/侧滑返回，也能在点击弹窗外上方区域时顺滑收起
                 flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
                 softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
                 width = WindowManager.LayoutParams.MATCH_PARENT
-                height = windowHeight
+                height = WindowManager.LayoutParams.MATCH_PARENT
                 gravity = Gravity.BOTTOM
                 x = 0
                 y = 0

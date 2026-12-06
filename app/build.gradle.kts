@@ -24,8 +24,8 @@ android {
         applicationId = "com.changakira.daylit"
         minSdk = 24
         targetSdk = 36
-        versionCode = 19
-        versionName = "1.18"
+        versionCode = 20
+        versionName = "1.19"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -92,6 +92,7 @@ dependencies {
     
     // Coil for image loading
     implementation(libs.coil.compose)
+    implementation(libs.coil.gif)
     
     // WorkManager
     implementation(libs.androidx.work.runtime.ktx)

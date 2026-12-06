@@ -30,6 +30,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -38,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -83,6 +85,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -305,11 +308,42 @@ fun FloatingWindowContent(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedVisibility(
-            visible = sheetVisible,
-            modifier = Modifier.fillMaxSize(),
-            enter = slideInVertically(
+    val scrimVisibility by animateFloatAsState(
+        targetValue = if (sheetVisible) 1f else 0f,
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        label = "sheetScrimVisibility"
+    )
+    val scrimDragFade = (1f - (sheetDragOffset.value / (dismissDragThresholdPx * 4f))).coerceIn(0f, 1f)
+    val scrimAlpha = 0.28f * scrimVisibility * scrimDragFade
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = scrimAlpha))
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 弹窗上方空白区域：点击即平滑收起弹窗
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.25f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        closeWithAnimation(onDismiss)
+                    }
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.75f)
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = sheetVisible,
+                    modifier = Modifier.fillMaxSize(),
+                    enter = slideInVertically(
                 animationSpec = spring(
                     dampingRatio = 0.86f,
                     stiffness = Spring.StiffnessMediumLow
@@ -536,7 +570,7 @@ fun FloatingWindowContent(
                     }
 
                     // 移动到目标相册浮层：柔和滑入淡入，避免生硬切屏
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = showMovePicker && currentIndex < photos.size,
                         modifier = Modifier.fillMaxSize(),
                         enter = slideInVertically(
@@ -576,6 +610,8 @@ fun FloatingWindowContent(
                         )
                     }
                 }
+            }
+        }
             }
         }
     }
@@ -1195,6 +1231,7 @@ fun PhotoViewerContent(
                 .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surface)
         ) {
+            val pageDensity = LocalDensity.current
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
@@ -1207,78 +1244,103 @@ fun PhotoViewerContent(
                 val photoUriString = pageSelection.photoInfo.uri
                 val scrollState = rememberScrollState()
 
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            val pageOffset = ((pagerState.currentPage - page) +
-                                pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
-                            val absOffset = abs(pageOffset)
+                            // 连续滑图基础上叠加扇形旋转：以卡片底部下方为圆心，左右划出/划入呈自然扇面弧度
+                            val signedOffset = ((page - pagerState.currentPage) -
+                                pagerState.currentPageOffsetFraction).coerceIn(-1.5f, 1.5f)
+                            val absOffset = abs(signedOffset).coerceIn(0f, 1f)
+                            transformOrigin = TransformOrigin(0.5f, 1.35f)
+                            rotationZ = (signedOffset * 7.5f).coerceIn(-8.5f, 8.5f)
                             val scale = 1f - absOffset * 0.04f
                             scaleX = scale
                             scaleY = scale
-                            alpha = 1f - absOffset * 0.25f
+                            alpha = 1f - absOffset * 0.22f
+                            clip = true
+                            shape = RoundedCornerShape(16.dp)
                         }
                 ) {
-                    Box(
+                    val viewportHeightDp = maxHeight
+                    val viewportHeightPx = constraints.maxHeight.toFloat()
+
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(scrollState),
-                        contentAlignment = Alignment.Center
+                            .verticalScroll(scrollState)
                     ) {
-                        val imageUri = remember(photoUriString) {
-                            runCatching { Uri.parse(photoUriString) }.getOrNull()
-                        }
-                        if (imageUri != null) {
-                            val request = remember(imageUri, context) {
-                                ImageRequest.Builder(context)
-                                    .data(imageUri)
-                                    .crossfade(false)
-                                    .build()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = viewportHeightDp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val imageUri = remember(photoUriString) {
+                                runCatching { Uri.parse(photoUriString) }.getOrNull()
                             }
-                            AsyncImage(
-                                model = request,
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxWidth(),
-                                contentScale = ContentScale.Fit
-                            )
-                        } else {
-                            Text(
-                                text = stringResource(R.string.float_load_failed),
-                                modifier = Modifier.padding(16.dp),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (imageUri != null) {
+                                val request = remember(imageUri, context) {
+                                    ImageRequest.Builder(context)
+                                        .data(imageUri)
+                                        .crossfade(false)
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = request,
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentScale = ContentScale.FillWidth
+                                )
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.float_load_failed),
+                                    modifier = Modifier.padding(16.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
 
-                    if (scrollState.maxValue > 0) {
-                        val scrollProgress = scrollState.value.toFloat() / scrollState.maxValue.toFloat()
-                        Box(
+                    // 比例滚动条：整条轨道代表图片总长，滑块长度 = 当前可视页占整图比例，随滑动平移
+                    val thumbMetrics = computeScrollbarThumb(
+                        viewportPx = viewportHeightPx,
+                        maxScrollPx = scrollState.maxValue.toFloat(),
+                        scrollValuePx = scrollState.value.toFloat()
+                    )
+                    if (thumbMetrics != null) {
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .fillMaxHeight()
+                                .padding(end = 4.dp, top = 10.dp, bottom = 10.dp)
                                 .width(4.dp)
-                                .padding(vertical = 10.dp)
                         ) {
+                            val trackHeightPx = constraints.maxHeight.toFloat()
+                            val thumbHeightDp = with(pageDensity) {
+                                (trackHeightPx * thumbMetrics.heightFraction).toDp()
+                            }
+                            val thumbOffsetPx = trackHeightPx * thumbMetrics.topOffsetFraction
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .fillMaxHeight()
+                                    .fillMaxSize()
                                     .background(
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
                                         shape = RoundedCornerShape(2.dp)
                                     )
                             )
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .fillMaxHeight(scrollProgress.coerceIn(0.05f, 1f))
+                                    .height(thumbHeightDp)
+                                    .graphicsLayer {
+                                        translationY = thumbOffsetPx
+                                    }
                                     .background(
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.68f),
                                         shape = RoundedCornerShape(2.dp)
                                     )
-                                    .align(Alignment.TopCenter)
                             )
                         }
                     }
@@ -1474,4 +1536,26 @@ fun PhotoViewerContent(
             }
         }
     }
+}
+
+internal data class ScrollbarThumbMetrics(
+    val heightFraction: Float,
+    val topOffsetFraction: Float
+)
+
+internal fun computeScrollbarThumb(
+    viewportPx: Float,
+    maxScrollPx: Float,
+    scrollValuePx: Float,
+    minThumbFraction: Float = 0.08f
+): ScrollbarThumbMetrics? {
+    if (viewportPx <= 0f || maxScrollPx <= 0f) return null
+    val totalContentPx = viewportPx + maxScrollPx
+    val heightFraction = (viewportPx / totalContentPx).coerceIn(minThumbFraction, 0.95f)
+    val scrollFraction = (scrollValuePx / maxScrollPx).coerceIn(0f, 1f)
+    val topOffsetFraction = (1f - heightFraction) * scrollFraction
+    return ScrollbarThumbMetrics(
+        heightFraction = heightFraction,
+        topOffsetFraction = topOffsetFraction
+    )
 }
