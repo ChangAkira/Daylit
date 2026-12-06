@@ -62,17 +62,23 @@ class PhotoMoveHelperTest {
     }
 
     @Test
-    fun updateRecentTargets_deduplicatesMovesToFrontAndCapsSize() {
-        val initial = listOf("Pictures/A/", "Pictures/B/", "Pictures/C/", "Pictures/D/", "Pictures/E/")
+    fun updateRecentTargets_deduplicatesMovesToFrontAndCapsSizeAtSeven() {
+        val initial = listOf(
+            "Pictures/A/", "Pictures/B/", "Pictures/C/", "Pictures/D/",
+            "Pictures/E/", "Pictures/F/", "Pictures/G/"
+        )
         val promoted = PreferencesRepository.updateRecentTargets(initial, "Pictures/C/")
         assertEquals(
-            listOf("Pictures/C/", "Pictures/A/", "Pictures/B/", "Pictures/D/", "Pictures/E/"),
+            listOf(
+                "Pictures/C/", "Pictures/A/", "Pictures/B/", "Pictures/D/",
+                "Pictures/E/", "Pictures/F/", "Pictures/G/"
+            ),
             promoted
         )
 
         val added = PreferencesRepository.updateRecentTargets(promoted, "Pictures/New/")
-        assertEquals(5, added.size)
+        assertEquals(7, added.size)
         assertEquals("Pictures/New/", added.first())
-        assertEquals("Pictures/D/", added.last())
+        assertEquals("Pictures/F/", added.last())
     }
 }

@@ -106,7 +106,7 @@ private const val LABEL_OUTLIFT = 0.09f
 val SESSION_PRESETS = listOf(3, 5, 8, 10, 15, 20)
 
 /** 一次拉进队列的"附近"照片数量，原范围 5-30 */
-val NEARBY_PRESETS = listOf(5, 10, 15, 20, 30)
+val NEARBY_PRESETS = listOf(4, 6, 10, 16, 20, 30)
 
 /**
  * 固定档位吸附旋钮。

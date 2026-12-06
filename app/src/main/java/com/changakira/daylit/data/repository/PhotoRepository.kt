@@ -53,6 +53,11 @@ class PhotoRepository(private val context: Context) {
         data object Unavailable : LivePhotoLookup()
     }
 
+    data class NearbyPhotosSplit(
+        val before: List<PhotoInfo>,
+        val after: List<PhotoInfo>
+    )
+
     companion object {
         private const val TAG = "PhotoRepository"
         private const val MAX_ALBUM_NAME_LENGTH = 60
@@ -134,6 +139,68 @@ class PhotoRepository(private val context: Context) {
 
         fun pruneMissingAlbums(stored: Set<String>, existing: Set<String>): Set<String> =
             stored.intersect(existing)
+
+        /**
+         * 将同相册照片按当前照片位置拆分为「前面几张 + 后面几张」（均不包含当前照片本身）。
+         * 默认前后各取 totalCount / 2 张；若一侧不足则自动把剩余配额补到另一侧。
+         */
+        fun splitNearbyPhotos(
+            albumPhotos: List<PhotoInfo>,
+            currentUri: String,
+            totalCount: Int
+        ): NearbyPhotosSplit {
+            if (totalCount <= 0 || albumPhotos.isEmpty()) {
+                return NearbyPhotosSplit(emptyList(), emptyList())
+            }
+            val currentIdx = albumPhotos.indexOfFirst { it.uri == currentUri }
+            if (currentIdx == -1) {
+                return NearbyPhotosSplit(emptyList(), emptyList())
+            }
+            val availableBefore = currentIdx
+            val availableAfter = albumPhotos.size - 1 - currentIdx
+            val desiredBefore = totalCount / 2
+            val desiredAfter = totalCount - desiredBefore
+
+            var takeBefore = minOf(desiredBefore, availableBefore)
+            var takeAfter = minOf(desiredAfter, availableAfter)
+
+            val remainingAfterBefore = totalCount - takeBefore - takeAfter
+            if (remainingAfterBefore > 0) {
+                val extraAfter = minOf(remainingAfterBefore, availableAfter - takeAfter)
+                takeAfter += extraAfter
+                val stillRemaining = remainingAfterBefore - extraAfter
+                if (stillRemaining > 0) {
+                    takeBefore += minOf(stillRemaining, availableBefore - takeBefore)
+                }
+            }
+
+            val before = if (takeBefore > 0) {
+                albumPhotos.subList(currentIdx - takeBefore, currentIdx).toList()
+            } else {
+                emptyList()
+            }
+            val after = if (takeAfter > 0) {
+                albumPhotos.subList(currentIdx + 1, currentIdx + 1 + takeAfter).toList()
+            } else {
+                emptyList()
+            }
+            return NearbyPhotosSplit(before = before, after = after)
+        }
+
+        fun filterAlbumsByName(albums: List<AlbumInfo>, query: String): List<AlbumInfo> {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) return albums
+            return albums.filter { album ->
+                album.name.contains(trimmed, ignoreCase = true) ||
+                    album.relativePath.contains(trimmed, ignoreCase = true)
+            }
+        }
+
+        fun filterAlbumNames(albumNames: List<String>, query: String): List<String> {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) return albumNames
+            return albumNames.filter { it.contains(trimmed, ignoreCase = true) }
+        }
     }
 
     suspend fun getAllPhotosFromAlbums(albumNames: Set<String>): List<PhotoInfo> = withContext(Dispatchers.IO) {
@@ -145,21 +212,25 @@ class PhotoRepository(private val context: Context) {
         queryPhotos(selection, albumNames.toTypedArray())
     }
 
-    suspend fun getNearbyPhotos(
+    suspend fun getNearbyPhotosSplit(
         currentPhoto: PhotoInfo,
         count: Int
-    ): List<PhotoInfo> = withContext(Dispatchers.IO) {
+    ): NearbyPhotosSplit = withContext(Dispatchers.IO) {
         val (selection, selectionArgs) = if (currentPhoto.bucketId > 0L) {
             "${MediaStore.Images.Media.BUCKET_ID} = ?" to arrayOf(currentPhoto.bucketId.toString())
         } else {
             "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} = ?" to arrayOf(currentPhoto.albumName)
         }
         val allPhotos = queryPhotos(selection, selectionArgs)
-        val currentIndex = allPhotos.indexOfFirst { it.uri == currentPhoto.uri }
-        if (currentIndex == -1) return@withContext emptyList()
-        val startIndex = maxOf(0, currentIndex - count / 2)
-        val endIndex = minOf(allPhotos.size, startIndex + count)
-        allPhotos.subList(startIndex, endIndex)
+        splitNearbyPhotos(allPhotos, currentPhoto.uri, count)
+    }
+
+    suspend fun getNearbyPhotos(
+        currentPhoto: PhotoInfo,
+        count: Int
+    ): List<PhotoInfo> {
+        val split = getNearbyPhotosSplit(currentPhoto, count)
+        return split.before + split.after
     }
 
     private fun queryPhotos(selection: String?, selectionArgs: Array<String>?): List<PhotoInfo> {

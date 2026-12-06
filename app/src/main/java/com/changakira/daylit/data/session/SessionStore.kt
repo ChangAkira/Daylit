@@ -271,17 +271,35 @@ object SessionStore {
     }
 
     fun insertAfterCurrent(context: Context, extra: List<PhotoSelection>) {
-        if (extra.isEmpty()) return
+        insertAroundCurrent(context, beforeExtra = emptyList(), afterExtra = extra)
+    }
+
+    /**
+     * 在当前照片的前后分别插入附近照片，并同步偏移当前索引，确保视线仍锚定在当前这张照片上。
+     * 返回更新后的当前索引。
+     */
+    fun insertAroundCurrent(
+        context: Context,
+        beforeExtra: List<PhotoSelection>,
+        afterExtra: List<PhotoSelection>
+    ): Int {
+        if (beforeExtra.isEmpty() && afterExtra.isEmpty()) return currentIndex
         val appContext = context.applicationContext
+        var newIndex = 0
         val json = synchronized(lock) {
-            if (photos.isEmpty()) return
-            val before = photos.take(index + 1)
-            val after = photos.drop(index + 1)
-            photos = (before + extra + after).toMutableList()
+            if (photos.isEmpty()) return 0
+            val clamped = index.coerceIn(0, photos.lastIndex)
+            val before = photos.take(clamped)
+            val current = photos[clamped]
+            val after = photos.drop(clamped + 1)
+            photos = (before + beforeExtra + listOf(current) + afterExtra + after).toMutableList()
+            index = clamped + beforeExtra.size
+            newIndex = index
             generation++
             snapshot()
         }
         write(appContext, json)
+        return newIndex
     }
 
     fun finish(context: Context) {
@@ -293,6 +311,8 @@ object SessionStore {
             generation++
         }
         write(appContext, null)
+        SessionPreloader.invalidatePreparedRound()
+        SessionPreloader.prepareAsync(appContext, forceSync = false)
     }
 
     private fun snapshot(): String {

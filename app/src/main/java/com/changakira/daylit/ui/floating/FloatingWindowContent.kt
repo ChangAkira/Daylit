@@ -10,6 +10,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -24,8 +25,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -57,6 +61,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,9 +89,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size as ComposeSize
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -99,7 +108,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Dimension
+import coil.size.Size as CoilSize
 import com.changakira.daylit.R
 import com.changakira.daylit.data.model.AlbumInfo
 import com.changakira.daylit.data.model.MoveTarget
@@ -109,9 +121,12 @@ import com.changakira.daylit.data.model.PhotoSelection
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.ReviewRepository
+import com.changakira.daylit.data.session.SessionPreloader
 import com.changakira.daylit.data.session.SessionStore
 import com.changakira.daylit.ui.components.pressScale
 import com.changakira.daylit.ui.settings.SettingsActivity
+import com.changakira.daylit.ui.settings.detentTick
+import com.changakira.daylit.util.PhotoLocator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -141,14 +156,15 @@ fun FloatingWindowContent(
     val dismissMinFlickPx = remember(density) { with(density) { 16.dp.toPx() } }
     val dismissVelocityThresholdPx = remember(density) { with(density) { 450.dp.toPx() } }
 
-    var photos by remember { mutableStateOf<List<PhotoSelection>>(emptyList()) }
-    var currentIndex by remember { mutableIntStateOf(0) }
-    var enabledAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var photosPerSession by remember { mutableIntStateOf(5) }
-    var nearbyCount by remember { mutableIntStateOf(10) }
-    var isLoading by remember { mutableStateOf(true) }
-    var allReviewed by remember { mutableStateOf(false) }
-    var reviewedTotal by remember { mutableIntStateOf(0) }
+    val initialSnapshot = remember { SessionPreloader.takeInstantSnapshot(context) }
+    var photos by remember { mutableStateOf(initialSnapshot.photos) }
+    var currentIndex by remember { mutableIntStateOf(initialSnapshot.index) }
+    var enabledAlbums by remember { mutableStateOf(initialSnapshot.enabledAlbums) }
+    var photosPerSession by remember { mutableIntStateOf(initialSnapshot.photosPerSession) }
+    var nearbyCount by remember { mutableIntStateOf(initialSnapshot.nearbyCount) }
+    var isLoading by remember { mutableStateOf(initialSnapshot.needsLoading) }
+    var allReviewed by remember { mutableStateOf(initialSnapshot.allReviewed) }
+    var reviewedTotal by remember { mutableIntStateOf(initialSnapshot.reviewedTotal) }
     var reloadTick by remember { mutableIntStateOf(0) }
 
     var showMovePicker by remember { mutableStateOf(false) }
@@ -218,21 +234,54 @@ fun FloatingWindowContent(
     }
 
     LaunchedEffect(reloadTick) {
-        isLoading = true
-        allReviewed = false
+        val hadInstantPhotos = reloadTick == 0 && photos.isNotEmpty()
+        if (!hadInstantPhotos && !(reloadTick == 0 && allReviewed)) {
+            isLoading = true
+            allReviewed = false
+        }
         try {
-            // 先清理已失效的幽灵相册，再与 MediaStore 对账当前待判断队列
-            val albums = photoRepository.syncStoredAlbums(preferencesRepository)
             val sessionCount = preferencesRepository.photosPerSession.first()
             val nearby = preferencesRepository.nearbyPhotosCount.first()
-            enabledAlbums = albums
             photosPerSession = sessionCount
             nearbyCount = nearby
+
+            // 仅在首次冷启动或相册发生外部变更时才全量对账，避免每次亮屏阻塞扫描整个 MediaStore
+            val albums = if (SessionPreloader.mediaDirty || enabledAlbums.isEmpty() || reloadTick > 0) {
+                photoRepository.syncStoredAlbums(preferencesRepository)
+            } else {
+                preferencesRepository.enabledAlbums.first()
+            }
+            enabledAlbums = albums
+            SessionPreloader.updateCachedPrefs(albums, sessionCount, nearby)
+
+            if (hadInstantPhotos) {
+                SessionPreloader.prefetchAround(context, photos, currentIndex)
+                if (SessionPreloader.mediaDirty) {
+                    val changed = SessionStore.syncWithMediaStore(context, albums)
+                    if (changed) {
+                        if (SessionStore.isActive) {
+                            photos = SessionStore.queue
+                            currentIndex = SessionStore.currentIndex
+                            SessionPreloader.prefetchAround(context, photos, currentIndex)
+                        } else {
+                            reloadTick++
+                        }
+                    }
+                }
+                isLoading = false
+                return@LaunchedEffect
+            }
+
+            if (reloadTick == 0 && allReviewed && !SessionPreloader.mediaDirty) {
+                isLoading = false
+                return@LaunchedEffect
+            }
 
             SessionStore.syncWithMediaStore(context, albums)
             if (SessionStore.isActive) {
                 photos = SessionStore.queue
                 currentIndex = SessionStore.currentIndex
+                SessionPreloader.prefetchAround(context, photos, currentIndex)
                 isLoading = false
                 return@LaunchedEffect
             }
@@ -249,15 +298,16 @@ fun FloatingWindowContent(
                     isLoading = false
                     return@LaunchedEffect
                 }
-                val photosToUse = if (eligible.size < photosPerSession) {
+                val photosToUse = if (eligible.size < sessionCount) {
                     eligible
                 } else {
-                    eligible.shuffled().take(photosPerSession)
+                    eligible.shuffled().take(sessionCount)
                 }
                 val selections = photosToUse.map { PhotoSelection(it) }
                 SessionStore.startRound(context, selections)
                 photos = SessionStore.queue
                 currentIndex = 0
+                SessionPreloader.prefetchAround(context, photos, 0)
                 isLoading = false
             } else {
                 isLoading = false
@@ -273,6 +323,7 @@ fun FloatingWindowContent(
         var syncJob: Job? = null
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
+                SessionPreloader.markMediaDirty()
                 syncJob?.cancel()
                 syncJob = scope.launch {
                     delay(350L)
@@ -345,11 +396,11 @@ fun FloatingWindowContent(
                     modifier = Modifier.fillMaxSize(),
                     enter = slideInVertically(
                 animationSpec = spring(
-                    dampingRatio = 0.86f,
-                    stiffness = Spring.StiffnessMediumLow
+                    dampingRatio = 0.88f,
+                    stiffness = Spring.StiffnessMedium
                 ),
-                initialOffsetY = { it / 2 }
-            ) + fadeIn(tween(220, easing = FastOutSlowInEasing)),
+                initialOffsetY = { it / 3 }
+            ) + fadeIn(tween(140, easing = FastOutSlowInEasing)),
             exit = slideOutVertically(
                 animationSpec = tween(170, easing = FastOutSlowInEasing),
                 targetOffsetY = { it / 2 }
@@ -463,6 +514,7 @@ fun FloatingWindowContent(
                                     onRestartCycle = {
                                         scope.launch {
                                             reviewRepository.startNewCycle()
+                                            SessionPreloader.invalidatePreparedRound()
                                             reloadTick++
                                         }
                                     }
@@ -541,17 +593,28 @@ fun FloatingWindowContent(
                                             }
                                             PhotoAction.VIEW_NEARBY -> {
                                                 scope.launch {
-                                                    val nearby = photoRepository.getNearbyPhotos(
+                                                    val split = photoRepository.getNearbyPhotosSplit(
                                                         activePhoto.photoInfo,
                                                         nearbyCount
                                                     )
                                                     val existingUris = photos.map { it.photoInfo.uri }.toSet()
-                                                    val uniqueNearby = nearby
+                                                    val uniqueBefore = split.before
                                                         .filter { it.uri !in existingUris }
                                                         .map { PhotoSelection(it, fromNearby = true) }
-                                                    if (uniqueNearby.isNotEmpty()) {
-                                                        SessionStore.insertAfterCurrent(context, uniqueNearby)
-                                                        photos = SessionStore.queue
+                                                    val seenWithBefore = existingUris + uniqueBefore.map { it.photoInfo.uri }
+                                                    val uniqueAfter = split.after
+                                                        .filter { it.uri !in seenWithBefore }
+                                                        .map { PhotoSelection(it, fromNearby = true) }
+                                                    if (uniqueBefore.isNotEmpty() || uniqueAfter.isNotEmpty()) {
+                                                        val anchoredIndex = SessionStore.insertAroundCurrent(
+                                                            context = context,
+                                                            beforeExtra = uniqueBefore,
+                                                            afterExtra = uniqueAfter
+                                                        )
+                                                        val updatedQueue = SessionStore.queue
+                                                        photos = updatedQueue
+                                                        currentIndex = anchoredIndex
+                                                        SessionPreloader.prefetchAround(context, updatedQueue, anchoredIndex)
                                                     }
                                                 }
                                             }
@@ -562,6 +625,18 @@ fun FloatingWindowContent(
                                         if (newPage in photos.indices && newPage != currentIndex) {
                                             currentIndex = newPage
                                             SessionStore.setIndex(context, newPage)
+                                            SessionPreloader.prefetchAround(context, photos, newPage)
+                                        }
+                                    },
+                                    onLocatePhoto = { targetSelection ->
+                                        if (!isClosing) {
+                                            isClosing = true
+                                            // 暂停整轮队列与已审批项确认，留待下次继续
+                                            val pos = photos.indexOfFirst { it.photoInfo.uri == targetSelection.photoInfo.uri }
+                                                .takeIf { it >= 0 } ?: currentIndex
+                                            SessionStore.setIndex(context, pos)
+                                            PhotoLocator.openPhotoInGallery(context, targetSelection.photoInfo)
+                                            onDismiss()
                                         }
                                     }
                                 )
@@ -630,8 +705,13 @@ private fun MoveAlbumPickerOverlay(
     var creatingNew by remember { mutableStateOf(false) }
     var newAlbumName by remember { mutableStateOf("") }
     var nameError by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchFocused by remember { mutableStateOf(false) }
 
     val invalidNameError = stringResource(R.string.move_new_album_invalid)
+    val filteredAlbums = remember(albums, searchQuery) {
+        PhotoRepository.filterAlbumsByName(albums, searchQuery)
+    }
     val recentSet = remember(recentRelativePaths) {
         recentRelativePaths.map { PhotoRepository.normalizeRelativePath(it).lowercase() }.toSet()
     }
@@ -689,8 +769,8 @@ private fun MoveAlbumPickerOverlay(
         )
     }
 
-    DisposableEffect(creatingNew) {
-        onFocusableChange(creatingNew)
+    DisposableEffect(creatingNew, searchFocused) {
+        onFocusableChange(creatingNew || searchFocused)
         onDispose {
             onFocusableChange(false)
         }
@@ -841,6 +921,37 @@ private fun MoveAlbumPickerOverlay(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { searchFocused = it.isFocused },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                placeholder = { Text(stringResource(R.string.album_search_hint)) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.cd_clear_search),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                } else {
+                    null
+                }
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
             Box(
@@ -866,6 +977,17 @@ private fun MoveAlbumPickerOverlay(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    filteredAlbums.isEmpty() -> {
+                        Text(
+                            text = stringResource(R.string.album_search_empty),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     else -> {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
@@ -873,7 +995,7 @@ private fun MoveAlbumPickerOverlay(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             items(
-                                items = albums,
+                                items = filteredAlbums,
                                 key = { "${it.bucketId}_${it.relativePath}" }
                             ) { album ->
                                 val isRecent = PhotoRepository.normalizeRelativePath(album.relativePath)
@@ -1073,14 +1195,18 @@ fun PhotoViewerContent(
     headerDragModifier: Modifier = Modifier,
     onAction: (PhotoAction) -> Unit,
     onDismiss: () -> Unit,
-    onPageChanged: (Int) -> Unit
+    onPageChanged: (Int) -> Unit,
+    onLocatePhoto: (PhotoSelection) -> Unit
 ) {
     val context = LocalContext.current
+    val viewerScope = rememberCoroutineScope()
     val totalCount = photos.size
     val safeIndex = currentIndex.coerceIn(0, (totalCount - 1).coerceAtLeast(0))
     val photoSelection = photos[safeIndex]
+    val activeUri = photoSelection.photoInfo.uri
     val albumName = photoSelection.photoInfo.albumName
     val nearbyEnabled = !photoSelection.fromNearby
+    val targetDecodeWidthPx = remember { SessionPreloader.photoViewportWidthPx() }
 
     val pagerState = rememberPagerState(
         initialPage = safeIndex,
@@ -1090,6 +1216,8 @@ fun PhotoViewerContent(
     val latestCurrentIndex by rememberUpdatedState(safeIndex)
     val latestTotalCount by rememberUpdatedState(totalCount)
     val latestOnPageChanged by rememberUpdatedState(onPageChanged)
+    val latestOnLocatePhoto by rememberUpdatedState(onLocatePhoto)
+    var lastAnchoredUri by remember { mutableStateOf(activeUri) }
 
     // 手指滑动切页后立即同步外部索引与会话状态
     LaunchedEffect(pagerState) {
@@ -1102,10 +1230,12 @@ fun PhotoViewerContent(
             }
     }
 
-    // 按钮触发前进或队列外部更新时，平滑滚动到目标页（零闪回）
-    LaunchedEffect(safeIndex, totalCount) {
+    // 按钮触发前进或队列外部更新时同步页码：
+    // 若同一张照片因「附近」在前方插图导致索引偏移，则无动画瞬时锚定，不晃动视线。
+    LaunchedEffect(safeIndex, totalCount, activeUri) {
         if (totalCount > 0 && pagerState.currentPage != safeIndex) {
-            if (abs(pagerState.currentPage - safeIndex) == 1) {
+            val samePhotoShifted = activeUri == lastAnchoredUri
+            if (!samePhotoShifted && abs(pagerState.currentPage - safeIndex) == 1) {
                 pagerState.animateScrollToPage(
                     page = safeIndex,
                     animationSpec = spring(
@@ -1117,6 +1247,7 @@ fun PhotoViewerContent(
                 pagerState.scrollToPage(safeIndex)
             }
         }
+        lastAnchoredUri = activeUri
     }
 
     val statusHint = when (photoSelection.action) {
@@ -1243,6 +1374,15 @@ fun PhotoViewerContent(
                 val pageSelection = photos.getOrNull(page) ?: return@HorizontalPager
                 val photoUriString = pageSelection.photoInfo.uri
                 val scrollState = rememberScrollState()
+                val scanProgress = remember(photoUriString) { Animatable(0f) }
+                var isScanning by remember(photoUriString) { mutableStateOf(false) }
+                val latestPageSelection by rememberUpdatedState(pageSelection)
+                val scanPressScale by animateFloatAsState(
+                    targetValue = if (isScanning) 0.985f else 1f,
+                    animationSpec = tween(140),
+                    label = "scanPressScale"
+                )
+                val scanAccentColor = MaterialTheme.colorScheme.primary
 
                 BoxWithConstraints(
                     modifier = Modifier
@@ -1254,12 +1394,60 @@ fun PhotoViewerContent(
                             val absOffset = abs(signedOffset).coerceIn(0f, 1f)
                             transformOrigin = TransformOrigin(0.5f, 1.35f)
                             rotationZ = (signedOffset * 7.5f).coerceIn(-8.5f, 8.5f)
-                            val scale = 1f - absOffset * 0.04f
+                            val scale = (1f - absOffset * 0.04f) * scanPressScale
                             scaleX = scale
                             scaleY = scale
                             alpha = 1f - absOffset * 0.22f
                             clip = true
                             shape = RoundedCornerShape(16.dp)
+                        }
+                        .pointerInput(photoUriString) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val startPos = down.position
+                                val slop = viewConfiguration.touchSlop
+                                var cancelled = false
+                                var completed = false
+
+                                val scanJob = viewerScope.launch {
+                                    delay(140L)
+                                    if (cancelled) return@launch
+                                    isScanning = true
+                                    scanProgress.snapTo(0f)
+                                    scanProgress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(durationMillis = 560, easing = LinearEasing)
+                                    )
+                                    if (!cancelled) {
+                                        completed = true
+                                        detentTick(context)
+                                        latestOnLocatePhoto(latestPageSelection)
+                                    }
+                                }
+
+                                try {
+                                    while (!completed) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                        if (change == null || !change.pressed) {
+                                            cancelled = true
+                                            break
+                                        }
+                                        val moved = (change.position - startPos).getDistance()
+                                        if (moved > slop) {
+                                            cancelled = true
+                                            break
+                                        }
+                                    }
+                                } finally {
+                                    cancelled = true
+                                    scanJob.cancel()
+                                    if (!completed) {
+                                        isScanning = false
+                                        viewerScope.launch { scanProgress.snapTo(0f) }
+                                    }
+                                }
+                            }
                         }
                 ) {
                     val viewportHeightDp = maxHeight
@@ -1280,9 +1468,12 @@ fun PhotoViewerContent(
                                 runCatching { Uri.parse(photoUriString) }.getOrNull()
                             }
                             if (imageUri != null) {
-                                val request = remember(imageUri, context) {
+                                val request = remember(imageUri, context, targetDecodeWidthPx) {
                                     ImageRequest.Builder(context)
                                         .data(imageUri)
+                                        .size(CoilSize(Dimension.Pixels(targetDecodeWidthPx), Dimension.Undefined))
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
                                         .crossfade(false)
                                         .build()
                                 }
@@ -1300,6 +1491,59 @@ fun PhotoViewerContent(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+                    }
+
+                    // 长按亮线扫描光效：从左往右掠过整张照片，完成后自动定位并打开系统相册
+                    if (isScanning || scanProgress.value > 0.001f) {
+                        val progress = scanProgress.value.coerceIn(0f, 1f)
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val x = size.width * progress
+                            val trailWidth = (size.width * 0.24f).coerceAtLeast(48f)
+                            val leadWidth = 24f
+
+                            // 左侧柔光拖尾
+                            val trailStart = (x - trailWidth).coerceAtLeast(0f)
+                            if (x > trailStart) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            scanAccentColor.copy(alpha = 0.16f),
+                                            Color.White.copy(alpha = 0.34f)
+                                        ),
+                                        startX = trailStart,
+                                        endX = x
+                                    ),
+                                    topLeft = Offset(trailStart, 0f),
+                                    size = ComposeSize(x - trailStart, size.height)
+                                )
+                            }
+
+                            // 右侧轻微光晕
+                            val leadEnd = (x + leadWidth).coerceAtMost(size.width)
+                            if (leadEnd > x) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = 0.28f),
+                                            Color.Transparent
+                                        ),
+                                        startX = x,
+                                        endX = leadEnd
+                                    ),
+                                    topLeft = Offset(x, 0f),
+                                    size = ComposeSize(leadEnd - x, size.height)
+                                )
+                            }
+
+                            // 明亮垂直主扫描线
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.95f),
+                                start = Offset(x, 0f),
+                                end = Offset(x, size.height),
+                                strokeWidth = 3.dp.toPx()
+                            )
                         }
                     }
 

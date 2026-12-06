@@ -45,6 +45,7 @@ import com.changakira.daylit.data.model.PendingMove
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.ReviewRepository
+import com.changakira.daylit.data.session.SessionPreloader
 import com.changakira.daylit.ui.components.ThumbnailSize
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import com.changakira.daylit.util.NotificationHelper
@@ -112,6 +113,14 @@ class ConfirmDeleteActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (movedSuccessCount > 0 || deletedGoneCount > 0) {
+            SessionPreloader.markMediaDirty()
+            SessionPreloader.prepareAsync(applicationContext, forceSync = true)
         }
     }
 

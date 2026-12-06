@@ -141,4 +141,9 @@
 
     <string name="cd_back">返回</string>
     <string name="cd_close">关闭</string>
+    <string name="album_search_hint">搜索相册名称</string>
+    <string name="album_search_empty">没有匹配的相册</string>
+    <string name="cd_clear_search">清除搜索</string>
+    <string name="float_locate_fallback">照片位于「%1$s」/%2$s</string>
+    <string name="float_locate_chooser">在相册中查看照片</string>
 </resources>

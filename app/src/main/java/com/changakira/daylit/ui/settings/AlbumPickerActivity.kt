@@ -34,9 +34,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -97,6 +101,10 @@ fun AlbumPickerScreen(onBack: () -> Unit) {
     val preferencesRepository = remember { PreferencesRepository(context) }
     val scope = rememberCoroutineScope()
     var allAlbums by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredAlbums = remember(allAlbums, searchQuery) {
+        PhotoRepository.filterAlbumNames(allAlbums, searchQuery)
+    }
     val enabledAlbums by preferencesRepository.enabledAlbums.collectAsState(initial = emptySet())
     val flaggedAlbums by preferencesRepository.flaggedAlbums.collectAsState(initial = emptySet())
 
@@ -189,33 +197,79 @@ fun AlbumPickerScreen(onBack: () -> Unit) {
                 EmptyState(stringResource(R.string.album_empty))
             }
         } else {
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
             ) {
-                item(key = "album_hold_hint") {
-                    Text(
-                        text = stringResource(R.string.album_hold_hint),
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    placeholder = { Text(stringResource(R.string.album_search_hint)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null
+                        )
+                    },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.cd_clear_search)
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                )
+                if (filteredAlbums.isEmpty()) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-                }
-                items(items = allAlbums, key = { it }) { album ->
-                    AlbumRow(
-                        album = album,
-                        checked = enabledAlbums.contains(album),
-                        flagged = flaggedAlbums.contains(album),
-                        onToggleCheck = { toggle(album) },
-                        onToggleFlag = { toggleFlag(album) },
-                        modifier = Modifier.animateItem()
-                    )
+                            .weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                    ) {
+                        EmptyState(stringResource(R.string.album_search_empty))
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    ) {
+                        item(key = "album_hold_hint") {
+                            Text(
+                                text = stringResource(R.string.album_hold_hint),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                        }
+                        items(items = filteredAlbums, key = { it }) { album ->
+                            AlbumRow(
+                                album = album,
+                                checked = enabledAlbums.contains(album),
+                                flagged = flaggedAlbums.contains(album),
+                                onToggleCheck = { toggle(album) },
+                                onToggleFlag = { toggleFlag(album) },
+                                modifier = Modifier.animateItem()
+                            )
+                        }
+                    }
                 }
             }
         }

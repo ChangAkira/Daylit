@@ -16,16 +16,15 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.changakira.daylit.MainActivity
 import com.changakira.daylit.R
-import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
-import com.changakira.daylit.data.session.SessionStore
+import com.changakira.daylit.data.session.SessionPreloader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -65,20 +64,25 @@ internal class WakeTriggerCoordinator {
 /**
  * 应用唯一的常驻前台服务，也是唯一一条通知。
  *
- * 亮屏与相册变更监听都收在这一条服务里，避免多条常驻通知打扰用户。
- * 悬浮窗服务保持普通服务形态，用完即停。
+ * - 常驻内存缓存开关、免打扰时段与相册设置，亮屏解锁瞬间零磁盘 IO 直接决策弹窗；
+ * - 息屏与相册变化时在后台提前完成对账、下一轮抽图与首图内存解码，确保亮屏即看图。
  */
 class BackgroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var preferencesRepository: PreferencesRepository
-    private lateinit var photoRepository: PhotoRepository
     private var screenReceiver: BroadcastReceiver? = null
     private var mediaObserver: ContentObserver? = null
 
     private val wakeCoordinator = WakeTriggerCoordinator()
     private var pendingShowJob: Job? = null
     private var mediaSyncJob: Job? = null
+
+    // 内存镜像偏好设置：解锁瞬间零挂起读取
+    @Volatile private var cachedServiceEnabled: Boolean = true
+    @Volatile private var cachedDndEnabled: Boolean = false
+    @Volatile private var cachedDndStart: Int = PreferencesRepository.DEFAULT_DND_START
+    @Volatile private var cachedDndEnd: Int = PreferencesRepository.DEFAULT_DND_END
 
     override fun onCreate() {
         super.onCreate()
@@ -91,14 +95,16 @@ class BackgroundService : Service() {
         }
         acquireWakeLock()
         preferencesRepository = PreferencesRepository(this)
-        photoRepository = PhotoRepository(this)
+        observePreferences()
         registerScreenReceiver()
         registerMediaObserver()
+        SessionPreloader.prepareAsync(this, forceSync = true)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         registerScreenReceiver()
         registerMediaObserver()
+        SessionPreloader.prepareAsync(this, forceSync = false)
         return START_STICKY or START_REDELIVER_INTENT
     }
 
@@ -115,6 +121,36 @@ class BackgroundService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun observePreferences() {
+        serviceScope.launch(Dispatchers.IO) {
+            combine(
+                preferencesRepository.isServiceEnabled,
+                preferencesRepository.dndEnabled,
+                preferencesRepository.dndStartMinute,
+                preferencesRepository.dndEndMinute
+            ) { enabled, dnd, start, end ->
+                arrayOf(enabled, dnd, start, end)
+            }.collect { values ->
+                cachedServiceEnabled = values[0] as Boolean
+                cachedDndEnabled = values[1] as Boolean
+                cachedDndStart = values[2] as Int
+                cachedDndEnd = values[3] as Int
+            }
+        }
+        serviceScope.launch(Dispatchers.IO) {
+            combine(
+                preferencesRepository.enabledAlbums,
+                preferencesRepository.photosPerSession,
+                preferencesRepository.nearbyPhotosCount
+            ) { albums, sessionCount, nearby ->
+                Triple(albums, sessionCount, nearby)
+            }.collect { (albums, sessionCount, nearby) ->
+                SessionPreloader.updateCachedPrefs(albums, sessionCount, nearby)
+                SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
+            }
+        }
+    }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -172,7 +208,14 @@ class BackgroundService : Service() {
         return pm?.isInteractive ?: true
     }
 
-    // ---- 亮屏 / 解锁提醒整理照片（每个亮屏周期只触发一次）----
+    private fun inDoNotDisturbNowCached(): Boolean {
+        if (!cachedDndEnabled) return false
+        val now = java.util.Calendar.getInstance()
+        val nowMinute = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
+        return preferencesRepository.inDoNotDisturb(cachedDndStart, cachedDndEnd, nowMinute)
+    }
+
+    // ---- 亮屏 / 解锁提醒整理照片（每个亮屏周期只触发一次，解锁瞬间零延迟拉起）----
 
     private fun registerScreenReceiver() {
         screenReceiver?.let {
@@ -190,30 +233,40 @@ class BackgroundService : Service() {
                         pendingShowJob?.cancel()
                         pendingShowJob = null
                         wakeCoordinator.onScreenOff()
-                        // 息屏时收起残留浮窗，下次亮屏解锁时再以最新队列状态重新弹出
                         runCatching {
                             stopService(Intent(this@BackgroundService, FloatingWindowService::class.java))
                         }
+                        // 息屏阶段提前预热下一次亮屏队列与首张照片内存缓存
+                        SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
                     }
-                    Intent.ACTION_SCREEN_ON,
                     Intent.ACTION_USER_PRESENT -> {
                         val keyguardLocked = isKeyguardLockedNow()
+                        if (!wakeCoordinator.shouldSchedule(intent.action, keyguardLocked)) return
+                        if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return
+                        pendingShowJob?.cancel()
+                        pendingShowJob = null
+                        if (!isScreenInteractiveNow() || wakeCoordinator.isTriggered) return
+                        // 解锁广播到达时屏幕已处于可交互桌面态，直接零延迟弹出
+                        wakeCoordinator.markTriggered()
+                        startFloatingWindow()
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        val keyguardLocked = isKeyguardLockedNow()
                         if (!wakeCoordinator.shouldSchedule(intent.action, keyguardLocked)) {
+                            // 处于锁屏态时等待 USER_PRESENT，顺便提前预热下一轮图库缓存
+                            SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
                             return
                         }
+                        if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return
                         pendingShowJob?.cancel()
                         pendingShowJob = serviceScope.launch {
                             try {
-                                val isEnabled = preferencesRepository.isServiceEnabled.first()
-                                if (!isEnabled) return@launch
-                                if (inDoNotDisturbNow()) {
-                                    android.util.Log.d("BackgroundService", "处于免打扰时段，跳过")
-                                    return@launch
-                                }
-                                delay(180L)
+                                // 无锁屏亮屏给 40ms 帧同步缓冲，避免屏幕首帧尚未点亮
+                                delay(40L)
                                 if (!isScreenInteractiveNow() || isKeyguardLockedNow() || wakeCoordinator.isTriggered) {
                                     return@launch
                                 }
+                                if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return@launch
                                 wakeCoordinator.markTriggered()
                                 startFloatingWindow()
                             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -239,18 +292,18 @@ class BackgroundService : Service() {
         }
     }
 
-    // ---- 监听系统相册变化，后台自动同步已选相册与待判断队列 ----
+    // ---- 监听系统相册变化，后台自动同步已选相册、待判断队列并刷新预加载 ----
 
     private fun registerMediaObserver() {
         if (mediaObserver != null) return
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
+                SessionPreloader.markMediaDirty()
                 mediaSyncJob?.cancel()
                 mediaSyncJob = serviceScope.launch(Dispatchers.IO) {
-                    delay(1200L)
+                    delay(900L)
                     try {
-                        val cleanedAlbums = photoRepository.syncStoredAlbums(preferencesRepository)
-                        SessionStore.syncWithMediaStore(this@BackgroundService, cleanedAlbums)
+                        SessionPreloader.prepareInBackground(this@BackgroundService, forceSync = true)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -275,17 +328,6 @@ class BackgroundService : Service() {
         pendingShowJob?.cancel()
         pendingShowJob = null
         wakeCoordinator.onOverlayDismissed()
-    }
-
-    private suspend fun inDoNotDisturbNow(): Boolean {
-        if (!preferencesRepository.dndEnabled.first()) return false
-        val now = java.util.Calendar.getInstance()
-        val nowMinute = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
-        return preferencesRepository.inDoNotDisturb(
-            preferencesRepository.dndStartMinute.first(),
-            preferencesRepository.dndEndMinute.first(),
-            nowMinute
-        )
     }
 
     private fun startFloatingWindow() {
