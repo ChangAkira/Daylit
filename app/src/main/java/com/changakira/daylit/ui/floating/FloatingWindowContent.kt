@@ -30,6 +30,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -97,6 +101,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -132,6 +137,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.abs
 
 @Composable
@@ -1355,6 +1361,11 @@ fun PhotoViewerContent(
             snapPositionalThreshold = 0.10f
         )
 
+        var activePageZoomed by remember { mutableStateOf(false) }
+        LaunchedEffect(pagerState.currentPage) {
+            activePageZoomed = false
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1366,6 +1377,7 @@ fun PhotoViewerContent(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
+                userScrollEnabled = !activePageZoomed,
                 pageSpacing = 12.dp,
                 beyondViewportPageCount = 1,
                 flingBehavior = pagerFlingBehavior,
@@ -1376,6 +1388,10 @@ fun PhotoViewerContent(
                 val scrollState = rememberScrollState()
                 val scanProgress = remember(photoUriString) { Animatable(0f) }
                 var isScanning by remember(photoUriString) { mutableStateOf(false) }
+                val zoomScale = remember(photoUriString) { Animatable(1f) }
+                val panX = remember(photoUriString) { Animatable(0f) }
+                val panY = remember(photoUriString) { Animatable(0f) }
+                val isZoomed = zoomScale.value > 1.02f
                 val latestPageSelection by rememberUpdatedState(pageSelection)
                 val scanPressScale by animateFloatAsState(
                     targetValue = if (isScanning) 0.985f else 1f,
@@ -1383,6 +1399,16 @@ fun PhotoViewerContent(
                     label = "scanPressScale"
                 )
                 val scanAccentColor = MaterialTheme.colorScheme.primary
+
+                LaunchedEffect(page, pagerState.currentPage, isZoomed) {
+                    if (page == pagerState.currentPage) {
+                        activePageZoomed = isZoomed
+                    } else if (zoomScale.value != 1f || panX.value != 0f || panY.value != 0f) {
+                        zoomScale.snapTo(1f)
+                        panX.snapTo(0f)
+                        panY.snapTo(0f)
+                    }
+                }
 
                 BoxWithConstraints(
                     modifier = Modifier
@@ -1392,8 +1418,8 @@ fun PhotoViewerContent(
                             val signedOffset = ((page - pagerState.currentPage) -
                                 pagerState.currentPageOffsetFraction).coerceIn(-1.5f, 1.5f)
                             val absOffset = abs(signedOffset).coerceIn(0f, 1f)
-                            transformOrigin = TransformOrigin(0.5f, 1.35f)
-                            rotationZ = (signedOffset * 7.5f).coerceIn(-8.5f, 8.5f)
+                            transformOrigin = TransformOrigin(0.5f, 1.32f)
+                            rotationZ = (signedOffset * 11.5f).coerceIn(-13f, 13f)
                             val scale = (1f - absOffset * 0.04f) * scanPressScale
                             scaleX = scale
                             scaleY = scale
@@ -1404,6 +1430,8 @@ fun PhotoViewerContent(
                         .pointerInput(photoUriString) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
+                                // 图片处于放大查看状态时不触发长按定位，避免与平移/双指缩放冲突
+                                if (zoomScale.value > 1.02f) return@awaitEachGesture
                                 val startPos = down.position
                                 val slop = viewConfiguration.touchSlop
                                 var cancelled = false
@@ -1411,14 +1439,14 @@ fun PhotoViewerContent(
 
                                 val scanJob = viewerScope.launch {
                                     delay(140L)
-                                    if (cancelled) return@launch
+                                    if (cancelled || zoomScale.value > 1.02f) return@launch
                                     isScanning = true
                                     scanProgress.snapTo(0f)
                                     scanProgress.animateTo(
                                         targetValue = 1f,
                                         animationSpec = tween(durationMillis = 560, easing = LinearEasing)
                                     )
-                                    if (!cancelled) {
+                                    if (!cancelled && zoomScale.value <= 1.02f) {
                                         completed = true
                                         detentTick(context)
                                         latestOnLocatePhoto(latestPageSelection)
@@ -1428,6 +1456,10 @@ fun PhotoViewerContent(
                                 try {
                                     while (!completed) {
                                         val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (event.changes.count { it.pressed } > 1 || zoomScale.value > 1.02f) {
+                                            cancelled = true
+                                            break
+                                        }
                                         val change = event.changes.firstOrNull { it.id == down.id }
                                         if (change == null || !change.pressed) {
                                             cancelled = true
@@ -1451,46 +1483,251 @@ fun PhotoViewerContent(
                         }
                 ) {
                     val viewportHeightDp = maxHeight
+                    val viewportWidthPx = constraints.maxWidth.toFloat()
                     val viewportHeightPx = constraints.maxHeight.toFloat()
 
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(scrollState)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = viewportHeightDp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val imageUri = remember(photoUriString) {
-                                runCatching { Uri.parse(photoUriString) }.getOrNull()
+                            .pointerInput(photoUriString, viewportWidthPx, viewportHeightPx) {
+                                detectTapGestures(
+                                    onDoubleTap = { tapOffset ->
+                                        if (zoomScale.value > 1.05f) {
+                                            viewerScope.launch {
+                                                launch {
+                                                    zoomScale.animateTo(
+                                                        1f,
+                                                        tween(220, easing = FastOutSlowInEasing)
+                                                    )
+                                                }
+                                                launch {
+                                                    panX.animateTo(
+                                                        0f,
+                                                        tween(220, easing = FastOutSlowInEasing)
+                                                    )
+                                                }
+                                                launch {
+                                                    panY.animateTo(
+                                                        0f,
+                                                        tween(220, easing = FastOutSlowInEasing)
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            val targetScale = 2.4f
+                                            val targetPan = clampZoomPan(
+                                                offsetX = (viewportWidthPx / 2f - tapOffset.x) * (targetScale - 1f),
+                                                offsetY = (viewportHeightPx / 2f - tapOffset.y) * (targetScale - 1f),
+                                                scale = targetScale,
+                                                viewportWidth = viewportWidthPx,
+                                                viewportHeight = viewportHeightPx
+                                            )
+                                            viewerScope.launch {
+                                                launch {
+                                                    zoomScale.animateTo(
+                                                        targetScale,
+                                                        tween(240, easing = FastOutSlowInEasing)
+                                                    )
+                                                }
+                                                launch {
+                                                    panX.animateTo(
+                                                        targetPan.x,
+                                                        tween(240, easing = FastOutSlowInEasing)
+                                                    )
+                                                }
+                                                launch {
+                                                    panY.animateTo(
+                                                        targetPan.y,
+                                                        tween(240, easing = FastOutSlowInEasing)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                )
                             }
-                            if (imageUri != null) {
-                                val request = remember(imageUri, context, targetDecodeWidthPx) {
-                                    ImageRequest.Builder(context)
-                                        .data(imageUri)
-                                        .size(CoilSize(Dimension.Pixels(targetDecodeWidthPx), Dimension.Undefined))
-                                        .memoryCachePolicy(CachePolicy.ENABLED)
-                                        .diskCachePolicy(CachePolicy.ENABLED)
-                                        .crossfade(false)
-                                        .build()
+                            .pointerInput(photoUriString, viewportWidthPx, viewportHeightPx) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    var zoomGestureActive = false
+                                    var panUnlocked = false
+                                    var totalPan = Offset.Zero
+                                    val touchSlop = viewConfiguration.touchSlop
+
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressedCount = event.changes.count { it.pressed }
+                                        if (pressedCount >= 2) {
+                                            zoomGestureActive = true
+                                            val zoomChange = event.calculateZoom()
+                                            val panChange = event.calculatePan()
+                                            val centroid = event.calculateCentroid(useCurrent = true)
+                                            val oldScale = zoomScale.value
+                                            val newScale = (oldScale * zoomChange).coerceIn(1f, 4f)
+                                            val ratio = if (oldScale > 0f) newScale / oldScale else 1f
+                                            val rawX = if (centroid != Offset.Unspecified) {
+                                                panX.value * ratio +
+                                                    (centroid.x - viewportWidthPx / 2f) * (1f - ratio) +
+                                                    panChange.x
+                                            } else {
+                                                panX.value * ratio + panChange.x
+                                            }
+                                            val rawY = if (centroid != Offset.Unspecified) {
+                                                panY.value * ratio +
+                                                    (centroid.y - viewportHeightPx / 2f) * (1f - ratio) +
+                                                    panChange.y
+                                            } else {
+                                                panY.value * ratio + panChange.y
+                                            }
+                                            val clamped = clampZoomPan(
+                                                offsetX = rawX,
+                                                offsetY = rawY,
+                                                scale = newScale,
+                                                viewportWidth = viewportWidthPx,
+                                                viewportHeight = viewportHeightPx
+                                            )
+                                            viewerScope.launch {
+                                                zoomScale.snapTo(newScale)
+                                                panX.snapTo(clamped.x)
+                                                panY.snapTo(clamped.y)
+                                            }
+                                            event.changes.forEach {
+                                                if (it.positionChanged()) it.consume()
+                                            }
+                                        } else if (zoomScale.value > 1.02f && !zoomGestureActive) {
+                                            val panChange = event.calculatePan()
+                                            totalPan += panChange
+                                            if (!panUnlocked && totalPan.getDistance() > touchSlop) {
+                                                panUnlocked = true
+                                            }
+                                            if (panUnlocked && panChange != Offset.Zero) {
+                                                val clamped = clampZoomPan(
+                                                    offsetX = panX.value + panChange.x,
+                                                    offsetY = panY.value + panChange.y,
+                                                    scale = zoomScale.value,
+                                                    viewportWidth = viewportWidthPx,
+                                                    viewportHeight = viewportHeightPx
+                                                )
+                                                viewerScope.launch {
+                                                    panX.snapTo(clamped.x)
+                                                    panY.snapTo(clamped.y)
+                                                }
+                                                event.changes.forEach {
+                                                    if (it.positionChanged()) it.consume()
+                                                }
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+
+                                    if (zoomScale.value < 1.05f &&
+                                        (zoomScale.value != 1f || panX.value != 0f || panY.value != 0f)
+                                    ) {
+                                        viewerScope.launch {
+                                            launch {
+                                                zoomScale.animateTo(
+                                                    1f,
+                                                    tween(180, easing = FastOutSlowInEasing)
+                                                )
+                                            }
+                                            launch {
+                                                panX.animateTo(
+                                                    0f,
+                                                    tween(180, easing = FastOutSlowInEasing)
+                                                )
+                                            }
+                                            launch {
+                                                panY.animateTo(
+                                                    0f,
+                                                    tween(180, easing = FastOutSlowInEasing)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                                AsyncImage(
-                                    model = request,
-                                    contentDescription = null,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentScale = ContentScale.FillWidth
-                                )
-                            } else {
-                                Text(
-                                    text = stringResource(R.string.float_load_failed),
-                                    modifier = Modifier.padding(16.dp),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
+                            .graphicsLayer {
+                                scaleX = zoomScale.value
+                                scaleY = zoomScale.value
+                                translationX = panX.value
+                                translationY = panY.value
+                            }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(scrollState, enabled = !isZoomed)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = viewportHeightDp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val imageUri = remember(photoUriString) {
+                                    runCatching { Uri.parse(photoUriString) }.getOrNull()
+                                }
+                                if (imageUri != null) {
+                                    val request = remember(imageUri, context, targetDecodeWidthPx) {
+                                        ImageRequest.Builder(context)
+                                            .data(imageUri)
+                                            .size(CoilSize(Dimension.Pixels(targetDecodeWidthPx), Dimension.Undefined))
+                                            .memoryCachePolicy(CachePolicy.ENABLED)
+                                            .diskCachePolicy(CachePolicy.ENABLED)
+                                            .crossfade(false)
+                                            .build()
+                                    }
+                                    AsyncImage(
+                                        model = request,
+                                        contentDescription = null,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentScale = ContentScale.FillWidth
+                                    )
+                                } else {
+                                    Text(
+                                        text = stringResource(R.string.float_load_failed),
+                                        modifier = Modifier.padding(16.dp),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 放大倍率提示：轻点可一键恢复原比例
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = zoomScale.value > 1.05f,
+                        enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.86f, animationSpec = tween(150)),
+                        exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.86f, animationSpec = tween(140)),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                viewerScope.launch {
+                                    launch {
+                                        zoomScale.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+                                    }
+                                    launch {
+                                        panX.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
+                                    }
+                                    launch {
+                                        panY.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
+                                    }
+                                }
+                            },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                            tonalElevation = 2.dp
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%.1f×", zoomScale.value),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
 
@@ -1553,7 +1790,7 @@ fun PhotoViewerContent(
                         maxScrollPx = scrollState.maxValue.toFloat(),
                         scrollValuePx = scrollState.value.toFloat()
                     )
-                    if (thumbMetrics != null) {
+                    if (!isZoomed && thumbMetrics != null) {
                         BoxWithConstraints(
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
@@ -1801,5 +2038,21 @@ internal fun computeScrollbarThumb(
     return ScrollbarThumbMetrics(
         heightFraction = heightFraction,
         topOffsetFraction = topOffsetFraction
+    )
+}
+
+internal fun clampZoomPan(
+    offsetX: Float,
+    offsetY: Float,
+    scale: Float,
+    viewportWidth: Float,
+    viewportHeight: Float
+): Offset {
+    if (scale <= 1f || viewportWidth <= 0f || viewportHeight <= 0f) return Offset.Zero
+    val maxX = viewportWidth * (scale - 1f) / 2f
+    val maxY = viewportHeight * (scale - 1f) / 2f
+    return Offset(
+        x = offsetX.coerceIn(-maxX, maxX),
+        y = offsetY.coerceIn(-maxY, maxY)
     )
 }

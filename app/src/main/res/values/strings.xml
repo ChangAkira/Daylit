@@ -20,6 +20,13 @@
     <string name="home_battery_settings">前往设置</string>
     <string name="home_autostart_title">自启动</string>
     <string name="home_autostart_body">请在系统设置中允许自启动与后台运行，确保亮屏正常触发</string>
+    <string name="home_whats_new_tag">新功能</string>
+    <string name="home_whats_new_version">v%1$s</string>
+    <string-array name="home_whats_new_items">
+        <item>1. 优化长按定位功能</item>
+        <item>2. 优化弹窗页图片查看体验</item>
+        <item>3. 增加「新功能」标签</item>
+    </string-array>
 
     <string name="settings_title">设置</string>
     <string name="main_service_switch">启用服务</string>
