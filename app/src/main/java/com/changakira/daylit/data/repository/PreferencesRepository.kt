@@ -138,7 +138,10 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun addDeletedPhotos(count: Int): Int {
+    /**
+     * 累加累计整理（移动 + 删除）照片数，复用原 KEY_TOTAL_DELETED 键以无损继承老版本历史计数。
+     */
+    suspend fun addHandledPhotos(count: Int): Int {
         if (count <= 0) return totalDeletedPhotos.first()
         var after = count
         context.dataStore.edit { preferences ->
@@ -147,6 +150,8 @@ class PreferencesRepository(private val context: Context) {
         }
         return after
     }
+
+    suspend fun addDeletedPhotos(count: Int): Int = addHandledPhotos(count)
 
     suspend fun setPhotosPerSession(count: Int) {
         context.dataStore.edit { preferences ->

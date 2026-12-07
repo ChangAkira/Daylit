@@ -87,6 +87,7 @@ class ConfirmDeleteActivity : ComponentActivity() {
     private val moveFailedUris = mutableListOf<String>()
     private var deletedGoneCount: Int = 0
     private var deleteFailedCount: Int = 0
+    @Volatile private var milestoneRecorded: Boolean = false
     private var isProcessingState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -225,7 +226,7 @@ class ConfirmDeleteActivity : ComponentActivity() {
 
     private fun beginDeletePhase() {
         if (selectedForDelete.isEmpty()) {
-            finishWithSummary()
+            completeAndFinish()
             return
         }
         val needsSystemConfirm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
@@ -285,7 +286,7 @@ class ConfirmDeleteActivity : ComponentActivity() {
                     Log.w(TAG, "用户拒绝删除权限")
                     deleteFailedCount = selectedForDelete.size
                     reviewRepository.releaseAsync(selectedForDelete)
-                    finishWithSummary()
+                    completeAndFinish()
                 }
             }
         }
@@ -302,16 +303,31 @@ class ConfirmDeleteActivity : ComponentActivity() {
             val goneCount = photoRepository.countGonePhotos(photos)
             deletedGoneCount = goneCount
             deleteFailedCount = (photos.size - goneCount).coerceAtLeast(0)
-            if (goneCount > 0) {
-                val after = preferencesRepository.addDeletedPhotos(goneCount)
-                PreferencesRepository.deletedMilestone(after - goneCount, after)?.let { milestone ->
-                    NotificationHelper.showDeletedMilestone(this@ConfirmDeleteActivity, milestone)
-                }
-            }
             val stillThere = if (goneCount < photos.size) failed else emptyList()
             if (stillThere.isNotEmpty()) {
                 reviewRepository.release(stillThere)
             }
+            recordHandledMilestone()
+            withContext(Dispatchers.Main) {
+                finishWithSummary()
+            }
+        }
+    }
+
+    private suspend fun recordHandledMilestone() {
+        if (milestoneRecorded) return
+        milestoneRecorded = true
+        val handledCount = movedSuccessCount + deletedGoneCount
+        if (handledCount <= 0) return
+        val after = preferencesRepository.addHandledPhotos(handledCount)
+        PreferencesRepository.deletedMilestone(after - handledCount, after)?.let { milestone ->
+            NotificationHelper.showDeletedMilestone(this@ConfirmDeleteActivity, milestone)
+        }
+    }
+
+    private fun completeAndFinish() {
+        ioScope.launch {
+            recordHandledMilestone()
             withContext(Dispatchers.Main) {
                 finishWithSummary()
             }

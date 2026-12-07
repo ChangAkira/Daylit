@@ -7,7 +7,10 @@ import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.model.PhotoSelection
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.session.SessionStore
+import android.app.NotificationManager
 import com.changakira.daylit.service.WakeTriggerCoordinator
+import com.changakira.daylit.service.isSystemDndFilterActive
+import com.changakira.daylit.service.shouldSuppressForDnd
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -142,5 +145,33 @@ class SyncAndWakeCoordinatorTest {
         assertTrue(coordinator.shouldSchedule(Intent.ACTION_SCREEN_ON, isKeyguardLocked = false))
         coordinator.onOverlayDismissed()
         assertFalse(coordinator.shouldSchedule(Intent.ACTION_USER_PRESENT, isKeyguardLocked = false))
+    }
+
+    @Test
+    fun wakeTriggerCoordinator_acceptsUserPresentEvenWhenKeyguardTransientlyReportsLocked() {
+        val coordinator = WakeTriggerCoordinator()
+
+        // 亮屏但未解锁：不触发
+        assertFalse(coordinator.shouldSchedule(Intent.ACTION_SCREEN_ON, isKeyguardLocked = true))
+        // 一段时间后解锁：即便 ACTION_USER_PRESENT 到达瞬间 isKeyguardLocked 仍短暂为 true，也不得丢弃
+        assertTrue(coordinator.shouldSchedule(Intent.ACTION_USER_PRESENT, isKeyguardLocked = true))
+        coordinator.markTriggered()
+        assertFalse(coordinator.shouldSchedule(Intent.ACTION_USER_PRESENT, isKeyguardLocked = false))
+    }
+
+    @Test
+    fun dndSuppression_respectsAppAndSystemDndIndependently() {
+        assertFalse(isSystemDndFilterActive(NotificationManager.INTERRUPTION_FILTER_ALL))
+        assertFalse(isSystemDndFilterActive(NotificationManager.INTERRUPTION_FILTER_UNKNOWN))
+        assertTrue(isSystemDndFilterActive(NotificationManager.INTERRUPTION_FILTER_PRIORITY))
+        assertTrue(isSystemDndFilterActive(NotificationManager.INTERRUPTION_FILTER_NONE))
+        assertTrue(isSystemDndFilterActive(NotificationManager.INTERRUPTION_FILTER_ALARMS))
+
+        // 任一有效即生效
+        assertFalse(shouldSuppressForDnd(appDndEnabled = false, inAppDndWindow = true, systemDndActive = false))
+        assertFalse(shouldSuppressForDnd(appDndEnabled = true, inAppDndWindow = false, systemDndActive = false))
+        assertTrue(shouldSuppressForDnd(appDndEnabled = true, inAppDndWindow = true, systemDndActive = false))
+        assertTrue(shouldSuppressForDnd(appDndEnabled = false, inAppDndWindow = false, systemDndActive = true))
+        assertTrue(shouldSuppressForDnd(appDndEnabled = true, inAppDndWindow = false, systemDndActive = true))
     }
 }

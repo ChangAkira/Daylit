@@ -7,7 +7,7 @@
     <string name="ch_bg">后台服务</string>
     <string name="ch_bg_desc">维持后台运行，亮屏时弹出整理界面</string>
     <string name="notif_background_body">后台服务运行中</string>
-    <string name="notif_milestone_body">已帮您删除超过 %1$d 张图片啦！o(^▽^)o</string>
+    <string name="notif_milestone_body">已为您移动或删除超过 %1$d 张图片啦！o(^▽^)o</string>
 
     <string name="home_subtitle">利用每次亮屏的碎片时间整理相册</string>
     <string name="main_running">运行中 · 每次 %1$d 张</string>
@@ -23,9 +23,9 @@
     <string name="home_whats_new_tag">新功能</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
-        <item>1. 优化长按定位功能</item>
-        <item>2. 优化弹窗页图片查看体验</item>
-        <item>3. 增加「新功能」标签</item>
+        <item>1. 优化附近照片顺序与亮屏触发稳定性</item>
+        <item>2. 优化整理计数与系统免打扰联动</item>
+        <item>3. 优化弹窗缩放手势与使用引导</item>
     </string-array>
 
     <string name="settings_title">设置</string>
@@ -34,6 +34,7 @@
     <string name="dial_nearby">加入附近</string>
     <string name="unit_pics">张</string>
     <string name="dnd_title">免打扰时段</string>
+    <string name="dnd_system_follow_note">与系统免打扰独立生效，任一开启时自动暂停弹窗</string>
     <string name="dnd_start">开始</string>
     <string name="dnd_end">结束</string>
     <string name="dnd_time_desc">%1$s %2$s</string>
@@ -126,7 +127,7 @@
     <string name="onb_start">开始使用</string>
     <string-array name="onb_titles">
         <item>亮屏顺手整理</item>
-        <item>四种快捷操作</item>
+        <item>快捷操作与手势</item>
         <item>所需权限</item>
         <item>确认后才执行</item>
         <item>准备就绪</item>
@@ -135,8 +136,10 @@
         <item>每次点亮屏幕随机展示几张照片，利用碎片时间轻松清理相册，已看过的不会重复出现。</item>
         <item>保留：跳过下一张
 移动：归类到已有或新建相册
-附近：拉入前后相邻照片一起看
-删除：标记待删，左右滑可随时回改</item>
+附近：拉入前后相邻照片追加到后面一起看
+删除：标记待删，左右滑可随时回改
+长按照片：触发扫描动效并在系统相册中定位打开（本轮队列自动暂停，下次亮屏继续）
+双指捏合：放大查看图片细节</item>
         <item>相册权限用于读取照片，悬浮窗用于在亮屏时弹出卡片，通知用于维持后台运行。</item>
         <item>整理时仅做标记，一轮结束后在确认页统一核对并支持反选，不会私自修改或备份相册。</item>
         <item>前往设置选择要整理的相册并开启「启用服务」，下次亮屏即刻开始。</item>

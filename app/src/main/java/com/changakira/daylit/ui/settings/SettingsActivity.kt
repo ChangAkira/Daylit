@@ -331,6 +331,12 @@ fun SettingsScreen(onBack: () -> Unit) {
                             )
                         }
                     )
+                    Text(
+                        text = stringResource(R.string.dnd_system_follow_note),
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     AnimatedVisibility(
                         visible = dndEnabled,
                         enter = expandVertically(

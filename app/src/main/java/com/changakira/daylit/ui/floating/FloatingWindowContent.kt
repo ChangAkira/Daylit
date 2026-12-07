@@ -33,7 +33,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -604,23 +603,16 @@ fun FloatingWindowContent(
                                                         nearbyCount
                                                     )
                                                     val existingUris = photos.map { it.photoInfo.uri }.toSet()
-                                                    val uniqueBefore = split.before
+                                                    // 选取当前照片前后的相邻照片，但统一追加到当前照片之后，方便用户顺着向后继续浏览决定
+                                                    val uniqueNearby = (split.before + split.after)
+                                                        .distinctBy { it.uri }
                                                         .filter { it.uri !in existingUris }
                                                         .map { PhotoSelection(it, fromNearby = true) }
-                                                    val seenWithBefore = existingUris + uniqueBefore.map { it.photoInfo.uri }
-                                                    val uniqueAfter = split.after
-                                                        .filter { it.uri !in seenWithBefore }
-                                                        .map { PhotoSelection(it, fromNearby = true) }
-                                                    if (uniqueBefore.isNotEmpty() || uniqueAfter.isNotEmpty()) {
-                                                        val anchoredIndex = SessionStore.insertAroundCurrent(
-                                                            context = context,
-                                                            beforeExtra = uniqueBefore,
-                                                            afterExtra = uniqueAfter
-                                                        )
+                                                    if (uniqueNearby.isNotEmpty()) {
+                                                        SessionStore.insertAfterCurrent(context, uniqueNearby)
                                                         val updatedQueue = SessionStore.queue
                                                         photos = updatedQueue
-                                                        currentIndex = anchoredIndex
-                                                        SessionPreloader.prefetchAround(context, updatedQueue, anchoredIndex)
+                                                        SessionPreloader.prefetchAround(context, updatedQueue, currentIndex)
                                                     }
                                                 }
                                             }
@@ -1489,63 +1481,6 @@ fun PhotoViewerContent(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(photoUriString, viewportWidthPx, viewportHeightPx) {
-                                detectTapGestures(
-                                    onDoubleTap = { tapOffset ->
-                                        if (zoomScale.value > 1.05f) {
-                                            viewerScope.launch {
-                                                launch {
-                                                    zoomScale.animateTo(
-                                                        1f,
-                                                        tween(220, easing = FastOutSlowInEasing)
-                                                    )
-                                                }
-                                                launch {
-                                                    panX.animateTo(
-                                                        0f,
-                                                        tween(220, easing = FastOutSlowInEasing)
-                                                    )
-                                                }
-                                                launch {
-                                                    panY.animateTo(
-                                                        0f,
-                                                        tween(220, easing = FastOutSlowInEasing)
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            val targetScale = 2.4f
-                                            val targetPan = clampZoomPan(
-                                                offsetX = (viewportWidthPx / 2f - tapOffset.x) * (targetScale - 1f),
-                                                offsetY = (viewportHeightPx / 2f - tapOffset.y) * (targetScale - 1f),
-                                                scale = targetScale,
-                                                viewportWidth = viewportWidthPx,
-                                                viewportHeight = viewportHeightPx
-                                            )
-                                            viewerScope.launch {
-                                                launch {
-                                                    zoomScale.animateTo(
-                                                        targetScale,
-                                                        tween(240, easing = FastOutSlowInEasing)
-                                                    )
-                                                }
-                                                launch {
-                                                    panX.animateTo(
-                                                        targetPan.x,
-                                                        tween(240, easing = FastOutSlowInEasing)
-                                                    )
-                                                }
-                                                launch {
-                                                    panY.animateTo(
-                                                        targetPan.y,
-                                                        tween(240, easing = FastOutSlowInEasing)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                )
-                            }
                             .pointerInput(photoUriString, viewportWidthPx, viewportHeightPx) {
                                 awaitEachGesture {
                                     awaitFirstDown(requireUnconsumed = false)

@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.changakira.daylit.MainActivity
@@ -47,7 +48,9 @@ internal class WakeTriggerCoordinator {
         if (triggeredInCurrentWakeCycle) return false
         return when (action) {
             Intent.ACTION_SCREEN_ON -> !isKeyguardLocked
-            Intent.ACTION_USER_PRESENT -> !isKeyguardLocked
+            // ACTION_USER_PRESENT 的语义即用户刚完成解锁，部分机型此时 KeyguardManager
+            // 过渡动画尚未结束会短暂返回 isKeyguardLocked=true，不应因此直接丢弃。
+            Intent.ACTION_USER_PRESENT -> true
             else -> false
         }
     }
@@ -59,6 +62,20 @@ internal class WakeTriggerCoordinator {
     fun onOverlayDismissed() {
         triggeredInCurrentWakeCycle = true
     }
+}
+
+internal fun isSystemDndFilterActive(interruptionFilter: Int): Boolean {
+    return interruptionFilter == NotificationManager.INTERRUPTION_FILTER_PRIORITY ||
+        interruptionFilter == NotificationManager.INTERRUPTION_FILTER_NONE ||
+        interruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALARMS
+}
+
+internal fun shouldSuppressForDnd(
+    appDndEnabled: Boolean,
+    inAppDndWindow: Boolean,
+    systemDndActive: Boolean
+): Boolean {
+    return (appDndEnabled && inAppDndWindow) || systemDndActive
 }
 
 /**
@@ -76,6 +93,7 @@ class BackgroundService : Service() {
 
     private val wakeCoordinator = WakeTriggerCoordinator()
     private var pendingShowJob: Job? = null
+    private var unlockWatchJob: Job? = null
     private var mediaSyncJob: Job? = null
 
     // 内存镜像偏好设置：解锁瞬间零挂起读取
@@ -208,11 +226,58 @@ class BackgroundService : Service() {
         return pm?.isInteractive ?: true
     }
 
+    private fun isSystemDoNotDisturbActive(): Boolean {
+        val nm = getSystemService(NotificationManager::class.java)
+        val filter = runCatching { nm?.currentInterruptionFilter }.getOrNull()
+        if (filter != null && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN) {
+            return isSystemDndFilterActive(filter)
+        }
+        val zenMode = runCatching {
+            Settings.Global.getInt(contentResolver, "zen_mode", 0)
+        }.getOrDefault(0)
+        return zenMode > 0
+    }
+
     private fun inDoNotDisturbNowCached(): Boolean {
-        if (!cachedDndEnabled) return false
-        val now = java.util.Calendar.getInstance()
-        val nowMinute = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
-        return preferencesRepository.inDoNotDisturb(cachedDndStart, cachedDndEnd, nowMinute)
+        val inAppWindow = if (cachedDndEnabled) {
+            val now = java.util.Calendar.getInstance()
+            val nowMinute = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
+            preferencesRepository.inDoNotDisturb(cachedDndStart, cachedDndEnd, nowMinute)
+        } else {
+            false
+        }
+        return shouldSuppressForDnd(
+            appDndEnabled = cachedDndEnabled,
+            inAppDndWindow = inAppWindow,
+            systemDndActive = isSystemDoNotDisturbActive()
+        )
+    }
+
+    /**
+     * 亮屏但仍停留在锁屏界面期间启动轻量解锁监听（300ms 间隔，息屏/解锁/弹窗关闭立即取消），
+     * 兜底覆盖用户亮屏停留一段时间后再解锁、部分定制 ROM 延迟或漏发 ACTION_USER_PRESENT 的场景。
+     */
+    private fun startUnlockWatcher() {
+        if (wakeCoordinator.isTriggered) return
+        unlockWatchJob?.cancel()
+        unlockWatchJob = serviceScope.launch {
+            try {
+                while (isScreenInteractiveNow() && !wakeCoordinator.isTriggered) {
+                    if (!isKeyguardLockedNow()) {
+                        if (cachedServiceEnabled && !inDoNotDisturbNowCached() && !wakeCoordinator.isTriggered) {
+                            wakeCoordinator.markTriggered()
+                            startFloatingWindow()
+                        }
+                        break
+                    }
+                    delay(300L)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("BackgroundService", "锁屏解锁监听异常", e)
+            }
+        }
     }
 
     // ---- 亮屏 / 解锁提醒整理照片（每个亮屏周期只触发一次，解锁瞬间零延迟拉起）----
@@ -232,6 +297,8 @@ class BackgroundService : Service() {
                     Intent.ACTION_SCREEN_OFF -> {
                         pendingShowJob?.cancel()
                         pendingShowJob = null
+                        unlockWatchJob?.cancel()
+                        unlockWatchJob = null
                         wakeCoordinator.onScreenOff()
                         runCatching {
                             stopService(Intent(this@BackgroundService, FloatingWindowService::class.java))
@@ -242,19 +309,48 @@ class BackgroundService : Service() {
                     Intent.ACTION_USER_PRESENT -> {
                         val keyguardLocked = isKeyguardLockedNow()
                         if (!wakeCoordinator.shouldSchedule(intent.action, keyguardLocked)) return
-                        if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return
+                        unlockWatchJob?.cancel()
+                        unlockWatchJob = null
                         pendingShowJob?.cancel()
                         pendingShowJob = null
-                        if (!isScreenInteractiveNow() || wakeCoordinator.isTriggered) return
-                        // 解锁广播到达时屏幕已处于可交互桌面态，直接零延迟弹出
-                        wakeCoordinator.markTriggered()
-                        startFloatingWindow()
+                        if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return
+                        if (isScreenInteractiveNow() && !keyguardLocked) {
+                            if (wakeCoordinator.isTriggered) return
+                            // 解锁广播到达且锁屏已解除，直接零延迟弹出
+                            wakeCoordinator.markTriggered()
+                            startFloatingWindow()
+                            return
+                        }
+                        // 部分机型派发 ACTION_USER_PRESENT 时 Keyguard 退场动画尚未结束，
+                        // isKeyguardLocked 会短暂保持 true：短间隔等待落稳后立即弹出，不再丢弃。
+                        pendingShowJob = serviceScope.launch {
+                            try {
+                                repeat(24) {
+                                    delay(50L)
+                                    if (!isScreenInteractiveNow() || wakeCoordinator.isTriggered) return@launch
+                                    if (!isKeyguardLockedNow()) {
+                                        if (cachedServiceEnabled && !inDoNotDisturbNowCached()) {
+                                            wakeCoordinator.markTriggered()
+                                            startFloatingWindow()
+                                        }
+                                        return@launch
+                                    }
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                android.util.Log.e("BackgroundService", "处理解锁事件失败", e)
+                            }
+                        }
                     }
                     Intent.ACTION_SCREEN_ON -> {
                         val keyguardLocked = isKeyguardLockedNow()
                         if (!wakeCoordinator.shouldSchedule(intent.action, keyguardLocked)) {
-                            // 处于锁屏态时等待 USER_PRESENT，顺便提前预热下一轮图库缓存
+                            // 处于锁屏态时提前预热缓存，并开启解锁兜底监听，避免停留锁屏一段时间后解锁漏弹
                             SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
+                            if (keyguardLocked && !wakeCoordinator.isTriggered) {
+                                startUnlockWatcher()
+                            }
                             return
                         }
                         if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return
@@ -263,7 +359,11 @@ class BackgroundService : Service() {
                             try {
                                 // 无锁屏亮屏给 40ms 帧同步缓冲，避免屏幕首帧尚未点亮
                                 delay(40L)
-                                if (!isScreenInteractiveNow() || isKeyguardLockedNow() || wakeCoordinator.isTriggered) {
+                                if (!isScreenInteractiveNow() || wakeCoordinator.isTriggered) {
+                                    return@launch
+                                }
+                                if (isKeyguardLockedNow()) {
+                                    startUnlockWatcher()
                                     return@launch
                                 }
                                 if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return@launch
@@ -286,7 +386,8 @@ class BackgroundService : Service() {
             addAction(Intent.ACTION_USER_PRESENT)
         }
         try {
-            ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            // ACTION_SCREEN_ON/OFF/USER_PRESENT 均为受系统保护的广播，使用 RECEIVER_EXPORTED 兼容部分 Android 14+ 定制 ROM
+            ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
         } catch (e: Exception) {
             android.util.Log.e("BackgroundService", "注册亮屏广播失败", e)
         }
@@ -327,6 +428,8 @@ class BackgroundService : Service() {
     private fun onOverlayDismissed() {
         pendingShowJob?.cancel()
         pendingShowJob = null
+        unlockWatchJob?.cancel()
+        unlockWatchJob = null
         wakeCoordinator.onOverlayDismissed()
     }
 
@@ -344,6 +447,7 @@ class BackgroundService : Service() {
             activeInstance = null
         }
         pendingShowJob?.cancel()
+        unlockWatchJob?.cancel()
         mediaSyncJob?.cancel()
         serviceScope.cancel()
         screenReceiver?.let {
