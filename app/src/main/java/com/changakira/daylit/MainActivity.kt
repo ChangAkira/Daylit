@@ -510,10 +510,29 @@ private fun ServiceStatusToggleBar(
             Switch(
                 checked = isRunning,
                 onCheckedChange = onToggle,
-                modifier = Modifier.scale(0.84f)
+                modifier = Modifier.graphicsLayer {
+                    scaleX = 0.84f
+                    scaleY = 0.84f
+                }
             )
         }
     }
+}
+
+private fun startDaylitServices(context: Context) {
+    val intent = Intent(context, BackgroundService::class.java)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.startForegroundService(intent)
+    } else {
+        context.startService(intent)
+    }
+}
+
+private fun stopDaylitServices(context: Context) {
+    listOf(
+        BackgroundService::class.java,
+        FloatingWindowService::class.java
+    ).forEach { context.stopService(Intent(context, it)) }
 }
 
 @Composable

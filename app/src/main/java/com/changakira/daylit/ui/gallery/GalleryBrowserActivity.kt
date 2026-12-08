@@ -878,10 +878,11 @@ private fun GalleryBrowserScreen(
                     recentRelativePaths = recentTargets,
                     flaggedAlbums = flaggedAlbums,
                     isLoading = isMoveAlbumsLoading,
+                    onFocusableChange = {},
                     onSelectTarget = { target ->
                         executeMoveToTarget(moveTargets, target)
                     },
-                    onDismiss = { pendingMovePhotos = null }
+                    onClose = { pendingMovePhotos = null }
                 )
             }
         }
@@ -1011,7 +1012,7 @@ private fun GalleryPhotoViewerLayer(
                 }
 
                 // 顶部栏：允许单击图片收起/展开，低饱和度莫奈主题色调，图标化操作
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = chromeVisible,
                     enter = fadeIn(tween(170)) + slideInVertically(tween(190)) { -it / 2 },
                     exit = fadeOut(tween(140)) + slideOutVertically(tween(150)) { -it / 2 },
@@ -1080,7 +1081,7 @@ private fun GalleryPhotoViewerLayer(
                 }
 
                 // 右下角竖排三个圆形图标浮钮（信息 / 移动 / 删除），取代冗余底栏
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = chromeVisible,
                     enter = fadeIn(tween(170)) + scaleIn(tween(180), initialScale = 0.90f),
                     exit = fadeOut(tween(130)) + scaleOut(tween(140), targetScale = 0.90f),
