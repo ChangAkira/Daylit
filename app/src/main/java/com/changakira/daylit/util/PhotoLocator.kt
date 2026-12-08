@@ -12,6 +12,7 @@ import android.util.Log
 import android.widget.Toast
 import com.changakira.daylit.R
 import com.changakira.daylit.data.model.PhotoInfo
+import com.changakira.daylit.ui.gallery.GalleryBrowserActivity
 
 /**
  * 定位并在系统相册中尽量直接打开到该照片「所在相册」中的位置。
@@ -136,7 +137,22 @@ object PhotoLocator {
         }.getOrDefault(AlbumContext(fallbackBucketId, null))
     }
 
+    /**
+     * 默认打开内置轻量独立相册浏览层（独立任务栈：大图 -> 所在相册网格定位 -> 全部相册列表 -> 退出回原应用）；
+     * 若异常则回退到系统相册。
+     */
     fun openPhotoInGallery(context: Context, photoInfo: PhotoInfo): Boolean {
+        return try {
+            val intent = GalleryBrowserActivity.createIntent(context, photoInfo)
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "打开内置相册浏览层失败，回退系统相册", e)
+            openPhotoInSystemGallery(context, photoInfo)
+        }
+    }
+
+    fun openPhotoInSystemGallery(context: Context, photoInfo: PhotoInfo): Boolean {
         val uri = runCatching { Uri.parse(photoInfo.uri) }.getOrNull()
         if (uri == null) {
             showFallbackToast(context, photoInfo)

@@ -1430,13 +1430,16 @@ fun PhotoViewerContent(
                                 var completed = false
 
                                 val scanJob = viewerScope.launch {
-                                    delay(140L)
+                                    delay(LONG_PRESS_SCAN_DELAY_MS)
                                     if (cancelled || zoomScale.value > 1.02f) return@launch
                                     isScanning = true
                                     scanProgress.snapTo(0f)
                                     scanProgress.animateTo(
                                         targetValue = 1f,
-                                        animationSpec = tween(durationMillis = 560, easing = LinearEasing)
+                                        animationSpec = tween(
+                                            durationMillis = LONG_PRESS_SCAN_DURATION_MS.toInt(),
+                                            easing = LinearEasing
+                                        )
                                     )
                                     if (!cancelled && zoomScale.value <= 1.02f) {
                                         completed = true
@@ -1477,13 +1480,23 @@ fun PhotoViewerContent(
                     val viewportHeightDp = maxHeight
                     val viewportWidthPx = constraints.maxWidth.toFloat()
                     val viewportHeightPx = constraints.maxHeight.toFloat()
+                    val maxDoubleTapDistPx = with(pageDensity) { 44.dp.toPx() }
 
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .pointerInput(photoUriString, viewportWidthPx, viewportHeightPx) {
+                                var lastTapDownMs = -1L
+                                var lastTapUpMs = -1L
+                                var lastTapPos = Offset.Zero
+
                                 awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false)
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val downTime = down.uptimeMillis
+                                    val downPos = down.position
+                                    var upTime = downTime
+                                    var maxDrift = 0f
+                                    var hadMultiTouch = false
                                     var zoomGestureActive = false
                                     var panUnlocked = false
                                     var totalPan = Offset.Zero
@@ -1493,6 +1506,7 @@ fun PhotoViewerContent(
                                         val event = awaitPointerEvent()
                                         val pressedCount = event.changes.count { it.pressed }
                                         if (pressedCount >= 2) {
+                                            hadMultiTouch = true
                                             zoomGestureActive = true
                                             val zoomChange = event.calculateZoom()
                                             val panChange = event.calculatePan()
@@ -1529,30 +1543,116 @@ fun PhotoViewerContent(
                                             event.changes.forEach {
                                                 if (it.positionChanged()) it.consume()
                                             }
-                                        } else if (zoomScale.value > 1.02f && !zoomGestureActive) {
-                                            val panChange = event.calculatePan()
-                                            totalPan += panChange
-                                            if (!panUnlocked && totalPan.getDistance() > touchSlop) {
-                                                panUnlocked = true
+                                        } else {
+                                            val primary = event.changes.firstOrNull { it.id == down.id }
+                                            if (primary != null) {
+                                                val dist = (primary.position - downPos).getDistance()
+                                                if (dist > maxDrift) maxDrift = dist
+                                                if (!primary.pressed) upTime = primary.uptimeMillis
                                             }
-                                            if (panUnlocked && panChange != Offset.Zero) {
-                                                val clamped = clampZoomPan(
-                                                    offsetX = panX.value + panChange.x,
-                                                    offsetY = panY.value + panChange.y,
-                                                    scale = zoomScale.value,
-                                                    viewportWidth = viewportWidthPx,
-                                                    viewportHeight = viewportHeightPx
-                                                )
-                                                viewerScope.launch {
-                                                    panX.snapTo(clamped.x)
-                                                    panY.snapTo(clamped.y)
+                                            if (zoomScale.value > 1.02f && !zoomGestureActive) {
+                                                val panChange = event.calculatePan()
+                                                totalPan += panChange
+                                                if (!panUnlocked && totalPan.getDistance() > touchSlop) {
+                                                    panUnlocked = true
                                                 }
-                                                event.changes.forEach {
-                                                    if (it.positionChanged()) it.consume()
+                                                if (panUnlocked && panChange != Offset.Zero) {
+                                                    val clamped = clampZoomPan(
+                                                        offsetX = panX.value + panChange.x,
+                                                        offsetY = panY.value + panChange.y,
+                                                        scale = zoomScale.value,
+                                                        viewportWidth = viewportWidthPx,
+                                                        viewportHeight = viewportHeightPx
+                                                    )
+                                                    viewerScope.launch {
+                                                        panX.snapTo(clamped.x)
+                                                        panY.snapTo(clamped.y)
+                                                    }
+                                                    event.changes.forEach {
+                                                        if (it.positionChanged()) it.consume()
+                                                    }
                                                 }
                                             }
                                         }
                                     } while (event.changes.any { it.pressed })
+
+                                    // 严格双击放大判定：每次点击时长 <= 160ms、两次点击间隔 <= 200ms、落点距离 <= 44dp，
+                                    // 与长按定位（220ms 才起扫）完全无重叠，彻底避免手势冲突。
+                                    if (!hadMultiTouch && !panUnlocked && maxDrift <= touchSlop) {
+                                        val isDouble = lastTapUpMs > 0L && isStrictDoubleTap(
+                                            firstDownMs = lastTapDownMs,
+                                            firstUpMs = lastTapUpMs,
+                                            secondDownMs = downTime,
+                                            secondUpMs = upTime,
+                                            tapDistancePx = (downPos - lastTapPos).getDistance(),
+                                            maxTapDistancePx = maxDoubleTapDistPx
+                                        )
+                                        if (isDouble) {
+                                            lastTapUpMs = -1L
+                                            if (zoomScale.value > 1.05f) {
+                                                viewerScope.launch {
+                                                    launch {
+                                                        zoomScale.animateTo(
+                                                            1f,
+                                                            tween(210, easing = FastOutSlowInEasing)
+                                                        )
+                                                    }
+                                                    launch {
+                                                        panX.animateTo(
+                                                            0f,
+                                                            tween(210, easing = FastOutSlowInEasing)
+                                                        )
+                                                    }
+                                                    launch {
+                                                        panY.animateTo(
+                                                            0f,
+                                                            tween(210, easing = FastOutSlowInEasing)
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                val targetScale = 2.4f
+                                                val targetPan = clampZoomPan(
+                                                    offsetX = (viewportWidthPx / 2f - downPos.x) * (targetScale - 1f),
+                                                    offsetY = (viewportHeightPx / 2f - downPos.y) * (targetScale - 1f),
+                                                    scale = targetScale,
+                                                    viewportWidth = viewportWidthPx,
+                                                    viewportHeight = viewportHeightPx
+                                                )
+                                                viewerScope.launch {
+                                                    launch {
+                                                        zoomScale.animateTo(
+                                                            targetScale,
+                                                            tween(230, easing = FastOutSlowInEasing)
+                                                        )
+                                                    }
+                                                    launch {
+                                                        panX.animateTo(
+                                                            targetPan.x,
+                                                            tween(230, easing = FastOutSlowInEasing)
+                                                        )
+                                                    }
+                                                    launch {
+                                                        panY.animateTo(
+                                                            targetPan.y,
+                                                            tween(230, easing = FastOutSlowInEasing)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            val pressDur = upTime - downTime
+                                            if (pressDur in 0L..STRICT_DOUBLE_TAP_MAX_PRESS_MS) {
+                                                lastTapDownMs = downTime
+                                                lastTapUpMs = upTime
+                                                lastTapPos = downPos
+                                            } else {
+                                                lastTapUpMs = -1L
+                                            }
+                                        }
+                                    } else {
+                                        lastTapUpMs = -1L
+                                    }
 
                                     if (zoomScale.value < 1.05f &&
                                         (zoomScale.value != 1f || panX.value != 0f || panY.value != 0f)
@@ -1990,4 +2090,26 @@ internal fun clampZoomPan(
         x = offsetX.coerceIn(-maxX, maxX),
         y = offsetY.coerceIn(-maxY, maxY)
     )
+}
+
+internal const val STRICT_DOUBLE_TAP_MAX_PRESS_MS = 160L
+internal const val STRICT_DOUBLE_TAP_MAX_GAP_MS = 200L
+internal const val LONG_PRESS_SCAN_DELAY_MS = 220L
+internal const val LONG_PRESS_SCAN_DURATION_MS = 480L
+
+internal fun isStrictDoubleTap(
+    firstDownMs: Long,
+    firstUpMs: Long,
+    secondDownMs: Long,
+    secondUpMs: Long,
+    tapDistancePx: Float,
+    maxTapDistancePx: Float
+): Boolean {
+    val firstDuration = firstUpMs - firstDownMs
+    val secondDuration = secondUpMs - secondDownMs
+    val gap = secondDownMs - firstUpMs
+    if (firstDuration !in 0L..STRICT_DOUBLE_TAP_MAX_PRESS_MS) return false
+    if (secondDuration !in 0L..STRICT_DOUBLE_TAP_MAX_PRESS_MS) return false
+    if (gap !in 0L..STRICT_DOUBLE_TAP_MAX_GAP_MS) return false
+    return tapDistancePx <= maxTapDistancePx
 }

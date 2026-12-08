@@ -23,9 +23,9 @@
     <string name="home_whats_new_tag">新功能</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
-        <item>1. 优化附近照片顺序与亮屏触发稳定性</item>
-        <item>2. 优化整理计数与系统免打扰联动</item>
-        <item>3. 优化弹窗缩放手势与使用引导</item>
+        <item>1. 新增内置轻量相册浏览层</item>
+        <item>2. 恢复并优化弹窗双击放大体验</item>
+        <item>3. 优化长按定位与返回层级体验</item>
     </string-array>
 
     <string name="settings_title">设置</string>
@@ -138,8 +138,8 @@
 移动：归类到已有或新建相册
 附近：拉入前后相邻照片追加到后面一起看
 删除：标记待删，左右滑可随时回改
-长按照片：触发扫描动效并在系统相册中定位打开（本轮队列自动暂停，下次亮屏继续）
-双指捏合：放大查看图片细节</item>
+长按照片：触发扫描动效并在轻量相册层定位打开，按返回依次退回所在相册网格、全部相册与原应用（本轮队列自动暂停，下次亮屏继续）
+双指捏合 / 快速双击：放大查看图片细节</item>
         <item>相册权限用于读取照片，悬浮窗用于在亮屏时弹出卡片，通知用于维持后台运行。</item>
         <item>整理时仅做标记，一轮结束后在确认页统一核对并支持反选，不会私自修改或备份相册。</item>
         <item>前往设置选择要整理的相册并开启「启用服务」，下次亮屏即刻开始。</item>
@@ -156,4 +156,14 @@
     <string name="cd_clear_search">清除搜索</string>
     <string name="float_locate_fallback">照片位于「%1$s」/%2$s</string>
     <string name="float_locate_chooser">在相册中查看照片</string>
+    <string name="gallery_title">相册定位</string>
+    <string name="gallery_all_albums">全部相册</string>
+    <string name="gallery_photo_count">%1$d 张照片</string>
+    <string name="gallery_current_badge">当前</string>
+    <string name="gallery_locate_btn">定位</string>
+    <string name="gallery_open_system">系统相册</string>
+    <string name="gallery_share">分享</string>
+    <string name="gallery_origin_album">原相册</string>
+    <string name="gallery_empty_album">该相册暂无照片</string>
+    <string name="gallery_empty_all">未找到本地相册</string>
 </resources>

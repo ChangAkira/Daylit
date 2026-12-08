@@ -216,7 +216,7 @@ class PhotoRepository(private val context: Context) {
         currentPhoto: PhotoInfo,
         count: Int
     ): NearbyPhotosSplit = withContext(Dispatchers.IO) {
-        val (selection, selectionArgs) = if (currentPhoto.bucketId > 0L) {
+        val (selection, selectionArgs) = if (currentPhoto.bucketId != 0L && currentPhoto.bucketId != -1L) {
             "${MediaStore.Images.Media.BUCKET_ID} = ?" to arrayOf(currentPhoto.bucketId.toString())
         } else {
             "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} = ?" to arrayOf(currentPhoto.albumName)
@@ -488,7 +488,7 @@ class PhotoRepository(private val context: Context) {
                 val name = rawName?.takeIf { it.isNotBlank() }
                     ?: relPath.trimEnd('/').substringAfterLast('/').ifBlank { unknownAlbum }
 
-                val key = if (bucketId > 0L) "b:$bucketId" else "p:${relPath.lowercase()}"
+                val key = if (bucketId != 0L && bucketId != -1L) "b:$bucketId" else "p:${relPath.lowercase()}"
                 val entry = albumsByKey.getOrPut(key) {
                     MutableAlbum(
                         bucketId = bucketId,
@@ -508,6 +508,131 @@ class PhotoRepository(private val context: Context) {
                 name = it.name,
                 relativePath = it.relativePath,
                 directoryPath = it.directoryPath,
+                photoCount = it.count
+            )
+        }
+    }
+
+    data class GalleryAlbumSummary(
+        val bucketId: Long,
+        val name: String,
+        val relativePath: String,
+        val coverUri: String?,
+        val photoCount: Int
+    )
+
+    /**
+     * 读取指定相册内的全部照片（按添加时间倒序），优先按 bucketId 精确匹配（兼容负数哈希），
+     * 若未命中则回退按相册名查询。
+     */
+    suspend fun getAlbumPhotos(bucketId: Long, albumName: String): List<PhotoInfo> = withContext(Dispatchers.IO) {
+        if (!PermissionHelper.hasStoragePermission(context)) return@withContext emptyList()
+        if (bucketId != 0L && bucketId != -1L) {
+            val byBucket = queryPhotos(
+                selection = "${MediaStore.Images.Media.BUCKET_ID} = ?",
+                selectionArgs = arrayOf(bucketId.toString())
+            )
+            if (byBucket.isNotEmpty()) return@withContext byBucket
+        }
+        if (albumName.isNotBlank()) {
+            return@withContext queryPhotos(
+                selection = "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} = ?",
+                selectionArgs = arrayOf(albumName)
+            )
+        }
+        emptyList()
+    }
+
+    /**
+     * 读取设备上所有相册摘要（含最新一张封面图与照片总数，按最新照片时间倒序）。
+     */
+    suspend fun getGalleryAlbums(): List<GalleryAlbumSummary> = withContext(Dispatchers.IO) {
+        if (!PermissionHelper.hasStoragePermission(context)) return@withContext emptyList()
+        data class MutableSummary(
+            val bucketId: Long,
+            val name: String,
+            val relativePath: String,
+            var coverUri: String?,
+            var count: Int = 0
+        )
+
+        val albumsByKey = linkedMapOf<String, MutableSummary>()
+        val cols = mutableListOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.BUCKET_ID,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            cols.add(MediaStore.Images.Media.RELATIVE_PATH)
+        }
+        @Suppress("DEPRECATION")
+        cols.add(MediaStore.Images.Media.DATA)
+
+        val externalRoot = runCatching {
+            Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        }.getOrNull()
+
+        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
+        context.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            cols.toTypedArray(),
+            null,
+            null,
+            sortOrder
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val bucketIdCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
+            val bucketNameCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+            val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+            } else {
+                -1
+            }
+            @Suppress("DEPRECATION")
+            val dataCol = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
+
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idCol)
+                val bucketId = if (bucketIdCol >= 0) cursor.getLong(bucketIdCol) else -1L
+                val rawName = if (bucketNameCol >= 0) cursor.getString(bucketNameCol) else null
+                val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                val dirPath = dataPath?.let { runCatching { File(it).parent }.getOrNull() }
+                val rawRelPath = if (relPathCol >= 0) cursor.getString(relPathCol) else null
+
+                val relPath = when {
+                    !rawRelPath.isNullOrBlank() -> normalizeRelativePath(rawRelPath)
+                    dirPath != null && externalRoot != null && dirPath.startsWith("$externalRoot/") ->
+                        normalizeRelativePath(dirPath.removePrefix("$externalRoot/"))
+                    !rawName.isNullOrBlank() -> normalizeRelativePath("Pictures/$rawName")
+                    else -> continue
+                }
+                val name = rawName?.takeIf { it.isNotBlank() }
+                    ?: relPath.trimEnd('/').substringAfterLast('/').ifBlank { unknownAlbum }
+
+                val key = if (bucketId != 0L && bucketId != -1L) "b:$bucketId" else "p:${relPath.lowercase()}"
+                val entry = albumsByKey.getOrPut(key) {
+                    val coverUri = ContentUris.withAppendedId(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        id
+                    ).toString()
+                    MutableSummary(
+                        bucketId = bucketId,
+                        name = name,
+                        relativePath = relPath,
+                        coverUri = coverUri,
+                        count = 0
+                    )
+                }
+                entry.count++
+            }
+        }
+
+        albumsByKey.values.map {
+            GalleryAlbumSummary(
+                bucketId = it.bucketId,
+                name = it.name,
+                relativePath = it.relativePath,
+                coverUri = it.coverUri,
                 photoCount = it.count
             )
         }
