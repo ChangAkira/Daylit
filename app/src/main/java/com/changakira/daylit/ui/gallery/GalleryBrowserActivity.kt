@@ -481,7 +481,9 @@ private fun GalleryBrowserScreen(
         isMoveAlbumsLoading = true
         scope.launch {
             try {
-                moveAvailableAlbums = photoRepository.getMoveTargetAlbums(
+                val all = photoRepository.getAllAlbums()
+                moveAvailableAlbums = PhotoRepository.sortAlbumsForMove(
+                    albums = all,
                     currentBucketId = first.bucketId,
                     currentAlbumName = first.albumName,
                     recentRelativePaths = recentTargets
