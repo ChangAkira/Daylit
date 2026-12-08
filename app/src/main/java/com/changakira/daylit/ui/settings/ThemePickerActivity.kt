@@ -104,25 +104,15 @@ private fun ThemePickerScreen(onBack: () -> Unit) {
             )
         }
     ) { padding ->
-        Column(
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(padding),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = stringResource(R.string.theme_picker_intro),
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
                 items(PaletteCatalog.ordered, key = { it.id }) { palette ->
                     MonetSwatchCard(
                         palette = palette,
@@ -133,8 +123,7 @@ private fun ThemePickerScreen(onBack: () -> Unit) {
                             ThemeState.select(palette.id)
                             scope.launch { preferencesRepository.setThemePalette(palette.id) }
                         }
-                    )
-                }
+                )
             }
         }
     }

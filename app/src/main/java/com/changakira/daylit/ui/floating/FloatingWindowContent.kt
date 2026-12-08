@@ -27,6 +27,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -560,14 +561,16 @@ fun FloatingWindowContent(
                                 }
                             } else if (photos.isNotEmpty()) {
                                 val safeIndex = currentIndex.coerceIn(0, photos.lastIndex)
-                                val imageDismissThresholdPx = remember(density) { with(density) { 108.dp.toPx() } }
-                                val imageMinFlickPx = remember(density) { with(density) { 56.dp.toPx() } }
-                                val imageFlickVelocityPx = remember(density) { with(density) { 1200.dp.toPx() } }
-                                val imagePullMaxRefPx = remember(density) { with(density) { 260.dp.toPx() } }
+                                // 相比顶部把手（48dp / 450dp/s）略严格一点点，既防误触又易触发
+                                val imageDismissThresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
+                                val imageMinFlickPx = remember(density) { with(density) { 26.dp.toPx() } }
+                                val imageFlickVelocityPx = remember(density) { with(density) { 680.dp.toPx() } }
+                                val imagePullMaxRefPx = remember(density) { with(density) { 280.dp.toPx() } }
                                 PhotoViewerContent(
                                     photos = photos,
                                     currentIndex = safeIndex,
                                     headerDragModifier = sheetDragModifier,
+                                    currentSheetOffsetPx = { sheetDragOffset.value },
                                     onImagePullOffset = { rawPullPx ->
                                         if (!isClosing) {
                                             val damped = dampedImagePullOffset(rawPullPx, imagePullMaxRefPx)
@@ -1225,6 +1228,7 @@ fun PhotoViewerContent(
     photos: List<PhotoSelection>,
     currentIndex: Int,
     headerDragModifier: Modifier = Modifier,
+    currentSheetOffsetPx: () -> Float = { 0f },
     onImagePullOffset: (Float) -> Unit = {},
     onImagePullEnd: (Float) -> Unit = {},
     onAction: (PhotoAction) -> Unit,
@@ -1251,6 +1255,7 @@ fun PhotoViewerContent(
     val latestTotalCount by rememberUpdatedState(totalCount)
     val latestOnPageChanged by rememberUpdatedState(onPageChanged)
     val latestOnLocatePhoto by rememberUpdatedState(onLocatePhoto)
+    val latestCurrentSheetOffsetPx by rememberUpdatedState(currentSheetOffsetPx)
     val latestOnImagePullOffset by rememberUpdatedState(onImagePullOffset)
     val latestOnImagePullEnd by rememberUpdatedState(onImagePullEnd)
     var lastAnchoredUri by remember { mutableStateOf(activeUri) }
@@ -1539,7 +1544,7 @@ fun PhotoViewerContent(
                                     var zoomGestureActive = false
                                     var panUnlocked = false
                                     var pullDismissActive = false
-                                    var pullStartY = downPos.y
+                                    var pullStartScreenY = downPos.y + latestCurrentSheetOffsetPx()
                                     val pullVelocityTracker = VelocityTracker()
                                     var totalPan = Offset.Zero
                                     val touchSlop = viewConfiguration.touchSlop
@@ -1624,19 +1629,20 @@ fun PhotoViewerContent(
                                                 !hadMultiTouch &&
                                                 scrollState.value == 0
                                             ) {
-                                                // 图片已在最顶部（显示第一行像素）：允许以更高阈值和阻尼感向下滑动收起弹窗
+                                                // 图片已在最顶部（显示第一行像素）：使用屏幕不变坐标（补偿浮窗位移）计算下拉，避免位移反馈抵消手势
+                                                val currentScreenY = primary.position.y + latestCurrentSheetOffsetPx()
                                                 val dx = primary.position.x - downPos.x
-                                                val dy = primary.position.y - downPos.y
+                                                val dy = currentScreenY - downPos.y
                                                 if (!pullDismissActive &&
-                                                    dy > touchSlop * 1.6f &&
-                                                    dy > abs(dx) * 1.8f
+                                                    dy > touchSlop * 1.15f &&
+                                                    dy > abs(dx) * 1.35f
                                                 ) {
                                                     pullDismissActive = true
-                                                    pullStartY = primary.position.y
+                                                    pullStartScreenY = currentScreenY
                                                     pullVelocityTracker.resetTracking()
                                                 }
                                                 if (pullDismissActive && primary.pressed) {
-                                                    val rawPull = (primary.position.y - pullStartY).coerceAtLeast(0f)
+                                                    val rawPull = (currentScreenY - pullStartScreenY).coerceAtLeast(0f)
                                                     pullVelocityTracker.addPosition(
                                                         primary.uptimeMillis,
                                                         Offset(0f, rawPull)
@@ -1843,26 +1849,28 @@ fun PhotoViewerContent(
                         }
                     }
 
-                    // 长按亮线扫描光效：使用同色系主题相近色平顺衔接前端与拖尾，避免纯白断层感
+                    // 长按亮线扫描光效：收窄光带宽度与柔光羽化，浅色模式下克制通透不泛白
                     if (isScanning || scanProgress.value > 0.001f) {
                         val progress = scanProgress.value.coerceIn(0f, 1f)
-                        val beamGlowTint = lerp(scanPrimaryColor, Color.White, 0.38f)
-                        val beamCoreTint = lerp(scanPrimaryColor, Color.White, 0.68f)
+                        val isDarkTheme = isSystemInDarkTheme()
+                        val beamGlowTint = lerp(scanPrimaryColor, Color.White, if (isDarkTheme) 0.36f else 0.24f)
+                        val beamCoreTint = lerp(scanPrimaryColor, Color.White, if (isDarkTheme) 0.66f else 0.52f)
+                        val trailScale = if (isDarkTheme) 1f else 0.78f
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val x = size.width * progress
-                            val trailWidth = (size.width * 0.26f).coerceAtLeast(56f)
-                            val leadWidth = 28.dp.toPx()
+                            val trailWidth = (size.width * 0.11f).coerceIn(22.dp.toPx(), 40.dp.toPx())
+                            val leadWidth = 9.dp.toPx()
 
-                            // 左侧同色系柔光拖尾（从透明经次主题色与主主题色自然过渡到光晕核心）
+                            // 左侧收窄的同色系柔光拖尾
                             val trailStart = (x - trailWidth).coerceAtLeast(0f)
                             if (x > trailStart) {
                                 drawRect(
                                     brush = Brush.horizontalGradient(
                                         colors = listOf(
                                             Color.Transparent,
-                                            scanSecondaryColor.copy(alpha = 0.16f),
-                                            scanPrimaryColor.copy(alpha = 0.36f),
-                                            beamGlowTint.copy(alpha = 0.54f)
+                                            scanSecondaryColor.copy(alpha = 0.14f * trailScale),
+                                            scanPrimaryColor.copy(alpha = 0.32f * trailScale),
+                                            beamGlowTint.copy(alpha = 0.46f * trailScale)
                                         ),
                                         startX = trailStart,
                                         endX = x
@@ -1872,14 +1880,13 @@ fun PhotoViewerContent(
                                 )
                             }
 
-                            // 右侧同色系前端羽化光晕
+                            // 右侧紧凑羽化前沿
                             val leadEnd = (x + leadWidth).coerceAtMost(size.width)
                             if (leadEnd > x) {
                                 drawRect(
                                     brush = Brush.horizontalGradient(
                                         colors = listOf(
-                                            beamGlowTint.copy(alpha = 0.42f),
-                                            scanSecondaryColor.copy(alpha = 0.14f),
+                                            beamGlowTint.copy(alpha = 0.34f * trailScale),
                                             Color.Transparent
                                         ),
                                         startX = x,
@@ -1890,18 +1897,18 @@ fun PhotoViewerContent(
                                 )
                             }
 
-                            // 柔和主扫描光束 + 细腻中心高光芯线
+                            // 纤细扫描主光束 + 中心细芯线
                             drawLine(
-                                color = beamGlowTint.copy(alpha = 0.90f),
+                                color = beamGlowTint.copy(alpha = if (isDarkTheme) 0.88f else 0.82f),
                                 start = Offset(x, 0f),
                                 end = Offset(x, size.height),
-                                strokeWidth = 3.dp.toPx()
+                                strokeWidth = 2.dp.toPx()
                             )
                             drawLine(
-                                color = beamCoreTint.copy(alpha = 0.88f),
+                                color = beamCoreTint.copy(alpha = if (isDarkTheme) 0.86f else 0.78f),
                                 start = Offset(x, 0f),
                                 end = Offset(x, size.height),
-                                strokeWidth = 1.dp.toPx()
+                                strokeWidth = 0.8.dp.toPx()
                             )
                         }
                     }
@@ -2206,7 +2213,7 @@ internal fun isStrictDoubleTap(
  */
 internal fun dampedImagePullOffset(rawPullPx: Float, maxRefPx: Float): Float {
     if (rawPullPx <= 0f || maxRefPx <= 0f) return 0f
-    return rawPullPx * 0.46f / (1f + rawPullPx / (maxRefPx * 1.45f))
+    return rawPullPx * 0.78f / (1f + rawPullPx / (maxRefPx * 3.8f))
 }
 
 internal fun shouldDismissFromImagePull(

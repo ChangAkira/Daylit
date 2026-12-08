@@ -8,6 +8,8 @@ import com.changakira.daylit.ui.floating.isStrictDoubleTap
 import com.changakira.daylit.ui.floating.shouldDismissFromImagePull
 import com.changakira.daylit.ui.gallery.GalleryDestination
 import com.changakira.daylit.ui.gallery.computeGridScrollAnchor
+import com.changakira.daylit.ui.gallery.computeSmoothLocateSteppingStone
+import com.changakira.daylit.ui.gallery.formatPhotoFileSize
 import com.changakira.daylit.ui.gallery.galleryPopDestination
 import com.changakira.daylit.ui.theme.PaletteCatalog
 import org.junit.Assert.assertEquals
@@ -186,5 +188,24 @@ class GalleryAndDoubleTapTest {
         assertEquals("giverny", PaletteCatalog.fromId("indigo").id)
         assertEquals("waterlily", PaletteCatalog.fromId("graphite").id)
         assertEquals("waterlily", PaletteCatalog.fromId("unknown_id").id)
+    }
+
+    @Test
+    fun smoothLocateSteppingStone_animatesDirectlyWhenNearAndStepsWhenFar() {
+        // 近距离直接平滑滚过去（无跳板）
+        assertNull(computeSmoothLocateSteppingStone(currentFirst = 10, targetAnchor = 40, maxAnimatedItems = 48))
+        assertNull(computeSmoothLocateSteppingStone(currentFirst = 40, targetAnchor = 10, maxAnimatedItems = 48))
+        // 远距离向下先跳到目标前方半程，再平滑滑入
+        assertEquals(176, computeSmoothLocateSteppingStone(currentFirst = 0, targetAnchor = 200, maxAnimatedItems = 48))
+        // 远距离向上先跳到目标后方半程，再平滑滑入
+        assertEquals(34, computeSmoothLocateSteppingStone(currentFirst = 200, targetAnchor = 10, maxAnimatedItems = 48))
+    }
+
+    @Test
+    fun formatPhotoFileSize_formatsHumanReadableUnits() {
+        assertEquals("", formatPhotoFileSize(0L))
+        assertEquals("512 B", formatPhotoFileSize(512L))
+        assertEquals("2.0 KB", formatPhotoFileSize(2048L))
+        assertEquals("1.50 MB", formatPhotoFileSize(1572864L))
     }
 }

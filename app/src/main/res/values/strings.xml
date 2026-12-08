@@ -23,9 +23,9 @@
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
-        <item>1. 全新莫奈低饱和度多色卡主题与全局色彩优化</item>
-        <item>2. 内置相册支持移动删除、长按多选与流畅定位</item>
-        <item>3. 首页集成服务开关与更新说明，优化弹窗手势</item>
+        <item>1. 优化内置相册平滑定位、快速滑动条与大图交互</item>
+        <item>2. 优化弹窗下拉手势手感与长按扫描光效</item>
+        <item>3. 精简首页、主题页与搜索框视觉排版</item>
     </string-array>
 
     <string name="settings_title">设置</string>
@@ -56,7 +56,6 @@
 注意：部分系统上无感删除的照片不会进入相册回收站，删除后无法恢复，请谨慎开启。</string>
     <string name="settings_all_files_warn_ok">知道了</string>
 
-    <string name="theme_picker_intro">每套主题由一组低饱和度莫奈相近色构成，深浅模式自动跟随系统</string>
     <string name="palette_waterlily">睡莲青雾</string>
     <string name="palette_waterlily_sub">青绿 · 灰蓝 · 淡紫灰</string>
     <string name="palette_seine">塞纳晨雾</string>
@@ -181,4 +180,10 @@
     <string name="gallery_deselect_all">取消全选</string>
     <string name="gallery_move_n">移动 (%1$d)</string>
     <string name="gallery_delete_n">删除 (%1$d)</string>
+    <string name="gallery_info_title">照片信息</string>
+    <string name="gallery_info_name">文件名</string>
+    <string name="gallery_info_album">所属相册</string>
+    <string name="gallery_info_time">时间</string>
+    <string name="gallery_info_resolution">分辨率</string>
+    <string name="gallery_info_size">文件大小</string>
 </resources>

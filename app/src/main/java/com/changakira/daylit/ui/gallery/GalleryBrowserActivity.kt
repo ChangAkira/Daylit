@@ -17,9 +17,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -41,6 +43,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,14 +53,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -65,10 +72,13 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -79,13 +89,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -93,15 +104,19 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -110,6 +125,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
@@ -127,6 +143,7 @@ import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.session.SessionPreloader
 import com.changakira.daylit.ui.floating.MoveAlbumPickerOverlay
+import com.changakira.daylit.ui.floating.STRICT_DOUBLE_TAP_MAX_GAP_MS
 import com.changakira.daylit.ui.floating.STRICT_DOUBLE_TAP_MAX_PRESS_MS
 import com.changakira.daylit.ui.floating.clampZoomPan
 import com.changakira.daylit.ui.floating.isStrictDoubleTap
@@ -136,21 +153,22 @@ import com.changakira.daylit.util.NotificationHelper
 import com.changakira.daylit.util.PermissionHelper
 import com.changakira.daylit.util.PhotoLocator
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal sealed class GalleryDestination {
     data object AlbumList : GalleryDestination()
-
     data class AlbumGrid(
         val bucketId: Long,
         val albumName: String,
         val highlightUri: String? = null
     ) : GalleryDestination()
-
     data class PhotoViewer(
         val bucketId: Long,
         val albumName: String,
@@ -185,9 +203,159 @@ internal fun computeGridScrollAnchor(targetIndex: Int, columns: Int = 4): Int {
 }
 
 /**
+ * 平滑定位时的长距离跳板计算：
+ * 若目标与当前位置距离在 [maxAnimatedItems] 以内，直接从当前位置平滑滚过去（返回 null）；
+ * 若距离很远，先静默跳到目标附近半程位置，再执行平滑滑动动画，兼顾视觉过渡感与零卡顿响应速度。
+ */
+internal fun computeSmoothLocateSteppingStone(
+    currentFirst: Int,
+    targetAnchor: Int,
+    maxAnimatedItems: Int
+): Int? {
+    val diff = targetAnchor - currentFirst
+    if (abs(diff) <= maxAnimatedItems) return null
+    val lead = (maxAnimatedItems / 2).coerceAtLeast(4)
+    return if (diff > 0) {
+        (targetAnchor - lead).coerceAtLeast(0)
+    } else {
+        targetAnchor + lead
+    }
+}
+
+private suspend fun LazyGridState.smoothLocateTo(
+    targetAnchor: Int,
+    maxAnimatedItems: Int,
+    onProgrammaticScrollingChanged: (Boolean) -> Unit
+) {
+    val safeTarget = targetAnchor.coerceAtLeast(0)
+    onProgrammaticScrollingChanged(true)
+    try {
+        val steppingStone = computeSmoothLocateSteppingStone(
+            currentFirst = firstVisibleItemIndex,
+            targetAnchor = safeTarget,
+            maxAnimatedItems = maxAnimatedItems
+        )
+        if (steppingStone != null) {
+            scrollToItem(steppingStone)
+        }
+        animateScrollToItem(safeTarget)
+    } finally {
+        onProgrammaticScrollingChanged(false)
+    }
+}
+
+internal fun formatPhotoFileSize(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+    }
+}
+
+// 精简自定义 Material 矢量图标，避免引入庞大的 material-icons-extended 依赖
+private val LocatePinIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "LocatePin",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(12f, 2f)
+            curveTo(8.13f, 2f, 5f, 5.13f, 5f, 9f)
+            curveTo(5f, 14.25f, 12f, 22f, 12f, 22f)
+            reflectiveCurveTo(19f, 14.25f, 19f, 9f)
+            curveTo(19f, 5.13f, 15.87f, 2f, 12f, 2f)
+            close()
+            moveTo(12f, 11.5f)
+            curveTo(10.62f, 11.5f, 9.5f, 10.38f, 9.5f, 9f)
+            reflectiveCurveTo(10.62f, 6.5f, 12f, 6.5f)
+            reflectiveCurveTo(14.5f, 7.62f, 14.5f, 9f)
+            reflectiveCurveTo(13.38f, 11.5f, 12f, 11.5f)
+            close()
+        }
+    }.build()
+}
+
+private val OpenExternalIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "OpenExternal",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(19f, 19f)
+            horizontalLineTo(5f)
+            verticalLineTo(5f)
+            horizontalLineTo(12f)
+            verticalLineTo(3f)
+            horizontalLineTo(5f)
+            curveTo(3.89f, 3f, 3f, 3.9f, 3f, 5f)
+            verticalLineTo(19f)
+            curveTo(3f, 20.1f, 3.89f, 21f, 5f, 21f)
+            horizontalLineTo(19f)
+            curveTo(20.1f, 21f, 21f, 20.1f, 21f, 19f)
+            verticalLineTo(12f)
+            horizontalLineTo(19f)
+            verticalLineTo(19f)
+            close()
+            moveTo(14f, 3f)
+            verticalLineTo(5f)
+            horizontalLineTo(17.59f)
+            lineTo(7.76f, 14.83f)
+            lineTo(9.17f, 16.24f)
+            lineTo(19f, 6.41f)
+            verticalLineTo(10f)
+            horizontalLineTo(21f)
+            verticalLineTo(3f)
+            horizontalLineTo(14f)
+            close()
+        }
+    }.build()
+}
+
+private val MoveFolderIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "MoveFolder",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(20f, 6f)
+            horizontalLineTo(12f)
+            lineTo(10f, 4f)
+            horizontalLineTo(4f)
+            curveTo(2.9f, 4f, 2f, 4.9f, 2f, 6f)
+            verticalLineTo(18f)
+            curveTo(2f, 19.1f, 2.9f, 20f, 4f, 20f)
+            horizontalLineTo(20f)
+            curveTo(21.1f, 20f, 22f, 19.1f, 22f, 18f)
+            verticalLineTo(8f)
+            curveTo(22f, 6.9f, 21.1f, 6f, 20f, 6f)
+            close()
+            moveTo(14f, 17f)
+            verticalLineTo(14f)
+            horizontalLineTo(9f)
+            verticalLineTo(12f)
+            horizontalLineTo(14f)
+            verticalLineTo(9f)
+            lineTo(18f, 13f)
+            lineTo(14f, 17f)
+            close()
+        }
+    }.build()
+}
+
+/**
  * 轻量独立相册浏览层（独立任务栈 taskAffinity="com.changakira.daylit.gallery"）：
- * 支持大图查看（缩放/分享/移动/删除/一键跳转系统相册）、所在相册网格（自动定位高亮原图、长按多选移动/删除）、
- * 全部相册列表（封面网格与名称搜索），退出后直接返回用户此前正在使用的应用。
+ * 支持大图查看（缩放/分享/信息/移动/删除/一键跳转系统相册）、所在相册网格（平滑定位高亮原图、快速滚动条、长按多选移动/删除）、
+ * 全部相册列表（紧凑搜索、记忆滚动位置、原相册定位与跳动动画、快速滚动条），退出后直接返回用户此前正在使用的应用。
  */
 class GalleryBrowserActivity : ComponentActivity() {
     companion object {
@@ -197,6 +365,8 @@ class GalleryBrowserActivity : ComponentActivity() {
         private const val EXTRA_BUCKET_ID = "extra_bucket_id"
         private const val EXTRA_DISPLAY_NAME = "extra_display_name"
         private const val EXTRA_DATE_ADDED = "extra_date_added"
+        private const val EXTRA_DATE_MODIFIED = "extra_date_modified"
+        private const val EXTRA_FILE_SIZE = "extra_file_size"
         private const val EXTRA_WIDTH = "extra_width"
         private const val EXTRA_HEIGHT = "extra_height"
 
@@ -207,6 +377,8 @@ class GalleryBrowserActivity : ComponentActivity() {
                 putExtra(EXTRA_BUCKET_ID, photoInfo.bucketId)
                 putExtra(EXTRA_DISPLAY_NAME, photoInfo.displayName)
                 putExtra(EXTRA_DATE_ADDED, photoInfo.dateAdded)
+                putExtra(EXTRA_DATE_MODIFIED, photoInfo.dateModified)
+                putExtra(EXTRA_FILE_SIZE, photoInfo.size)
                 putExtra(EXTRA_WIDTH, photoInfo.width)
                 putExtra(EXTRA_HEIGHT, photoInfo.height)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -248,13 +420,14 @@ class GalleryBrowserActivity : ComponentActivity() {
             return
         }
 
+        val added = intent.getLongExtra(EXTRA_DATE_ADDED, 0L)
         val initialPhoto = PhotoInfo(
             uri = uri,
             albumName = intent.getStringExtra(EXTRA_ALBUM_NAME).orEmpty()
                 .ifBlank { getString(R.string.album_unknown) },
-            dateAdded = intent.getLongExtra(EXTRA_DATE_ADDED, 0L),
-            dateModified = intent.getLongExtra(EXTRA_DATE_ADDED, 0L),
-            size = 0L,
+            dateAdded = added,
+            dateModified = intent.getLongExtra(EXTRA_DATE_MODIFIED, added),
+            size = intent.getLongExtra(EXTRA_FILE_SIZE, 0L),
             width = intent.getIntExtra(EXTRA_WIDTH, 0),
             height = intent.getIntExtra(EXTRA_HEIGHT, 0),
             displayName = intent.getStringExtra(EXTRA_DISPLAY_NAME).orEmpty(),
@@ -300,7 +473,6 @@ private fun GalleryBrowserScreen(
     val scope = rememberCoroutineScope()
     val photoRepository = remember(context) { PhotoRepository(context) }
     val preferencesRepository = remember(context) { PreferencesRepository(context) }
-
     val recentTargets by preferencesRepository.recentMoveTargets.collectAsState(initial = emptyList())
     val flaggedAlbums by preferencesRepository.flaggedAlbums.collectAsState(initial = emptySet())
 
@@ -322,6 +494,11 @@ private fun GalleryBrowserScreen(
 
     var allAlbums by remember { mutableStateOf<List<PhotoRepository.GalleryAlbumSummary>>(emptyList()) }
     var isAlbumsLoaded by remember { mutableStateOf(false) }
+
+    // 记忆「全部相册」的滚动位置与搜索词：从单个相册返回时停留在上次离开的位置
+    val albumListGridState = rememberLazyGridState()
+    var albumListSearchQuery by remember { mutableStateOf("") }
+    var hasInitializedAlbumList by remember { mutableStateOf(false) }
 
     // 删除确认弹窗（仅在无感删除开启或 Android 10 及以下无需系统删除窗时给出二次确认）
     var confirmDirectDeleteTargets by remember { mutableStateOf<List<PhotoInfo>?>(null) }
@@ -353,76 +530,81 @@ private fun GalleryBrowserScreen(
             ) {
                 originAvailable = false
             }
-            if (loadingAlbumKey == key) loadingAlbumKey = null
+            if (loadingAlbumKey == key) {
+                loadingAlbumKey = null
+            }
         }
     }
 
-    LaunchedEffect(Unit) {
-        allAlbums = photoRepository.getGalleryAlbums()
-        isAlbumsLoaded = true
+    LaunchedEffect(destination is GalleryDestination.AlbumList, isAlbumsLoaded) {
+        if (destination is GalleryDestination.AlbumList && !isAlbumsLoaded) {
+            allAlbums = photoRepository.getGalleryAlbums()
+            isAlbumsLoaded = true
+        }
     }
 
     suspend fun recordHandledAndNotify(count: Int) {
         if (count <= 0) return
-        val after = preferencesRepository.addHandledPhotos(count)
-        PreferencesRepository.deletedMilestone(after - count, after)?.let { milestone ->
+        val milestone = preferencesRepository.addHandledPhotos(count)
+        if (milestone != null) {
             NotificationHelper.showDeletedMilestone(context, milestone)
         }
     }
 
     fun applyLocalRemoval(albumBucketId: Long, albumName: String, removedUris: Set<String>) {
         if (removedUris.isEmpty()) return
+        SessionPreloader.markMediaDirty()
         val key = albumCacheKey(albumBucketId, albumName)
-        val currentList = albumPhotosCache[key].orEmpty()
-        val remaining = currentList.filter { it.uri !in removedUris }
-        albumPhotosCache[key] = remaining
-
+        val remaining = albumPhotosCache[key]?.filterNot { it.uri in removedUris }
+        if (remaining != null) {
+            albumPhotosCache[key] = remaining
+        }
+        // 删除或移走「当前」原始照片时，立即取消原图高亮与定位入口
         if (originPhoto.uri in removedUris) {
             originAvailable = false
+            val cur = destination
+            if (cur is GalleryDestination.AlbumGrid && cur.highlightUri == originPhoto.uri) {
+                destination = cur.copy(highlightUri = null)
+            }
         }
-        SessionPreloader.markMediaDirty()
-        selectionResetToken++
-
-        // 后台刷新全部相册列表与计数
-        scope.launch {
-            allAlbums = photoRepository.getGalleryAlbums()
-            isAlbumsLoaded = true
-        }
-
-        // 若大图页当前相册已经删空/移空，自动退回相册网格页
-        val curDest = destination
-        if (curDest is GalleryDestination.PhotoViewer && remaining.isEmpty()) {
+        // 若当前大图页删空了整个相册，顺滑回退到所在相册网格
+        val cur = destination
+        if (cur is GalleryDestination.PhotoViewer &&
+            isSameAlbum(cur.bucketId, cur.albumName, albumBucketId, albumName) &&
+            remaining != null &&
+            remaining.isEmpty()
+        ) {
+            val isOrigin = isSameAlbum(cur.bucketId, cur.albumName, originPhoto.bucketId, originPhoto.albumName)
             destination = GalleryDestination.AlbumGrid(
-                bucketId = curDest.bucketId,
-                albumName = curDest.albumName,
-                highlightUri = if (originAvailable && isSameAlbum(curDest.bucketId, curDest.albumName, originPhoto.bucketId, originPhoto.albumName)) {
-                    originPhoto.uri
-                } else {
-                    null
-                }
+                bucketId = cur.bucketId,
+                albumName = cur.albumName,
+                highlightUri = if (originAvailable && isOrigin) originPhoto.uri else null
             )
         }
+        // 标记相册汇总需刷新（返回全部相册时会重新拉取最新张数与封面）
+        isAlbumsLoaded = false
+        selectionResetToken++
     }
 
     fun executeDirectDelete(targets: List<PhotoInfo>) {
         if (targets.isEmpty() || isMutating) return
+        isMutating = true
         val albumBucketId = targets.first().bucketId
         val albumName = targets.first().albumName
-        isMutating = true
         scope.launch {
             try {
-                val uris = targets.map { it.uri }
-                uris.forEach { uri -> photoRepository.deletePhoto(uri) }
-                val goneCount = photoRepository.countGonePhotos(uris)
-                if (goneCount > 0) {
-                    recordHandledAndNotify(goneCount)
-                    val remainingInStore = photoRepository.getAlbumPhotos(albumBucketId, albumName)
-                    val remainingSet = remainingInStore.map { it.uri }.toSet()
-                    val actuallyRemoved = uris.filter { it !in remainingSet }.toSet()
-                    applyLocalRemoval(albumBucketId, albumName, actuallyRemoved)
+                val removedUris = mutableSetOf<String>()
+                for (photo in targets) {
+                    if (photoRepository.deletePhoto(photo.uri)) {
+                        removedUris.add(photo.uri)
+                    }
+                }
+                if (removedUris.isNotEmpty()) {
+                    recordHandledAndNotify(removedUris.size)
+                    applyLocalRemoval(albumBucketId, albumName, removedUris)
                     Toast.makeText(
                         context.applicationContext,
-                        context.getString(R.string.gallery_toast_deleted, goneCount),
+                        context.getString(R.string.gallery_toast_deleted, removedUris.size),
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -469,7 +651,6 @@ private fun GalleryBrowserScreen(
                 }
             }
         } else {
-            // 无感删除已开或低版本系统：弹出轻量二次确认后立即删除（跳过系统弹窗）
             confirmDirectDeleteTargets = targets
         }
     }
@@ -506,7 +687,6 @@ private fun GalleryBrowserScreen(
         scope.launch {
             try {
                 preferencesRepository.recordRecentMoveTarget(target.relativePath)
-
                 val needsBatchWrite = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                     !PermissionHelper.canDeleteWithoutConfirm(context)
                 if (needsBatchWrite) {
@@ -519,7 +699,6 @@ private fun GalleryBrowserScreen(
                         return@launch
                     }
                 }
-
                 val movedUris = mutableSetOf<String>()
                 var failedCount = 0
                 for (photo in targets) {
@@ -539,10 +718,8 @@ private fun GalleryBrowserScreen(
                         is PhotoRepository.MoveResult.Failure -> failedCount++
                     }
                 }
-
                 if (movedUris.isNotEmpty()) {
                     recordHandledAndNotify(movedUris.size)
-                    // 清除目标相册缓存，以便切换到目标相册时能立即看到刚移入的照片
                     albumPhotosCache.remove(albumCacheKey(target.bucketId, target.albumName))
                     applyLocalRemoval(sourceBucketId, sourceAlbumName, movedUris)
                     val msg = if (failedCount > 0) {
@@ -621,13 +798,16 @@ private fun GalleryBrowserScreen(
                         onDeletePhoto = { photo -> requestDeletePhotos(listOf(photo)) }
                     )
                 }
+
                 is GalleryDestination.AlbumGrid -> {
                     val key = albumCacheKey(dest.bucketId, dest.albumName)
                     val photos = albumPhotosCache[key].orEmpty()
                     val isLoading = loadingAlbumKey == key && photos.isEmpty()
-                    val activeHighlight = if (originAvailable &&
-                        isSameAlbum(dest.bucketId, dest.albumName, originPhoto.bucketId, originPhoto.albumName)
-                    ) {
+                    val isOriginAlbum = isSameAlbum(
+                        dest.bucketId, dest.albumName,
+                        originPhoto.bucketId, originPhoto.albumName
+                    )
+                    val activeHighlightUri = if (originAvailable && isOriginAlbum) {
                         originPhoto.uri
                     } else {
                         null
@@ -636,7 +816,7 @@ private fun GalleryBrowserScreen(
                         albumName = dest.albumName,
                         photos = photos,
                         isLoading = isLoading,
-                        highlightUri = activeHighlight,
+                        highlightUri = activeHighlightUri,
                         selectionResetToken = selectionResetToken,
                         isMutating = isMutating,
                         onPhotoClick = { photo ->
@@ -648,14 +828,20 @@ private fun GalleryBrowserScreen(
                         },
                         onMoveSelected = { selected -> openMovePickerFor(selected) },
                         onDeleteSelected = { selected -> requestDeletePhotos(selected) },
-                        onBackToAlbums = { handleBack() },
+                        onBackToAlbums = { destination = GalleryDestination.AlbumList },
                         onCloseAll = onExitToPreviousApp
                     )
                 }
+
                 GalleryDestination.AlbumList -> {
                     GalleryAlbumListLayer(
                         albums = allAlbums,
-                        isLoading = !isAlbumsLoaded,
+                        isLoading = !isAlbumsLoaded && allAlbums.isEmpty(),
+                        gridState = albumListGridState,
+                        searchQuery = albumListSearchQuery,
+                        onSearchQueryChange = { albumListSearchQuery = it },
+                        hasInitializedLocation = hasInitializedAlbumList,
+                        onMarkLocationInitialized = { hasInitializedAlbumList = true },
                         originBucketId = originPhoto.bucketId,
                         originAlbumName = originPhoto.albumName,
                         onAlbumClick = { album ->
@@ -666,7 +852,7 @@ private fun GalleryBrowserScreen(
                             destination = GalleryDestination.AlbumGrid(
                                 bucketId = album.bucketId,
                                 albumName = album.name,
-                                highlightUri = if (isOrigin && originAvailable) originPhoto.uri else null
+                                highlightUri = if (originAvailable && isOrigin) originPhoto.uri else null
                             )
                         },
                         onBackExit = onExitToPreviousApp
@@ -675,72 +861,52 @@ private fun GalleryBrowserScreen(
             }
         }
 
-        // 复用与浮窗一致的「移动到相册」选择器（置顶最近 7 个相册、星标、实时搜索与新建相册）
-        androidx.compose.animation.AnimatedVisibility(
-            visible = pendingMovePhotos != null,
-            modifier = Modifier.fillMaxSize(),
-            enter = slideInVertically(
-                animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
-                initialOffsetY = { it / 4 }
-            ) + fadeIn(tween(180)),
-            exit = slideOutVertically(
-                animationSpec = tween(160, easing = FastOutSlowInEasing),
-                targetOffsetY = { it / 4 }
-            ) + fadeOut(tween(140))
-        ) {
+        // 复用弹窗的移动到相册选择器（支持 7 个最近相册、按名称搜索、新建相册）
+        val moveTargets = pendingMovePhotos
+        if (moveTargets != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.32f))
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(top = 56.dp)
+                    .padding(horizontal = 16.dp, vertical = 28.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    MoveAlbumPickerOverlay(
-                        albums = moveAvailableAlbums,
-                        recentRelativePaths = recentTargets,
-                        flaggedAlbums = flaggedAlbums,
-                        isLoading = isMoveAlbumsLoading,
-                        onFocusableChange = {},
-                        onSelectTarget = { target ->
-                            val targets = pendingMovePhotos.orEmpty()
-                            if (targets.isNotEmpty()) {
-                                executeMoveToTarget(targets, target)
-                            }
-                        },
-                        onClose = { pendingMovePhotos = null }
-                    )
-                }
+                MoveAlbumPickerOverlay(
+                    albums = moveAvailableAlbums,
+                    recentRelativePaths = recentTargets,
+                    flaggedAlbums = flaggedAlbums,
+                    isLoading = isMoveAlbumsLoading,
+                    onSelectTarget = { target ->
+                        executeMoveToTarget(moveTargets, target)
+                    },
+                    onDismiss = { pendingMovePhotos = null }
+                )
             }
         }
 
-        // 无感删除模式下的轻量二次确认弹窗
-        confirmDirectDeleteTargets?.let { targets ->
+        // 无感删除开启或低版本系统时的轻量删除确认弹窗
+        val deleteTargets = confirmDirectDeleteTargets
+        if (deleteTargets != null) {
             AlertDialog(
                 onDismissRequest = { confirmDirectDeleteTargets = null },
                 title = { Text(stringResource(R.string.confirm_title)) },
                 text = {
-                    Text(
-                        text = stringResource(R.string.gallery_confirm_delete_body, targets.size),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Text(stringResource(R.string.gallery_confirm_delete_body, deleteTargets.size))
                 },
                 confirmButton = {
                     TextButton(
                         onClick = {
                             confirmDirectDeleteTargets = null
-                            executeDirectDelete(targets)
-                        },
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error
-                        )
+                            executeDirectDelete(deleteTargets)
+                        }
                     ) {
-                        Text(stringResource(R.string.float_delete))
+                        Text(
+                            text = stringResource(R.string.float_delete),
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 },
                 dismissButton = {
@@ -767,29 +933,27 @@ private fun GalleryPhotoViewerLayer(
     onMovePhoto: (PhotoInfo) -> Unit,
     onDeletePhoto: (PhotoInfo) -> Unit
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
     val isDark = isSystemInDarkTheme()
-    val maxDoubleTapDistPx = with(density) { 44.dp.toPx() }
-
-    // 柔和低饱和度莫奈主题色栏位 + 随深浅色切换的纯白/深黑画布背景（顶栏与底栏始终显示且与图片区域互斥不遮挡）
     val canvasBg = MaterialTheme.colorScheme.surfaceContainerLowest
     val chromeBarBg = lerp(
-        MaterialTheme.colorScheme.surface,
+        MaterialTheme.colorScheme.surfaceContainer,
         MaterialTheme.colorScheme.primaryContainer,
-        if (isDark) 0.24f else 0.36f
+        if (isDark) 0.28f else 0.36f
     )
     val barDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
 
     val displayPhotos = remember(albumPhotos, fallbackPhoto) {
-        if (albumPhotos.isNotEmpty()) albumPhotos else listOfNotNull(fallbackPhoto)
-    }
-    val initialIndex = remember(albumPhotos.isNotEmpty(), initialUri) {
-        displayPhotos.indexOfFirst { it.uri == initialUri }.coerceAtLeast(0)
+        when {
+            albumPhotos.isNotEmpty() -> albumPhotos
+            fallbackPhoto != null -> listOf(fallbackPhoto)
+            else -> emptyList()
+        }
     }
 
-    var activePageZoomed by remember { mutableStateOf(false) }
+    val initialIndex = remember(displayPhotos, initialUri) {
+        val idx = displayPhotos.indexOfFirst { it.uri == initialUri }
+        if (idx >= 0) idx else 0
+    }
 
     if (displayPhotos.isEmpty()) {
         Box(
@@ -802,13 +966,15 @@ private fun GalleryPhotoViewerLayer(
         return
     }
 
+    var chromeVisible by remember { mutableStateOf(true) }
+    var showPhotoInfo by remember { mutableStateOf(false) }
+
     // 首次全量相册加载完成时一次性无缝锚定到目标页索引；后续删除/移动仅动态收缩当前列表，保持相邻照片顺畅衔接
     key(albumPhotos.isNotEmpty(), initialUri) {
         val pagerState = rememberPagerState(
             initialPage = initialIndex.coerceIn(0, (displayPhotos.size - 1).coerceAtLeast(0)),
             pageCount = { displayPhotos.size }
         )
-
         val safePage = pagerState.currentPage.coerceIn(0, (displayPhotos.size - 1).coerceAtLeast(0))
         val currentPhoto = displayPhotos[safePage]
 
@@ -817,397 +983,490 @@ private fun GalleryPhotoViewerLayer(
                 .fillMaxSize()
                 .background(canvasBg)
         ) {
-            // 顶部栏：位于系统状态栏下方（statusBarsPadding），常驻显示、低饱和度主题色，与图片显示区域互斥
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = chromeBarBg
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onBackToGrid) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = albumName,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${safePage + 1} / ${displayPhotos.size}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Surface(
-                        onClick = { onOpenInSystemGallery(currentPhoto) },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.gallery_open_system),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                    IconButton(onClick = { onSharePhoto(currentPhoto) }) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = stringResource(R.string.gallery_share),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    IconButton(onClick = onCloseAll) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.cd_close),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = barDividerColor)
+            // 系统状态栏留白区：顶栏始终在其下方，永不遮盖系统状态栏
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+            )
 
-            // 中央独立图片视口：浅色模式纯白底 / 深色模式深黑底，clipToBounds 避免缩放溢出到顶底栏
+            // 固定尺寸图片画布区：顶栏与右下角浮钮均以叠加形式显隐，收起/展开时图片尺寸完全不变
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .background(canvasBg)
-                    .clipToBounds()
             ) {
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
-                    userScrollEnabled = !activePageZoomed,
-                    pageSpacing = 12.dp,
                     beyondViewportPageCount = 1,
-                    key = { index -> displayPhotos.getOrNull(index)?.uri ?: index }
+                    key = { index -> displayPhotos[index].uri }
                 ) { page ->
-                    val photo = displayPhotos.getOrNull(page) ?: return@HorizontalPager
-                    val zoomScale = remember(photo.uri) { Animatable(1f) }
-                    val panX = remember(photo.uri) { Animatable(0f) }
-                    val panY = remember(photo.uri) { Animatable(0f) }
-                    val isZoomed = zoomScale.value > 1.02f
-
-                    LaunchedEffect(page, pagerState.currentPage, isZoomed) {
-                        if (page == pagerState.currentPage) {
-                            activePageZoomed = isZoomed
-                        } else if (zoomScale.value != 1f || panX.value != 0f || panY.value != 0f) {
-                            zoomScale.snapTo(1f)
-                            panX.snapTo(0f)
-                            panY.snapTo(0f)
-                        }
-                    }
-
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val viewportWidthPx = constraints.maxWidth.toFloat()
-                        val viewportHeightPx = constraints.maxHeight.toFloat()
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .pointerInput(photo.uri, viewportWidthPx, viewportHeightPx) {
-                                    var lastTapDownMs = -1L
-                                    var lastTapUpMs = -1L
-                                    var lastTapPos = Offset.Zero
-
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        val downTime = down.uptimeMillis
-                                        val downPos = down.position
-                                        var upTime = downTime
-                                        var maxDrift = 0f
-                                        var hadMultiTouch = false
-                                        var zoomGestureActive = false
-                                        var panUnlocked = false
-                                        var totalPan = Offset.Zero
-                                        val touchSlop = viewConfiguration.touchSlop
-
-                                        do {
-                                            val event = awaitPointerEvent()
-                                            val pressedCount = event.changes.count { it.pressed }
-                                            if (pressedCount >= 2) {
-                                                hadMultiTouch = true
-                                                zoomGestureActive = true
-                                                val zoomChange = event.calculateZoom()
-                                                val panChange = event.calculatePan()
-                                                val centroid = event.calculateCentroid(useCurrent = true)
-                                                val oldScale = zoomScale.value
-                                                val newScale = (oldScale * zoomChange).coerceIn(1f, 4f)
-                                                val ratio = if (oldScale > 0f) newScale / oldScale else 1f
-                                                val rawX = if (centroid != Offset.Unspecified) {
-                                                    panX.value * ratio +
-                                                        (centroid.x - viewportWidthPx / 2f) * (1f - ratio) +
-                                                        panChange.x
-                                                } else {
-                                                    panX.value * ratio + panChange.x
-                                                }
-                                                val rawY = if (centroid != Offset.Unspecified) {
-                                                    panY.value * ratio +
-                                                        (centroid.y - viewportHeightPx / 2f) * (1f - ratio) +
-                                                        panChange.y
-                                                } else {
-                                                    panY.value * ratio + panChange.y
-                                                }
-                                                val clamped = clampZoomPan(
-                                                    offsetX = rawX,
-                                                    offsetY = rawY,
-                                                    scale = newScale,
-                                                    viewportWidth = viewportWidthPx,
-                                                    viewportHeight = viewportHeightPx
-                                                )
-                                                scope.launch {
-                                                    zoomScale.snapTo(newScale)
-                                                    panX.snapTo(clamped.x)
-                                                    panY.snapTo(clamped.y)
-                                                }
-                                                event.changes.forEach {
-                                                    if (it.positionChanged()) it.consume()
-                                                }
-                                            } else {
-                                                val primary = event.changes.firstOrNull { it.id == down.id }
-                                                if (primary != null) {
-                                                    val dist = (primary.position - downPos).getDistance()
-                                                    if (dist > maxDrift) maxDrift = dist
-                                                    if (!primary.pressed) upTime = primary.uptimeMillis
-                                                }
-                                                if (zoomScale.value > 1.02f && !zoomGestureActive) {
-                                                    val panChange = event.calculatePan()
-                                                    totalPan += panChange
-                                                    if (!panUnlocked && totalPan.getDistance() > touchSlop) {
-                                                        panUnlocked = true
-                                                    }
-                                                    if (panUnlocked && panChange != Offset.Zero) {
-                                                        val clamped = clampZoomPan(
-                                                            offsetX = panX.value + panChange.x,
-                                                            offsetY = panY.value + panChange.y,
-                                                            scale = zoomScale.value,
-                                                            viewportWidth = viewportWidthPx,
-                                                            viewportHeight = viewportHeightPx
-                                                        )
-                                                        scope.launch {
-                                                            panX.snapTo(clamped.x)
-                                                            panY.snapTo(clamped.y)
-                                                        }
-                                                        event.changes.forEach {
-                                                            if (it.positionChanged()) it.consume()
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } while (event.changes.any { it.pressed })
-
-                                        // 仅响应严格双击放大/还原，不再用单击切换顶底栏（顶底栏始终保持显示）
-                                        if (!hadMultiTouch && !panUnlocked && maxDrift <= touchSlop) {
-                                            val isDouble = lastTapUpMs > 0L && isStrictDoubleTap(
-                                                firstDownMs = lastTapDownMs,
-                                                firstUpMs = lastTapUpMs,
-                                                secondDownMs = downTime,
-                                                secondUpMs = upTime,
-                                                tapDistancePx = (downPos - lastTapPos).getDistance(),
-                                                maxTapDistancePx = maxDoubleTapDistPx
-                                            )
-                                            if (isDouble) {
-                                                lastTapUpMs = -1L
-                                                if (zoomScale.value > 1.05f) {
-                                                    scope.launch {
-                                                        launch { zoomScale.animateTo(1f, tween(210, easing = FastOutSlowInEasing)) }
-                                                        launch { panX.animateTo(0f, tween(210, easing = FastOutSlowInEasing)) }
-                                                        launch { panY.animateTo(0f, tween(210, easing = FastOutSlowInEasing)) }
-                                                    }
-                                                } else {
-                                                    val targetScale = 2.4f
-                                                    val targetPan = clampZoomPan(
-                                                        offsetX = (viewportWidthPx / 2f - downPos.x) * (targetScale - 1f),
-                                                        offsetY = (viewportHeightPx / 2f - downPos.y) * (targetScale - 1f),
-                                                        scale = targetScale,
-                                                        viewportWidth = viewportWidthPx,
-                                                        viewportHeight = viewportHeightPx
-                                                    )
-                                                    scope.launch {
-                                                        launch { zoomScale.animateTo(targetScale, tween(230, easing = FastOutSlowInEasing)) }
-                                                        launch { panX.animateTo(targetPan.x, tween(230, easing = FastOutSlowInEasing)) }
-                                                        launch { panY.animateTo(targetPan.y, tween(230, easing = FastOutSlowInEasing)) }
-                                                    }
-                                                }
-                                            } else {
-                                                val pressDur = upTime - downTime
-                                                if (pressDur in 0L..STRICT_DOUBLE_TAP_MAX_PRESS_MS) {
-                                                    lastTapDownMs = downTime
-                                                    lastTapUpMs = upTime
-                                                    lastTapPos = downPos
-                                                } else {
-                                                    lastTapUpMs = -1L
-                                                }
-                                            }
-                                        } else {
-                                            lastTapUpMs = -1L
-                                        }
-
-                                        if (zoomScale.value < 1.05f &&
-                                            (zoomScale.value != 1f || panX.value != 0f || panY.value != 0f)
-                                        ) {
-                                            scope.launch {
-                                                launch { zoomScale.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) }
-                                                launch { panX.animateTo(0f, tween(180, easing = FastOutSlowInEasing)) }
-                                                launch { panY.animateTo(0f, tween(180, easing = FastOutSlowInEasing)) }
-                                            }
-                                        }
-                                    }
-                                }
-                                .graphicsLayer {
-                                    scaleX = zoomScale.value
-                                    scaleY = zoomScale.value
-                                    translationX = panX.value
-                                    translationY = panY.value
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val request = remember(photo.uri, context) {
-                                ImageRequest.Builder(context)
-                                    .data(Uri.parse(photo.uri))
-                                    .size(CoilSize(Dimension.Pixels(1280), Dimension.Undefined))
-                                    .memoryCachePolicy(CachePolicy.ENABLED)
-                                    .diskCachePolicy(CachePolicy.ENABLED)
-                                    .crossfade(false)
-                                    .build()
-                            }
-                            AsyncImage(
-                                model = request,
-                                contentDescription = photo.displayName,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Fit
-                            )
-                        }
-
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = zoomScale.value > 1.05f,
-                            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.86f, animationSpec = tween(140)),
-                            exit = fadeOut(tween(130)) + scaleOut(targetScale = 0.86f, animationSpec = tween(130)),
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(12.dp)
-                        ) {
-                            Surface(
-                                onClick = {
-                                    scope.launch {
-                                        launch { zoomScale.animateTo(1f, tween(210, easing = FastOutSlowInEasing)) }
-                                        launch { panX.animateTo(0f, tween(210, easing = FastOutSlowInEasing)) }
-                                        launch { panY.animateTo(0f, tween(210, easing = FastOutSlowInEasing)) }
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                                tonalElevation = 2.dp
-                            ) {
-                                Text(
-                                    text = String.format(Locale.US, "%.1f×", zoomScale.value),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
+                    val photo = displayPhotos[page]
+                    ZoomableGalleryPhoto(
+                        photo = photo,
+                        isCurrentPage = page == pagerState.currentPage,
+                        onSingleTap = { chromeVisible = !chromeVisible }
+                    )
                 }
-            }
 
-            HorizontalDivider(thickness = 0.5.dp, color = barDividerColor)
-            // 底部栏：与图片互斥、低饱和度主题色，展示文件名/日期以及「移动」「删除」操作按钮
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = chromeBarBg
-            ) {
-                val dateLabel = remember(currentPhoto.dateAdded) {
-                    if (currentPhoto.dateAdded > 0L) {
-                        runCatching {
-                            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-                                .format(Date(currentPhoto.dateAdded))
-                        }.getOrNull().orEmpty()
-                    } else {
-                        ""
-                    }
-                }
-                val metaParts = listOfNotNull(
-                    currentPhoto.displayName.takeIf { it.isNotBlank() },
-                    dateLabel.takeIf { it.isNotBlank() }
-                )
-                Column(
+                // 顶部栏：允许单击图片收起/展开，低饱和度莫奈主题色调，图标化操作
+                AnimatedVisibility(
+                    visible = chromeVisible,
+                    enter = fadeIn(tween(170)) + slideInVertically(tween(190)) { -it / 2 },
+                    exit = fadeOut(tween(140)) + slideOutVertically(tween(150)) { -it / 2 },
                     modifier = Modifier
+                        .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (metaParts.isNotEmpty()) {
-                        Text(
-                            text = metaParts.joinToString("  ·  "),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = chromeBarBg.copy(alpha = 0.90f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = onBackToGrid) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = stringResource(R.string.cd_back),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = albumName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${safePage + 1} / ${displayPhotos.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { onOpenInSystemGallery(currentPhoto) }) {
+                                    Icon(
+                                        imageVector = OpenExternalIcon,
+                                        contentDescription = stringResource(R.string.gallery_open_system),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                IconButton(onClick = { onSharePhoto(currentPhoto) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Share,
+                                        contentDescription = stringResource(R.string.gallery_share),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                IconButton(onClick = onCloseAll) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = stringResource(R.string.cd_close),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = barDividerColor)
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                }
+
+                // 右下角竖排三个圆形图标浮钮（信息 / 移动 / 删除），取代冗余底栏
+                AnimatedVisibility(
+                    visible = chromeVisible,
+                    enter = fadeIn(tween(170)) + scaleIn(tween(180), initialScale = 0.90f),
+                    exit = fadeOut(tween(130)) + scaleOut(tween(140), targetScale = 0.90f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = 22.dp)
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Button(
-                            onClick = { onMovePhoto(currentPhoto) },
+                        FloatingCircleActionButton(
+                            icon = Icons.Default.Info,
+                            contentDescription = stringResource(R.string.gallery_info_title),
+                            containerColor = chromeBarBg.copy(alpha = 0.90f),
+                            iconTint = MaterialTheme.colorScheme.onSurface,
+                            borderColor = barDividerColor,
+                            enabled = true,
+                            onClick = { showPhotoInfo = true }
+                        )
+                        FloatingCircleActionButton(
+                            icon = MoveFolderIcon,
+                            contentDescription = stringResource(R.string.float_move),
+                            containerColor = chromeBarBg.copy(alpha = 0.90f),
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            borderColor = barDividerColor,
                             enabled = !isMutating,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            ),
-                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.float_move),
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        Button(
-                            onClick = { onDeletePhoto(currentPhoto) },
+                            onClick = { onMovePhoto(currentPhoto) }
+                        )
+                        FloatingCircleActionButton(
+                            icon = Icons.Default.Delete,
+                            contentDescription = stringResource(R.string.float_delete),
+                            containerColor = chromeBarBg.copy(alpha = 0.90f),
+                            iconTint = MaterialTheme.colorScheme.error,
+                            borderColor = barDividerColor,
                             enabled = !isMutating,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer
-                            ),
-                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.float_delete),
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
+                            onClick = { onDeletePhoto(currentPhoto) }
+                        )
                     }
                 }
             }
         }
+
+        if (showPhotoInfo) {
+            PhotoInfoDialog(
+                photo = currentPhoto,
+                onDismiss = { showPhotoInfo = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingCircleActionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    containerColor: Color,
+    iconTint: Color,
+    borderColor: Color,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = containerColor,
+        border = BorderStroke(0.7.dp, borderColor),
+        shadowElevation = 3.dp,
+        modifier = Modifier
+            .size(44.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = iconTint,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhotoInfoDialog(
+    photo: PhotoInfo,
+    onDismiss: () -> Unit
+) {
+    val timestamp = if (photo.dateModified > 0L) photo.dateModified else photo.dateAdded
+    val dateLabel = remember(timestamp) {
+        if (timestamp > 0L) {
+            runCatching {
+                SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+                    .format(Date(timestamp))
+            }.getOrNull().orEmpty()
+        } else {
+            ""
+        }
+    }
+    val resolution = remember(photo.width, photo.height) {
+        if (photo.width > 0 && photo.height > 0) "${photo.width} × ${photo.height}" else ""
+    }
+    val sizeLabel = remember(photo.size) { formatPhotoFileSize(photo.size) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.gallery_info_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (photo.displayName.isNotBlank()) {
+                    InfoRow(
+                        label = stringResource(R.string.gallery_info_name),
+                        value = photo.displayName
+                    )
+                }
+                if (photo.albumName.isNotBlank()) {
+                    InfoRow(
+                        label = stringResource(R.string.gallery_info_album),
+                        value = photo.albumName
+                    )
+                }
+                if (dateLabel.isNotBlank()) {
+                    InfoRow(
+                        label = stringResource(R.string.gallery_info_time),
+                        value = dateLabel
+                    )
+                }
+                if (resolution.isNotBlank()) {
+                    InfoRow(
+                        label = stringResource(R.string.gallery_info_resolution),
+                        value = resolution
+                    )
+                }
+                if (sizeLabel.isNotBlank()) {
+                    InfoRow(
+                        label = stringResource(R.string.gallery_info_size),
+                        value = sizeLabel
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cd_close))
+            }
+        }
+    )
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun ZoomableGalleryPhoto(
+    photo: PhotoInfo,
+    isCurrentPage: Boolean,
+    onSingleTap: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val latestOnSingleTap by rememberUpdatedState(onSingleTap)
+
+    val zoomScale = remember(photo.uri) { Animatable(1f) }
+    val panX = remember(photo.uri) { Animatable(0f) }
+    val panY = remember(photo.uri) { Animatable(0f) }
+
+    LaunchedEffect(isCurrentPage) {
+        if (!isCurrentPage && zoomScale.value > 1.01f) {
+            zoomScale.snapTo(1f)
+            panX.snapTo(0f)
+            panY.snapTo(0f)
+        }
+    }
+
+    val decodeWidthPx = remember { SessionPreloader.photoViewportWidthPx() }
+    val imageRequest = remember(photo.uri, decodeWidthPx, context) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(photo.uri))
+            .size(CoilSize(Dimension(decodeWidthPx), Dimension.Undefined))
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .crossfade(false)
+            .build()
+    }
+
+    var pendingSingleTapJob by remember(photo.uri) { mutableStateOf<Job?>(null) }
+    DisposableEffect(photo.uri) {
+        onDispose { pendingSingleTapJob?.cancel() }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(photo.uri) {
+                val viewportWidthPx = size.width.toFloat()
+                val viewportHeightPx = size.height.toFloat()
+                val maxDoubleTapDistPx = with(density) { 44.dp.toPx() }
+                var lastTapDownMs = -1L
+                var lastTapUpMs = -1L
+                var lastTapPos = Offset.Zero
+
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downTime = down.uptimeMillis
+                    val downPos = down.position
+                    var upTime = downTime
+                    var maxDrift = 0f
+                    var hadMultiTouch = false
+                    var zoomGestureActive = false
+                    var panUnlocked = false
+                    var totalPan = Offset.Zero
+                    val touchSlop = viewConfiguration.touchSlop
+
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount >= 2) {
+                            pendingSingleTapJob?.cancel()
+                            pendingSingleTapJob = null
+                            hadMultiTouch = true
+                            zoomGestureActive = true
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            val oldScale = zoomScale.value
+                            val newScale = (oldScale * zoomChange).coerceIn(1f, 4f)
+                            val ratio = if (oldScale > 0f) newScale / oldScale else 1f
+                            val rawX = if (centroid != Offset.Unspecified) {
+                                panX.value * ratio +
+                                    (centroid.x - viewportWidthPx / 2f) * (1f - ratio) +
+                                    panChange.x
+                            } else {
+                                panX.value * ratio + panChange.x
+                            }
+                            val rawY = if (centroid != Offset.Unspecified) {
+                                panY.value * ratio +
+                                    (centroid.y - viewportHeightPx / 2f) * (1f - ratio) +
+                                    panChange.y
+                            } else {
+                                panY.value * ratio + panChange.y
+                            }
+                            val clamped = clampZoomPan(
+                                offsetX = rawX,
+                                offsetY = rawY,
+                                scale = newScale,
+                                viewportWidth = viewportWidthPx,
+                                viewportHeight = viewportHeightPx
+                            )
+                            scope.launch {
+                                zoomScale.snapTo(newScale)
+                                panX.snapTo(clamped.x)
+                                panY.snapTo(clamped.y)
+                            }
+                            event.changes.forEach {
+                                if (it.positionChanged()) it.consume()
+                            }
+                        } else {
+                            val primary = event.changes.firstOrNull { it.id == down.id }
+                            if (primary != null) {
+                                val dist = (primary.position - downPos).getDistance()
+                                if (dist > maxDrift) maxDrift = dist
+                                if (!primary.pressed) upTime = primary.uptimeMillis
+                            }
+                            if (zoomScale.value > 1.02f && !zoomGestureActive) {
+                                val panChange = event.calculatePan()
+                                totalPan += panChange
+                                if (!panUnlocked && totalPan.getDistance() > touchSlop) {
+                                    panUnlocked = true
+                                }
+                                if (panUnlocked && panChange != Offset.Zero) {
+                                    val clamped = clampZoomPan(
+                                        offsetX = panX.value + panChange.x,
+                                        offsetY = panY.value + panChange.y,
+                                        scale = zoomScale.value,
+                                        viewportWidth = viewportWidthPx,
+                                        viewportHeight = viewportHeightPx
+                                    )
+                                    scope.launch {
+                                        panX.snapTo(clamped.x)
+                                        panY.snapTo(clamped.y)
+                                    }
+                                    event.changes.forEach {
+                                        if (it.positionChanged()) it.consume()
+                                    }
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+
+                    // 严格区分单击（延迟等待双击窗口后再切换顶栏与浮钮）与双击（立即取消单击任务并缩放，零闪烁）
+                    if (!hadMultiTouch && !panUnlocked && maxDrift <= touchSlop) {
+                        val isDouble = lastTapUpMs > 0L && isStrictDoubleTap(
+                            firstDownMs = lastTapDownMs,
+                            firstUpMs = lastTapUpMs,
+                            secondDownMs = downTime,
+                            secondUpMs = upTime,
+                            tapDistancePx = (downPos - lastTapPos).getDistance(),
+                            maxTapDistancePx = maxDoubleTapDistPx
+                        )
+                        if (isDouble) {
+                            pendingSingleTapJob?.cancel()
+                            pendingSingleTapJob = null
+                            lastTapUpMs = -1L
+                            if (zoomScale.value > 1.05f) {
+                                scope.launch {
+                                    launch { zoomScale.animateTo(1f, tween(210, easing = FastOutSlowInEasing)) }
+                                    launch { panX.animateTo(0f, tween(210, easing = FastOutSlowInEasing)) }
+                                    launch { panY.animateTo(0f, tween(210, easing = FastOutSlowInEasing)) }
+                                }
+                            } else {
+                                val targetScale = 2.4f
+                                val targetPan = clampZoomPan(
+                                    offsetX = (viewportWidthPx / 2f - downPos.x) * (targetScale - 1f),
+                                    offsetY = (viewportHeightPx / 2f - downPos.y) * (targetScale - 1f),
+                                    scale = targetScale,
+                                    viewportWidth = viewportWidthPx,
+                                    viewportHeight = viewportHeightPx
+                                )
+                                scope.launch {
+                                    launch { zoomScale.animateTo(targetScale, tween(230, easing = FastOutSlowInEasing)) }
+                                    launch { panX.animateTo(targetPan.x, tween(230, easing = FastOutSlowInEasing)) }
+                                    launch { panY.animateTo(targetPan.y, tween(230, easing = FastOutSlowInEasing)) }
+                                }
+                            }
+                        } else {
+                            val pressDur = upTime - downTime
+                            if (pressDur in 0L..STRICT_DOUBLE_TAP_MAX_PRESS_MS) {
+                                lastTapDownMs = downTime
+                                lastTapUpMs = upTime
+                                lastTapPos = downPos
+                                pendingSingleTapJob?.cancel()
+                                pendingSingleTapJob = scope.launch {
+                                    delay(STRICT_DOUBLE_TAP_MAX_GAP_MS + 15L)
+                                    lastTapUpMs = -1L
+                                    latestOnSingleTap()
+                                }
+                            } else {
+                                lastTapUpMs = -1L
+                            }
+                        }
+                    } else {
+                        pendingSingleTapJob?.cancel()
+                        pendingSingleTapJob = null
+                        lastTapUpMs = -1L
+                    }
+
+                    if (zoomGestureActive && zoomScale.value < 1.05f) {
+                        scope.launch {
+                            launch { zoomScale.animateTo(1f, tween(180)) }
+                            launch { panX.animateTo(0f, tween(180)) }
+                            launch { panY.animateTo(0f, tween(180)) }
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = imageRequest,
+            contentDescription = photo.displayName,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoomScale.value
+                    scaleY = zoomScale.value
+                    translationX = panX.value
+                    translationY = panY.value
+                },
+            contentScale = ContentScale.Fit
+        )
     }
 }
 
@@ -1236,11 +1495,21 @@ private fun GalleryAlbumGridLayer(
     }
     val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = initialAnchor)
 
-    // 定位高亮跳动动画触发器：进入网格时若命中原图自动跳动两次；点击「定位」按钮瞬时跳转并再次跳动两次
-    var highlightPulseTrigger by remember { mutableIntStateOf(0) }
+    // 定位滚动中 / 快速拖动滚动条时完全暂停新缩略图解码（已命中内存缓存的仍瞬时显示），确保滑动过程丝滑无卡顿
+    var isProgrammaticScrolling by remember { mutableStateOf(false) }
+    var isScrollbarDragging by remember { mutableStateOf(false) }
+    val suppressDecode by remember {
+        derivedStateOf {
+            gridState.isScrollInProgress || isProgrammaticScrolling || isScrollbarDragging
+        }
+    }
 
+    // 定位高亮跳动动画触发器：进入网格时若命中原图自动跳动两次；点击定位图标平滑滑到位置后再跳动两次
+    var highlightPulseTrigger by remember { mutableIntStateOf(0) }
+    var hasInitialAligned by remember(albumName) { mutableStateOf(false) }
     LaunchedEffect(photos.size, highlightIndex) {
-        if (highlightIndex >= 0) {
+        if (highlightIndex >= 0 && !hasInitialAligned) {
+            hasInitialAligned = true
             gridState.scrollToItem(computeGridScrollAnchor(highlightIndex, columns = 4))
             highlightPulseTrigger++
         }
@@ -1253,6 +1522,7 @@ private fun GalleryAlbumGridLayer(
     LaunchedEffect(selectionResetToken) {
         selectedUris = emptySet()
     }
+
     LaunchedEffect(photos) {
         if (selectedUris.isNotEmpty()) {
             val existing = photos.map { it.uri }.toSet()
@@ -1260,7 +1530,6 @@ private fun GalleryAlbumGridLayer(
         }
     }
 
-    // 多选状态下按返回键优先退出多选
     BackHandler(enabled = inSelectionMode) {
         selectedUris = emptySet()
     }
@@ -1328,19 +1597,31 @@ private fun GalleryAlbumGridLayer(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    // 原图被删/移走后禁用「定位」按钮；可用时瞬时滚动到位并播放放大跳动两次动画，彻底避免途经缩略图卡顿
-                    TextButton(
+                    // 图标化定位按钮：平滑滚动到位（期间跳过中间缩略图解码）并触发「当前」照片跳动两次
+                    IconButton(
                         enabled = highlightIndex >= 0,
                         onClick = {
                             if (highlightIndex >= 0) {
                                 scope.launch {
-                                    gridState.scrollToItem(computeGridScrollAnchor(highlightIndex, columns = 4))
+                                    gridState.smoothLocateTo(
+                                        targetAnchor = computeGridScrollAnchor(highlightIndex, columns = 4),
+                                        maxAnimatedItems = 48,
+                                        onProgrammaticScrollingChanged = { isProgrammaticScrolling = it }
+                                    )
                                     highlightPulseTrigger++
                                 }
                             }
                         }
                     ) {
-                        Text(text = stringResource(R.string.gallery_locate_btn))
+                        Icon(
+                            imageVector = LocatePinIcon,
+                            contentDescription = stringResource(R.string.gallery_locate_btn),
+                            tint = if (highlightIndex >= 0) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            }
+                        )
                     }
                     IconButton(onClick = onCloseAll) {
                         Icon(
@@ -1374,34 +1655,20 @@ private fun GalleryAlbumGridLayer(
                             state = gridState,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .then(if (!inSelectionMode) Modifier.navigationBarsPadding() else Modifier),
+                                .then(if (inSelectionMode) Modifier else Modifier.navigationBarsPadding()),
                             contentPadding = PaddingValues(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             items(photos, key = { it.uri }) { photo ->
-                                val isHighlighted = photo.uri == highlightUri && highlightIndex >= 0
+                                val isHighlighted = photo.uri == highlightUri
                                 val isSelected = photo.uri in selectedUris
-                                val cacheKey = remember(photo.uri) { "daylit_thumb_${photo.uri}" }
-                                val isInMemCache = remember(photo.uri) {
-                                    context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
-                                }
-                                // 滚动期间跳过一闪而过的缩略图解码：已命中内存缓存立刻出图；未命中则在停留 >= 90ms 后再懒加载
-                                var allowDecode by remember(photo.uri) {
-                                    mutableStateOf(isInMemCache || !gridState.isScrollInProgress)
-                                }
-                                LaunchedEffect(photo.uri, allowDecode) {
-                                    if (!allowDecode) {
-                                        delay(90L)
-                                        allowDecode = true
-                                    }
-                                }
 
-                                // 定位目标照片的「放大跳动两次」动画
+                                // 「当前」照片定位后的放大跳动两次动画
                                 val pulseScale = remember(photo.uri) { Animatable(1f) }
                                 LaunchedEffect(isHighlighted, highlightPulseTrigger) {
                                     if (isHighlighted && highlightPulseTrigger > 0) {
-                                        pulseScale.snapTo(1f)
+                                        delay(90L)
                                         repeat(2) {
                                             pulseScale.animateTo(
                                                 targetValue = 1.14f,
@@ -1410,7 +1677,7 @@ private fun GalleryAlbumGridLayer(
                                             pulseScale.animateTo(
                                                 targetValue = 1f,
                                                 animationSpec = spring(
-                                                    dampingRatio = 0.62f,
+                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
                                                     stiffness = Spring.StiffnessMedium
                                                 )
                                             )
@@ -1420,32 +1687,45 @@ private fun GalleryAlbumGridLayer(
 
                                 val selectScale by animateFloatAsState(
                                     targetValue = if (isSelected) 0.90f else 1f,
-                                    animationSpec = tween(140),
+                                    animationSpec = tween(150),
                                     label = "selectScale"
                                 )
+
+                                // 滑动中完全跳过未缓存缩略图的解码，已进内存缓存的瞬时呈现，停稳后立刻补全
+                                val cacheKey = remember(photo.uri) { "thumb_${photo.uri}" }
+                                val isInMemoryCache = remember(cacheKey, context) {
+                                    context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
+                                }
+                                var allowDecode by remember(cacheKey) {
+                                    mutableStateOf(isInMemoryCache || !suppressDecode)
+                                }
+                                LaunchedEffect(cacheKey, suppressDecode) {
+                                    if (!allowDecode && !suppressDecode) {
+                                        delay(55L)
+                                        allowDecode = true
+                                    }
+                                }
 
                                 Box(
                                     modifier = Modifier
                                         .aspectRatio(1f)
                                         .zIndex(if (isHighlighted && pulseScale.value > 1.01f) 2f else 0f)
                                         .graphicsLayer {
-                                            val s = pulseScale.value * selectScale
-                                            scaleX = s
-                                            scaleY = s
+                                            val totalScale = pulseScale.value * selectScale
+                                            scaleX = totalScale
+                                            scaleY = totalScale
                                         }
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                         .then(
                                             when {
                                                 isSelected -> Modifier.border(
-                                                    width = 2.5.dp,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    shape = RoundedCornerShape(4.dp)
+                                                    BorderStroke(2.5.dp, MaterialTheme.colorScheme.primary),
+                                                    RoundedCornerShape(4.dp)
                                                 )
                                                 isHighlighted -> Modifier.border(
-                                                    width = 3.dp,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    shape = RoundedCornerShape(4.dp)
+                                                    BorderStroke(2.5.dp, MaterialTheme.colorScheme.primary),
+                                                    RoundedCornerShape(4.dp)
                                                 )
                                                 else -> Modifier
                                             }
@@ -1473,12 +1753,12 @@ private fun GalleryAlbumGridLayer(
                                         )
                                 ) {
                                     if (allowDecode) {
-                                        val thumbRequest = remember(photo.uri, context) {
+                                        val thumbRequest = remember(photo.uri, cacheKey, context) {
                                             ImageRequest.Builder(context)
                                                 .data(Uri.parse(photo.uri))
+                                                .memoryCacheKey(cacheKey)
                                                 .size(CoilSize(200, 200))
                                                 .bitmapConfig(Bitmap.Config.RGB_565)
-                                                .memoryCacheKey(cacheKey)
                                                 .memoryCachePolicy(CachePolicy.ENABLED)
                                                 .diskCachePolicy(CachePolicy.ENABLED)
                                                 .crossfade(false)
@@ -1491,7 +1771,6 @@ private fun GalleryAlbumGridLayer(
                                             contentScale = ContentScale.Crop
                                         )
                                     }
-
                                     if (inSelectionMode) {
                                         Box(
                                             modifier = Modifier
@@ -1520,7 +1799,6 @@ private fun GalleryAlbumGridLayer(
                                             }
                                         }
                                     }
-
                                     if (isHighlighted) {
                                         Surface(
                                             modifier = Modifier
@@ -1540,12 +1818,23 @@ private fun GalleryAlbumGridLayer(
                                 }
                             }
                         }
+
+                        // 右侧可拖拽加宽快速滑动条
+                        GalleryFastScrollbar(
+                            gridState = gridState,
+                            totalItems = photos.size,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .then(if (inSelectionMode) Modifier else Modifier.navigationBarsPadding()),
+                            onDraggingChange = { isScrollbarDragging = it }
+                        )
                     }
                 }
             }
 
             // 多选模式底部操作栏：批量移动 / 批量删除
-            androidx.compose.animation.AnimatedVisibility(
+            AnimatedVisibility(
                 visible = inSelectionMode,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(tween(160)),
                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(tween(140))
@@ -1612,17 +1901,51 @@ private fun GalleryAlbumGridLayer(
 private fun GalleryAlbumListLayer(
     albums: List<PhotoRepository.GalleryAlbumSummary>,
     isLoading: Boolean,
+    gridState: LazyGridState,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    hasInitializedLocation: Boolean,
+    onMarkLocationInitialized: () -> Unit,
     originBucketId: Long,
     originAlbumName: String,
     onAlbumClick: (PhotoRepository.GalleryAlbumSummary) -> Unit,
     onBackExit: () -> Unit
 ) {
     val context = LocalContext.current
-    var searchQuery by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
     val filteredAlbums = remember(albums, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) albums
         else albums.filter { it.name.contains(q, ignoreCase = true) }
+    }
+
+    val originIndexInAll = remember(albums, originBucketId, originAlbumName) {
+        albums.indexOfFirst { isSameAlbum(it.bucketId, it.name, originBucketId, originAlbumName) }
+    }
+    val originIndexInFiltered = remember(filteredAlbums, originBucketId, originAlbumName) {
+        filteredAlbums.indexOfFirst { isSameAlbum(it.bucketId, it.name, originBucketId, originAlbumName) }
+    }
+
+    var isProgrammaticScrolling by remember { mutableStateOf(false) }
+    var isScrollbarDragging by remember { mutableStateOf(false) }
+    val suppressDecode by remember {
+        derivedStateOf {
+            gridState.isScrollInProgress || isProgrammaticScrolling || isScrollbarDragging
+        }
+    }
+
+    var originPulseTrigger by remember { mutableIntStateOf(0) }
+
+    // 仅在首次进入「全部相册」时自动滚到原相册并跳动提示；此后从单个相册返回时完整记忆上次滚动位置
+    LaunchedEffect(albums.size, hasInitializedLocation) {
+        if (!hasInitializedLocation && albums.isNotEmpty()) {
+            onMarkLocationInitialized()
+            if (originIndexInFiltered >= 0) {
+                gridState.scrollToItem(computeGridScrollAnchor(originIndexInFiltered, columns = 2))
+                originPulseTrigger++
+            }
+        }
     }
 
     Surface(
@@ -1659,6 +1982,39 @@ private fun GalleryAlbumListLayer(
                         )
                     }
                 }
+                // 全部相册页右上角原相册定位图标按钮：平滑滚到原相册并播放跳动两次动画
+                IconButton(
+                    enabled = originIndexInAll >= 0,
+                    onClick = {
+                        if (originIndexInAll >= 0) {
+                            scope.launch {
+                                val targetIndex = if (originIndexInFiltered >= 0) {
+                                    originIndexInFiltered
+                                } else {
+                                    onSearchQueryChange("")
+                                    delay(30L)
+                                    originIndexInAll
+                                }
+                                gridState.smoothLocateTo(
+                                    targetAnchor = computeGridScrollAnchor(targetIndex, columns = 2),
+                                    maxAnimatedItems = 18,
+                                    onProgrammaticScrollingChanged = { isProgrammaticScrolling = it }
+                                )
+                                originPulseTrigger++
+                            }
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = LocatePinIcon,
+                        contentDescription = stringResource(R.string.gallery_locate_btn),
+                        tint = if (originIndexInAll >= 0) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        }
+                    )
+                }
                 IconButton(onClick = onBackExit) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -1667,27 +2023,68 @@ private fun GalleryAlbumListLayer(
                 }
             }
 
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
+            // 紧凑轻巧搜索框（高度 40dp）
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                placeholder = { Text(stringResource(R.string.album_search_hint)) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .height(40.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.album_search_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
+                        IconButton(
+                            onClick = { onSearchQueryChange("") },
+                            modifier = Modifier.size(28.dp)
+                        ) {
                             Icon(
-                                Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cd_clear_search)
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.cd_clear_search),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp)
-            )
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -1712,6 +2109,7 @@ private fun GalleryAlbumListLayer(
                     else -> {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2),
+                            state = gridState,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .navigationBarsPadding(),
@@ -1724,9 +2122,52 @@ private fun GalleryAlbumListLayer(
                                     album.bucketId, album.name,
                                     originBucketId, originAlbumName
                                 )
+
+                                // 原相册定位跳动两次特效
+                                val pulseScale = remember(album.bucketId, album.relativePath) { Animatable(1f) }
+                                LaunchedEffect(isOrigin, originPulseTrigger) {
+                                    if (isOrigin && originPulseTrigger > 0) {
+                                        delay(90L)
+                                        repeat(2) {
+                                            pulseScale.animateTo(
+                                                targetValue = 1.07f,
+                                                animationSpec = tween(150, easing = FastOutSlowInEasing)
+                                            )
+                                            pulseScale.animateTo(
+                                                targetValue = 1f,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                    stiffness = Spring.StiffnessMedium
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val coverUri = album.coverUri
+                                val cacheKey = remember(coverUri) { coverUri?.let { "cover_$it" } }
+                                val isInMemoryCache = remember(cacheKey, context) {
+                                    cacheKey != null &&
+                                        context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
+                                }
+                                var allowDecode by remember(cacheKey) {
+                                    mutableStateOf(isInMemoryCache || !suppressDecode)
+                                }
+                                LaunchedEffect(cacheKey, suppressDecode) {
+                                    if (!allowDecode && !suppressDecode) {
+                                        delay(55L)
+                                        allowDecode = true
+                                    }
+                                }
+
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .zIndex(if (isOrigin && pulseScale.value > 1.005f) 2f else 0f)
+                                        .graphicsLayer {
+                                            scaleX = pulseScale.value
+                                            scaleY = pulseScale.value
+                                        }
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable { onAlbumClick(album) }
                                         .padding(bottom = 4.dp)
@@ -1748,10 +2189,11 @@ private fun GalleryAlbumListLayer(
                                                 }
                                             )
                                     ) {
-                                        if (album.coverUri != null) {
-                                            val coverReq = remember(album.coverUri, context) {
+                                        if (coverUri != null && cacheKey != null && allowDecode) {
+                                            val coverReq = remember(coverUri, cacheKey, context) {
                                                 ImageRequest.Builder(context)
-                                                    .data(Uri.parse(album.coverUri))
+                                                    .data(Uri.parse(coverUri))
+                                                    .memoryCacheKey(cacheKey)
                                                     .size(CoilSize(320, 320))
                                                     .bitmapConfig(Bitmap.Config.RGB_565)
                                                     .memoryCachePolicy(CachePolicy.ENABLED)
@@ -1784,7 +2226,6 @@ private fun GalleryAlbumListLayer(
                                         }
                                     }
                                     Spacer(modifier = Modifier.height(6.dp))
-                                    // 给文字区域留出水平与底部安全内边距，彻底避免首字被外层圆角裁切
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1808,6 +2249,17 @@ private fun GalleryAlbumListLayer(
                                 }
                             }
                         }
+
+                        // 右侧可拖拽加宽快速滑动条
+                        GalleryFastScrollbar(
+                            gridState = gridState,
+                            totalItems = filteredAlbums.size,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .navigationBarsPadding(),
+                            onDraggingChange = { isScrollbarDragging = it }
+                        )
                     }
                 }
             }
@@ -1815,18 +2267,157 @@ private fun GalleryAlbumListLayer(
     }
 }
 
-private fun sharePhoto(context: Context, photoInfo: PhotoInfo) {
+/**
+ * 右侧加宽可拖拽快速滑动条：
+ * 滚动时自动浮现，停止 1.1 秒后轻柔淡出；手指按住右侧滑块可丝滑拖览整本相册。
+ */
+@Composable
+private fun GalleryFastScrollbar(
+    gridState: LazyGridState,
+    totalItems: Int,
+    modifier: Modifier = Modifier,
+    onDraggingChange: (Boolean) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val latestOnDraggingChange by rememberUpdatedState(onDraggingChange)
+
+    val canScroll by remember(gridState) {
+        derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward }
+    }
+    var isDragging by remember { mutableStateOf(false) }
+    var visible by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableStateOf(0f) }
+
+    val scrollProgress by remember(gridState, totalItems) {
+        derivedStateOf {
+            val layoutInfo = gridState.layoutInfo
+            val visibleCount = layoutInfo.visibleItemsInfo.size
+            val maxFirst = (totalItems - visibleCount).coerceAtLeast(1)
+            (gridState.firstVisibleItemIndex.toFloat() / maxFirst.toFloat()).coerceIn(0f, 1f)
+        }
+    }
+
+    LaunchedEffect(gridState.isScrollInProgress, isDragging, canScroll) {
+        if (!canScroll) {
+            visible = false
+        } else if (gridState.isScrollInProgress || isDragging) {
+            visible = true
+        } else {
+            delay(1100L)
+            visible = false
+        }
+    }
+
+    val barAlpha by animateFloatAsState(
+        targetValue = if (visible && canScroll) 1f else 0f,
+        animationSpec = tween(if (visible) 130 else 280),
+        label = "fastScrollAlpha"
+    )
+    val thumbWidth by animateDpAsState(
+        targetValue = if (isDragging) 15.dp else 10.dp,
+        animationSpec = tween(140),
+        label = "fastScrollWidth"
+    )
+    val thumbHeight by animateDpAsState(
+        targetValue = if (isDragging) 60.dp else 52.dp,
+        animationSpec = tween(140),
+        label = "fastScrollHeight"
+    )
+
+    if (barAlpha <= 0.01f && !isDragging) return
+
+    BoxWithConstraints(
+        modifier = modifier
+            .width(32.dp)
+            .alpha(barAlpha)
+            .padding(vertical = 8.dp)
+            .pointerInput(totalItems, canScroll) {
+                if (!canScroll || totalItems <= 1) return@pointerInput
+                val thumbPx = with(density) { 56.dp.toPx() }
+                val usableTrack = (size.height - thumbPx).coerceAtLeast(1f)
+
+                fun jumpToY(y: Float) {
+                    val f = ((y - thumbPx / 2f) / usableTrack).coerceIn(0f, 1f)
+                    dragFraction = f
+                    val visibleCount = gridState.layoutInfo.visibleItemsInfo.size
+                    val maxFirst = (totalItems - visibleCount).coerceAtLeast(0)
+                    val target = (f * maxFirst).roundToInt().coerceIn(0, maxFirst)
+                    scope.launch {
+                        gridState.scrollToItem(target)
+                    }
+                }
+
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        isDragging = true
+                        latestOnDraggingChange(true)
+                        jumpToY(offset.y)
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        latestOnDraggingChange(false)
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        latestOnDraggingChange(false)
+                    },
+                    onVerticalDrag = { change, _ ->
+                        change.consume()
+                        jumpToY(change.position.y)
+                    }
+                )
+            }
+    ) {
+        val trackHeightPx = constraints.maxHeight.toFloat()
+        val thumbHeightPx = with(density) { thumbHeight.toPx() }
+        val maxOffsetPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(0f)
+        val activeFraction = if (isDragging) dragFraction else scrollProgress
+        val offsetY = (activeFraction * maxOffsetPx).roundToInt()
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 3.dp)
+                .offset { IntOffset(0, offsetY) }
+                .width(thumbWidth)
+                .height(thumbHeight),
+            shape = RoundedCornerShape(8.dp),
+            color = if (isDragging) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.62f)
+            },
+            shadowElevation = if (isDragging) 3.dp else 1.dp
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                repeat(3) {
+                    Box(
+                        modifier = Modifier
+                            .width(if (isDragging) 7.dp else 4.dp)
+                            .height(1.5.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.72f))
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun sharePhoto(context: Context, photo: PhotoInfo) {
     runCatching {
-        val uri = Uri.parse(photoInfo.uri)
-        val mime = context.contentResolver.getType(uri)
-            ?.takeIf { it.startsWith("image/") }
-            ?: "image/*"
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = mime
-            putExtra(Intent.EXTRA_STREAM, uri)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/*"
+            putExtra(Intent.EXTRA_STREAM, Uri.parse(photo.uri))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(sendIntent, context.getString(R.string.gallery_share))
-        context.startActivity(chooser)
+        context.startActivity(Intent.createChooser(intent, context.getString(R.string.gallery_share)))
+    }.onFailure { e ->
+        Log.e("GalleryBrowser", "分享照片失败", e)
     }
 }

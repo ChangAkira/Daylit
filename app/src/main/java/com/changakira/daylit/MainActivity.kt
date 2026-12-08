@@ -272,24 +272,25 @@ fun MainScreen(
             )
             if (appVersion.isNotBlank()) {
                 Spacer(modifier = Modifier.width(6.dp))
+                val badgeShape = RoundedCornerShape(5.dp)
                 Box(
-                    modifier = Modifier
-                        .padding(bottom = 3.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            showChangelogDialog = true
-                            scope.launch {
-                                preferencesRepository.setLastSeenChangelogVersion(appVersion)
-                            }
-                        }
+                    modifier = Modifier.padding(bottom = 4.dp)
                 ) {
                     Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                        shape = badgeShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .clip(badgeShape)
+                            .clickable {
+                                showChangelogDialog = true
+                                scope.launch {
+                                    preferencesRepository.setLastSeenChangelogVersion(appVersion)
+                                }
+                            }
                     ) {
                         Text(
                             text = stringResource(R.string.home_whats_new_version, appVersion),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -299,7 +300,8 @@ fun MainScreen(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .size(7.dp)
+                                .offset(x = 2.dp, y = (-2).dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.error)
                         )
@@ -316,10 +318,10 @@ fun MainScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(28.dp))
 
-        // 合并「启用服务」与运行状态提示：直接点击胶囊或开关即可启停后台整理服务
-        ServiceStatusTogglePill(
+        // 与下方「请求权限」「设置」保持完全一致的宽度、高度与圆角，去掉冗余状态点
+        ServiceStatusToggleBar(
             isRunning = isServiceEnabled,
             text = if (isServiceEnabled) {
                 stringResource(R.string.main_running, photosPerSession)
@@ -329,7 +331,7 @@ fun MainScreen(
             onToggle = { toggleService(it) }
         )
 
-        Spacer(modifier = Modifier.height(28.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         val permInteraction = remember { MutableInteractionSource() }
         Button(
@@ -459,129 +461,59 @@ fun MainScreen(
 }
 
 @Composable
-private fun ServiceStatusTogglePill(
+private fun ServiceStatusToggleBar(
     isRunning: Boolean,
     text: String,
     onToggle: (Boolean) -> Unit
 ) {
-    val dotColor by animateColorAsState(
+    val bgColor by animateColorAsState(
         targetValue = if (isRunning) {
-            MaterialTheme.colorScheme.primary
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
         } else {
-            MaterialTheme.colorScheme.outline
+            MaterialTheme.colorScheme.surfaceContainerHigh
         },
-        animationSpec = tween(250),
-        label = "statusDotColor"
+        animationSpec = tween(220),
+        label = "serviceBarBg"
     )
-    val pillBg by animateColorAsState(
+    val contentColor by animateColorAsState(
         targetValue = if (isRunning) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.68f)
+            MaterialTheme.colorScheme.onPrimaryContainer
         } else {
-            MaterialTheme.colorScheme.surface
+            MaterialTheme.colorScheme.onSurfaceVariant
         },
-        animationSpec = tween(250),
-        label = "statusPillBg"
+        animationSpec = tween(220),
+        label = "serviceBarText"
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (isRunning) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-        } else {
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-        },
-        animationSpec = tween(250),
-        label = "statusBorderColor"
-    )
-    val infiniteTransition = rememberInfiniteTransition(label = "statusPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (isRunning) 1.75f else 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulseScale"
-    )
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = if (isRunning) 0.45f else 0f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulseAlpha"
-    )
-
+    val shape = RoundedCornerShape(14.dp)
     Surface(
-        onClick = { onToggle(!isRunning) },
-        shape = CircleShape,
-        color = pillBg,
-        border = BorderStroke(1.dp, borderColor)
+        shape = shape,
+        color = bgColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(shape)
+            .clickable { onToggle(!isRunning) }
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 16.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier.size(12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (isRunning) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .graphicsLayer {
-                                scaleX = pulseScale
-                                scaleY = pulseScale
-                                alpha = pulseAlpha
-                            }
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
-            }
             Text(
                 text = text,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Medium,
-                color = if (isRunning) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
+                color = contentColor
             )
             Switch(
                 checked = isRunning,
                 onCheckedChange = onToggle,
-                modifier = Modifier.graphicsLayer {
-                    scaleX = 0.80f
-                    scaleY = 0.80f
-                }
+                modifier = Modifier.scale(0.84f)
             )
         }
     }
-}
-
-private fun startDaylitServices(context: Context) {
-    val intent = Intent(context, BackgroundService::class.java)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        context.startForegroundService(intent)
-    } else {
-        context.startService(intent)
-    }
-}
-
-private fun stopDaylitServices(context: Context) {
-    listOf(
-        BackgroundService::class.java,
-        FloatingWindowService::class.java
-    ).forEach { context.stopService(Intent(context, it)) }
 }
 
 @Composable
