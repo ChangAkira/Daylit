@@ -20,6 +20,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -141,8 +142,6 @@ fun SettingsScreen(onBack: () -> Unit) {
         .collectAsState(initial = PreferencesRepository.DEFAULT_PHOTOS_PER_SESSION)
     val nearbyCount by preferencesRepository.nearbyPhotosCount
         .collectAsState(initial = PreferencesRepository.DEFAULT_NEARBY_PHOTOS_COUNT)
-    val isServiceEnabled by preferencesRepository.isServiceEnabled
-        .collectAsState(initial = false)
     val dndEnabled by preferencesRepository.dndEnabled
         .collectAsState(initial = false)
     val dndStart by preferencesRepository.dndStartMinute
@@ -218,26 +217,6 @@ fun SettingsScreen(onBack: () -> Unit) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // ① 启用服务
-            item {
-                PaletteCard {
-                    SettingRow(
-                        label = stringResource(R.string.main_service_switch),
-                        trailing = {
-                            Switch(
-                                checked = isServiceEnabled,
-                                onCheckedChange = { enabled ->
-                                    scope.launch {
-                                        preferencesRepository.setServiceEnabled(enabled)
-                                        if (enabled) startServices(context) else stopServices(context)
-                                    }
-                                }
-                            )
-                        }
-                    )
-                }
-            }
-
             // ② 两个旋钮并排
             item {
                 PaletteCard(contentPadding = PaddingValues(horizontal = 2.dp, vertical = 14.dp)) {
@@ -378,27 +357,35 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            // ⑤ 主题颜色 + 次级入口
+            // ④ 主题颜色与次级入口
             item {
-                PaletteCard(contentPadding = PaddingValues(vertical = 12.dp)) {
-                    SectionTitle(stringResource(R.string.settings_theme))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        PaletteCatalog.ordered.forEach { palette ->
-                            ThemeSwatch(
-                                palette = palette,
-                                isSelected = palette.id == ThemeState.palette.id,
-                                onClick = {
-                                    scope.launch { preferencesRepository.setThemePalette(palette.id) }
+                val activePalette = ThemeState.palette
+                val isDark = isSystemInDarkTheme()
+                val previewDots = if (isDark) activePalette.cardDarkColors else activePalette.cardLightColors
+                PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
+                    SettingRow(
+                        label = stringResource(R.string.settings_theme),
+                        value = stringResource(activePalette.nameRes),
+                        labelExtra = {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                previewDots.take(3).forEach { color ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(color)
+                                    )
                                 }
-                            )
+                            }
+                        },
+                        onClick = {
+                            context.startActivity(Intent(context, ThemePickerActivity::class.java))
                         }
-                    }
-                    SectionDivider(verticalMargin = 8.dp)
+                    )
                     SettingRow(
                         label = stringResource(R.string.main_open_guide),
                         onClick = {
@@ -527,99 +514,6 @@ private fun ThemedTimePickerDialog(
                         Text(stringResource(R.string.dnd_picker_confirm))
                     }
                 }
-            }
-        }
-    }
-}
-
-private fun startServices(context: Context) {
-    val intent = Intent(context, BackgroundService::class.java)
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-        context.startForegroundService(intent)
-    } else {
-        context.startService(intent)
-    }
-}
-
-private fun stopServices(context: Context) {
-    listOf(
-        BackgroundService::class.java,
-        FloatingWindowService::class.java
-    ).forEach { context.stopService(Intent(context, it)) }
-}
-
-@Composable
-private fun ThemeSwatch(
-    palette: Palette,
-    isSelected: Boolean,
-    onClick: () -> Unit
-) {
-    val name = stringResource(palette.nameRes)
-    val interactionSource = remember { MutableInteractionSource() }
-    val ringColor by animateColorAsState(
-        targetValue = if (isSelected) palette.swatch else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-        animationSpec = tween(220),
-        label = "swatchRingColor"
-    )
-    val ringWidth by animateDpAsState(
-        targetValue = if (isSelected) 2.5.dp else 1.25.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "swatchRingWidth"
-    )
-    val innerScale by animateFloatAsState(
-        targetValue = if (isSelected) 1f else 0.92f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "swatchInnerScale"
-    )
-
-    Box(
-        modifier = Modifier
-            .size(42.dp)
-            .pressScale(interactionSource, pressedScale = 0.90f)
-            .clip(CircleShape)
-            .border(ringWidth, ringColor, CircleShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .semantics {
-                role = Role.RadioButton
-                selected = isSelected
-                contentDescription = name
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .graphicsLayer {
-                    scaleX = innerScale
-                    scaleY = innerScale
-                }
-                .clip(CircleShape)
-                .background(palette.swatch),
-            contentAlignment = Alignment.Center
-        ) {
-            AnimatedVisibility(
-                visible = isSelected,
-                enter = scaleIn(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    )
-                ) + fadeIn(tween(150)),
-                exit = scaleOut(tween(120)) + fadeOut(tween(120))
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
             }
         }
     }

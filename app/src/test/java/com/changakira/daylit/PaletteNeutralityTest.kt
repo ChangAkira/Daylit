@@ -45,7 +45,7 @@ class PaletteNeutralityTest {
         val palettes = PaletteCatalog.ordered
         neutralRoles.forEach { (role, get) ->
             val values = palettes.associate { it.id to get(schemeOf(it)) }
-            assertEquals("$label/$role 五套配色必须共用同一个中性色：$values", values.values.distinct().size, 1)
+            assertEquals("$label/$role 所有配色必须共用同一个中性色：$values", values.values.distinct().size, 1)
         }
         controlRoles.forEach { (role, get) ->
             val values = palettes.map { get(schemeOf(it)) }

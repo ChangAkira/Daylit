@@ -3,10 +3,13 @@ package com.changakira.daylit
 import com.changakira.daylit.ui.floating.LONG_PRESS_SCAN_DELAY_MS
 import com.changakira.daylit.ui.floating.STRICT_DOUBLE_TAP_MAX_GAP_MS
 import com.changakira.daylit.ui.floating.STRICT_DOUBLE_TAP_MAX_PRESS_MS
+import com.changakira.daylit.ui.floating.dampedImagePullOffset
 import com.changakira.daylit.ui.floating.isStrictDoubleTap
+import com.changakira.daylit.ui.floating.shouldDismissFromImagePull
 import com.changakira.daylit.ui.gallery.GalleryDestination
 import com.changakira.daylit.ui.gallery.computeGridScrollAnchor
 import com.changakira.daylit.ui.gallery.galleryPopDestination
+import com.changakira.daylit.ui.theme.PaletteCatalog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -70,29 +73,42 @@ class GalleryAndDoubleTapTest {
     }
 
     @Test
-    fun galleryBackNavigation_followsThreeLayerStackAndExitsToPreviousApp() {
+    fun galleryBackNavigation_anchorsHighlightToOriginPhotoAndClearsWhenRemoved() {
+        val originUri = "content://media/external/images/media/10"
         val viewer = GalleryDestination.PhotoViewer(
             bucketId = -1739773001L,
             albumName = "Camera",
-            initialUri = "content://media/external/images/media/10"
+            initialUri = "content://media/external/images/media/15"
         )
-        // 大图滑到了第 15 张，按返回应退到所在相册网格并高亮第 15 张
-        val grid = galleryPopDestination(viewer, lastViewedUri = "content://media/external/images/media/15")
+
+        // 无论大图滑到了第几张，「当前」高亮始终锚定最初长按打开的 originUri
+        val grid = galleryPopDestination(viewer, originUri = originUri, originAvailable = true)
         assertEquals(
             GalleryDestination.AlbumGrid(
                 bucketId = -1739773001L,
                 albumName = "Camera",
-                highlightUri = "content://media/external/images/media/15"
+                highlightUri = originUri
             ),
             grid
         )
 
+        // 若原照片已在相册中被删除或移出，返回网格后取消「当前」高亮
+        val gridAfterDelete = galleryPopDestination(viewer, originUri = originUri, originAvailable = false)
+        assertEquals(
+            GalleryDestination.AlbumGrid(
+                bucketId = -1739773001L,
+                albumName = "Camera",
+                highlightUri = null
+            ),
+            gridAfterDelete
+        )
+
         // 所在相册网格按返回 -> 全部相册列表
-        val albumList = galleryPopDestination(grid!!, lastViewedUri = null)
+        val albumList = galleryPopDestination(grid!!, originUri = originUri, originAvailable = true)
         assertEquals(GalleryDestination.AlbumList, albumList)
 
         // 全部相册列表按返回 -> null（直接关闭独立任务栈并回到原应用）
-        assertNull(galleryPopDestination(albumList!!, lastViewedUri = null))
+        assertNull(galleryPopDestination(albumList!!, originUri = originUri, originAvailable = true))
     }
 
     @Test
@@ -100,5 +116,75 @@ class GalleryAndDoubleTapTest {
         assertEquals(0, computeGridScrollAnchor(targetIndex = -1, columns = 4))
         assertEquals(0, computeGridScrollAnchor(targetIndex = 2, columns = 4))
         assertEquals(16, computeGridScrollAnchor(targetIndex = 20, columns = 4))
+    }
+
+    @Test
+    fun imagePullDismiss_appliesRubberBandDampingAndStrictThresholds() {
+        assertEquals(0f, dampedImagePullOffset(-20f, 300f), 0.0001f)
+        assertEquals(0f, dampedImagePullOffset(0f, 300f), 0.0001f)
+
+        val d1 = dampedImagePullOffset(100f, 300f)
+        val d2 = dampedImagePullOffset(300f, 300f)
+        val d3 = dampedImagePullOffset(600f, 300f)
+        assertTrue(d1 > 0f && d1 < 100f)
+        assertTrue(d2 > d1 && d2 < 300f)
+        assertTrue(d3 > d2 && d3 < 600f)
+
+        // 轻微下拉既未达距离也未达甩动速度 -> 不收起
+        assertFalse(
+            shouldDismissFromImagePull(
+                dampedOffsetPx = 50f,
+                velocityYPx = 400f,
+                dismissDistancePx = 220f,
+                flickVelocityPx = 2400f,
+                minFlickDistancePx = 110f
+            )
+        )
+        // 速度很快但下拉距离不够（防误触）-> 不收起
+        assertFalse(
+            shouldDismissFromImagePull(
+                dampedOffsetPx = 70f,
+                velocityYPx = 3000f,
+                dismissDistancePx = 220f,
+                flickVelocityPx = 2400f,
+                minFlickDistancePx = 110f
+            )
+        )
+        // 达到距离阈值 -> 收起
+        assertTrue(
+            shouldDismissFromImagePull(
+                dampedOffsetPx = 230f,
+                velocityYPx = 100f,
+                dismissDistancePx = 220f,
+                flickVelocityPx = 2400f,
+                minFlickDistancePx = 110f
+            )
+        )
+        // 达到甩动速度且有足够下拉位移 -> 收起
+        assertTrue(
+            shouldDismissFromImagePull(
+                dampedOffsetPx = 120f,
+                velocityYPx = 2600f,
+                dismissDistancePx = 220f,
+                flickVelocityPx = 2400f,
+                minFlickDistancePx = 110f
+            )
+        )
+    }
+
+    @Test
+    fun monetPaletteCatalog_containsSixFourToneCardsAndMapsLegacyIds() {
+        assertEquals(6, PaletteCatalog.ordered.size)
+        PaletteCatalog.ordered.forEach { palette ->
+            assertEquals(4, palette.cardLightColors.size)
+            assertEquals(4, palette.cardDarkColors.size)
+        }
+        assertEquals("waterlily", PaletteCatalog.default.id)
+        assertEquals("haystack", PaletteCatalog.fromId("beige").id)
+        assertEquals("seine", PaletteCatalog.fromId("slate").id)
+        assertEquals("rose", PaletteCatalog.fromId("terracotta").id)
+        assertEquals("giverny", PaletteCatalog.fromId("indigo").id)
+        assertEquals("waterlily", PaletteCatalog.fromId("graphite").id)
+        assertEquals("waterlily", PaletteCatalog.fromId("unknown_id").id)
     }
 }

@@ -71,6 +71,12 @@
             android:exported="false"
             android:label="@string/album_title"
             android:theme="@style/Theme.PHOTOSMANAGER" />
+
+        <activity
+            android:name=".ui.settings.ThemePickerActivity"
+            android:exported="false"
+            android:label="@string/settings_theme"
+            android:theme="@style/Theme.PHOTOSMANAGER" />
         
         <!-- 关于页：应用名、版本号与一句话说明 -->
         <activity

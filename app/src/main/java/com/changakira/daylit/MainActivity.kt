@@ -26,7 +26,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.service.BackgroundService
+import com.changakira.daylit.service.FloatingWindowService
 import com.changakira.daylit.ui.components.PaletteCard
 import com.changakira.daylit.ui.components.pressScale
 import com.changakira.daylit.ui.onboarding.OnboardingActivity
@@ -214,12 +217,38 @@ fun MainScreen(
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val preferencesRepository = remember { PreferencesRepository(context) }
     val isServiceEnabled by preferencesRepository.isServiceEnabled.collectAsState(initial = false)
     val photosPerSession by preferencesRepository.photosPerSession
         .collectAsState(initial = PreferencesRepository.DEFAULT_PHOTOS_PER_SESSION)
+    val lastSeenVersion by preferencesRepository.lastSeenChangelogVersion.collectAsState(initial = null)
+    val appVersion = remember(context) {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+    }
+    val hasUnreadChangelog = appVersion.isNotBlank() && lastSeenVersion != null && lastSeenVersion != appVersion
+    var showChangelogDialog by remember { mutableStateOf(false) }
+    val whatsNewItems = stringArrayResource(R.array.home_whats_new_items)
+
     val scroll = rememberScrollState()
     val centered = scroll.maxValue == 0
+
+    fun toggleService(enabled: Boolean) {
+        scope.launch {
+            preferencesRepository.setServiceEnabled(enabled)
+            if (enabled) {
+                if (hasAllPermissions) {
+                    startDaylitServices(context)
+                } else {
+                    onRequestPermissions()
+                }
+            } else {
+                stopDaylitServices(context)
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -230,12 +259,54 @@ fun MainScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = if (centered) Arrangement.Center else Arrangement.Top
     ) {
-        Text(
-            text = stringResource(R.string.app_name),
-            style = MaterialTheme.typography.headlineLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        // 标题「见光」+ 右下角版本号小字与未读新消息红点（点击弹窗展示更新说明）
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (appVersion.isNotBlank()) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .padding(bottom = 3.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            showChangelogDialog = true
+                            scope.launch {
+                                preferencesRepository.setLastSeenChangelogVersion(appVersion)
+                            }
+                        }
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home_whats_new_version, appVersion),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    if (hasUnreadChangelog) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error)
+                        )
+                    }
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -245,15 +316,17 @@ fun MainScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
-        ServiceStatusPill(
+        // 合并「启用服务」与运行状态提示：直接点击胶囊或开关即可启停后台整理服务
+        ServiceStatusTogglePill(
             isRunning = isServiceEnabled,
             text = if (isServiceEnabled) {
                 stringResource(R.string.main_running, photosPerSession)
             } else {
                 stringResource(R.string.main_stopped)
-            }
+            },
+            onToggle = { toggleService(it) }
         )
 
         Spacer(modifier = Modifier.height(28.dp))
@@ -316,55 +389,6 @@ fun MainScreen(
             }
         }
 
-        val appVersion = remember(context) {
-            runCatching {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            }.getOrNull().orEmpty()
-        }
-        val whatsNewItems = stringArrayResource(R.array.home_whats_new_items)
-
-        Spacer(modifier = Modifier.height(16.dp))
-        PaletteCard(contentPadding = PaddingValues(0.dp)) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = stringResource(R.string.home_whats_new_tag),
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                    if (appVersion.isNotBlank()) {
-                        Text(
-                            text = stringResource(R.string.home_whats_new_version, appVersion),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    whatsNewItems.forEach { line ->
-                        Text(
-                            text = line,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-
         Spacer(modifier = Modifier.height(16.dp))
         PaletteCard(contentPadding = PaddingValues(0.dp)) {
             Column(
@@ -385,12 +409,60 @@ fun MainScreen(
             }
         }
     }
+
+    if (showChangelogDialog) {
+        AlertDialog(
+            onDismissRequest = { showChangelogDialog = false },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.home_changelog_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (appVersion.isNotBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = stringResource(R.string.home_whats_new_version, appVersion),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    whatsNewItems.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showChangelogDialog = false }) {
+                    Text(stringResource(R.string.settings_all_files_warn_ok))
+                }
+            }
+        )
+    }
 }
 
 @Composable
-private fun ServiceStatusPill(
+private fun ServiceStatusTogglePill(
     isRunning: Boolean,
-    text: String
+    text: String,
+    onToggle: (Boolean) -> Unit
 ) {
     val dotColor by animateColorAsState(
         targetValue = if (isRunning) {
@@ -403,12 +475,21 @@ private fun ServiceStatusPill(
     )
     val pillBg by animateColorAsState(
         targetValue = if (isRunning) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.68f)
         } else {
             MaterialTheme.colorScheme.surface
         },
         animationSpec = tween(250),
         label = "statusPillBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isRunning) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+        },
+        animationSpec = tween(250),
+        label = "statusBorderColor"
     )
     val infiniteTransition = rememberInfiniteTransition(label = "statusPulse")
     val pulseScale by infiniteTransition.animateFloat(
@@ -431,11 +512,13 @@ private fun ServiceStatusPill(
     )
 
     Surface(
+        onClick = { onToggle(!isRunning) },
         shape = CircleShape,
-        color = pillBg
+        color = pillBg,
+        border = BorderStroke(1.dp, borderColor)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -466,14 +549,39 @@ private fun ServiceStatusPill(
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
                 color = if (isRunning) {
                     MaterialTheme.colorScheme.onPrimaryContainer
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 }
             )
+            Switch(
+                checked = isRunning,
+                onCheckedChange = onToggle,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = 0.80f
+                    scaleY = 0.80f
+                }
+            )
         }
     }
+}
+
+private fun startDaylitServices(context: Context) {
+    val intent = Intent(context, BackgroundService::class.java)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.startForegroundService(intent)
+    } else {
+        context.startService(intent)
+    }
+}
+
+private fun stopDaylitServices(context: Context) {
+    listOf(
+        BackgroundService::class.java,
+        FloatingWindowService::class.java
+    ).forEach { context.stopService(Intent(context, it)) }
 }
 
 @Composable
