@@ -337,7 +337,7 @@ fun MainScreen(
         val galleryInteraction = remember { MutableInteractionSource() }
         FilledTonalButton(
             onClick = {
-                if (PermissionHelper.hasPhotoPermission(context)) {
+                if (PermissionHelper.hasStoragePermission(context)) {
                     context.startActivity(GalleryBrowserActivity.createAlbumListIntent(context))
                 } else {
                     onRequestPermissions()
