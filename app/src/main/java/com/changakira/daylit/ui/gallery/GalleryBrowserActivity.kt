@@ -226,7 +226,7 @@ internal fun computeSmoothLocateSteppingStone(
 
 /**
  * 长按滑动批量选择范围计算：
- * 以长按起点的 [baseSelected] 快照为基准，将 [startIndex..endIndex] 区间统一设为选中（selectMode=true）
+ * 以长按起点的 [baseSelected] 快照为基准，将 `startIndex..endIndex` 区间统一设为选中（selectMode=true）
  * 或取消选中（selectMode=false）；手指回拖时越过范围会自动恢复原状。
  */
 internal fun computeDragSelectionRange(
