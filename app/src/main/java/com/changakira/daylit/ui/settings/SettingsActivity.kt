@@ -109,9 +109,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val SESSION_PRESETS = listOf(1, 3, 5, 10, 15, 20)
-private val NEARBY_PRESETS = listOf(1, 5, 10, 15, 20, 30)
-
 private enum class DndPickerTarget { START, END }
 
 @StringRes
