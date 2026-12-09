@@ -7,6 +7,7 @@ import com.changakira.daylit.ui.floating.dampedImagePullOffset
 import com.changakira.daylit.ui.floating.isStrictDoubleTap
 import com.changakira.daylit.ui.floating.shouldDismissFromImagePull
 import com.changakira.daylit.ui.gallery.GalleryDestination
+import com.changakira.daylit.ui.gallery.computeDragSelectionRange
 import com.changakira.daylit.ui.gallery.computeGridScrollAnchor
 import com.changakira.daylit.ui.gallery.computeSmoothLocateSteppingStone
 import com.changakira.daylit.ui.gallery.formatPhotoFileSize
@@ -207,5 +208,33 @@ class GalleryAndDoubleTapTest {
         assertEquals("512 B", formatPhotoFileSize(512L))
         assertEquals("2.0 KB", formatPhotoFileSize(2048L))
         assertEquals("1.50 MB", formatPhotoFileSize(1572864L))
+    }
+
+    @Test
+    fun dragSelectionRange_selectsForwardBackwardAndRevertsOnRetreat() {
+        val uris = (0..5).map { "content://media/external/images/media/$it" }
+        val base = setOf(uris[0])
+
+        // 从 2 拖到 4 -> 选中 2,3,4 并保留原有 0
+        val forward = computeDragSelectionRange(base, uris, startIndex = 2, endIndex = 4, selectMode = true)
+        assertEquals(setOf(uris[0], uris[2], uris[3], uris[4]), forward)
+
+        // 手指回缩到 3 -> 4 自动取消，仅保留 0,2,3
+        val retreat = computeDragSelectionRange(base, uris, startIndex = 2, endIndex = 3, selectMode = true)
+        assertEquals(setOf(uris[0], uris[2], uris[3]), retreat)
+
+        // 反向从 4 拖到 1 -> 选中 1..4
+        val backward = computeDragSelectionRange(emptySet(), uris, startIndex = 4, endIndex = 1, selectMode = true)
+        assertEquals(setOf(uris[1], uris[2], uris[3], uris[4]), backward)
+
+        // 取消选中模式：从 1 拖到 3 -> 从原集合中移除 1,2,3
+        val deselect = computeDragSelectionRange(
+            baseSelected = setOf(uris[0], uris[1], uris[2], uris[3], uris[4]),
+            uris = uris,
+            startIndex = 1,
+            endIndex = 3,
+            selectMode = false
+        )
+        assertEquals(setOf(uris[0], uris[4]), deselect)
     }
 }

@@ -1,6 +1,7 @@
 package com.changakira.daylit.ui.gallery
 
 import android.app.Activity
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -33,17 +34,17 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,14 +73,12 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -99,6 +98,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -120,6 +120,7 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -142,6 +143,7 @@ import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.session.SessionPreloader
+import com.changakira.daylit.ui.components.CompactAlbumSearchBar
 import com.changakira.daylit.ui.floating.MoveAlbumPickerOverlay
 import com.changakira.daylit.ui.floating.STRICT_DOUBLE_TAP_MAX_GAP_MS
 import com.changakira.daylit.ui.floating.STRICT_DOUBLE_TAP_MAX_PRESS_MS
@@ -181,7 +183,7 @@ internal sealed class GalleryDestination {
  * - 大图查看（PhotoViewer） -> 返回到所在相册网格（AlbumGrid）；若仍处于最初长按定位的原相册且原照片尚未被删/移走，
  *   「当前」高亮恒定锚定在最初长按打开的那一张（originUri），不会随大图页翻看而漂移。
  * - 所在相册网格（AlbumGrid） -> 返回到全部相册列表（AlbumList）。
- * - 全部相册列表（AlbumList） -> 返回 null，关闭独立任务栈并直接回到用户原本使用的应用。
+ * - 全部相册列表（AlbumList） -> 返回 null，关闭独立任务栈并回到原应用或首页。
  */
 internal fun galleryPopDestination(
     current: GalleryDestination,
@@ -222,6 +224,31 @@ internal fun computeSmoothLocateSteppingStone(
     }
 }
 
+/**
+ * 长按滑动批量选择范围计算：
+ * 以长按起点的 [baseSelected] 快照为基准，将 [startIndex..endIndex] 区间统一设为选中（selectMode=true）
+ * 或取消选中（selectMode=false）；手指回拖时越过范围会自动恢复原状。
+ */
+internal fun computeDragSelectionRange(
+    baseSelected: Set<String>,
+    uris: List<String>,
+    startIndex: Int,
+    endIndex: Int,
+    selectMode: Boolean
+): Set<String> {
+    if (uris.isEmpty()) return baseSelected
+    val safeStart = startIndex.coerceIn(0, uris.lastIndex)
+    val safeEnd = endIndex.coerceIn(0, uris.lastIndex)
+    val low = minOf(safeStart, safeEnd)
+    val high = maxOf(safeStart, safeEnd)
+    val rangeUris = uris.subList(low, high + 1)
+    return if (selectMode) {
+        baseSelected + rangeUris
+    } else {
+        baseSelected - rangeUris.toSet()
+    }
+}
+
 private suspend fun LazyGridState.smoothLocateTo(
     targetAnchor: Int,
     maxAnimatedItems: Int,
@@ -244,6 +271,15 @@ private suspend fun LazyGridState.smoothLocateTo(
     }
 }
 
+private fun LazyGridState.findItemIndexAt(position: Offset): Int? {
+    val x = position.x.roundToInt()
+    val y = position.y.roundToInt()
+    return layoutInfo.visibleItemsInfo.firstOrNull { item ->
+        x in item.offset.x..(item.offset.x + item.size.width) &&
+            y in item.offset.y..(item.offset.y + item.size.height)
+    }?.index
+}
+
 internal fun formatPhotoFileSize(bytes: Long): String {
     if (bytes <= 0L) return ""
     return when {
@@ -252,6 +288,9 @@ internal fun formatPhotoFileSize(bytes: Long): String {
         else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
     }
 }
+
+private fun parseMediaIdOrNull(uri: String): Long? =
+    runCatching { ContentUris.parseId(Uri.parse(uri)) }.getOrNull()?.takeIf { it >= 0L }
 
 // 精简自定义 Material 矢量图标，避免引入庞大的 material-icons-extended 依赖
 private val LocatePinIcon: ImageVector by lazy {
@@ -353,13 +392,13 @@ private val MoveFolderIcon: ImageVector by lazy {
 }
 
 /**
- * 轻量独立相册浏览层（独立任务栈 taskAffinity="com.changakira.daylit.gallery"）：
- * 支持大图查看（缩放/分享/信息/移动/删除/一键跳转系统相册）、所在相册网格（平滑定位高亮原图、快速滚动条、长按多选移动/删除）、
- * 全部相册列表（紧凑搜索、记忆滚动位置、原相册定位与跳动动画、快速滚动条），退出后直接返回用户此前正在使用的应用。
+ * 轻量独立相册浏览层（独立任务栈 taskAffinity="com.changakira.daylit.gallery"，在系统后台多任务窗口正常可见）：
+ * 支持从长按定位直达单图（完整三层返回栈与高亮定位），也支持从应用首页直接进入全部相册浏览。
  */
 class GalleryBrowserActivity : ComponentActivity() {
     companion object {
         private const val TAG = "GalleryBrowserActivity"
+        private const val EXTRA_START_ALBUM_LIST = "extra_start_album_list"
         private const val EXTRA_PHOTO_URI = "extra_photo_uri"
         private const val EXTRA_ALBUM_NAME = "extra_album_name"
         private const val EXTRA_BUCKET_ID = "extra_bucket_id"
@@ -372,6 +411,7 @@ class GalleryBrowserActivity : ComponentActivity() {
 
         fun createIntent(context: Context, photoInfo: PhotoInfo): Intent {
             return Intent(context, GalleryBrowserActivity::class.java).apply {
+                putExtra(EXTRA_START_ALBUM_LIST, false)
                 putExtra(EXTRA_PHOTO_URI, photoInfo.uri)
                 putExtra(EXTRA_ALBUM_NAME, photoInfo.albumName)
                 putExtra(EXTRA_BUCKET_ID, photoInfo.bucketId)
@@ -381,6 +421,14 @@ class GalleryBrowserActivity : ComponentActivity() {
                 putExtra(EXTRA_FILE_SIZE, photoInfo.size)
                 putExtra(EXTRA_WIDTH, photoInfo.width)
                 putExtra(EXTRA_HEIGHT, photoInfo.height)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            }
+        }
+
+        /** 从应用首页直接进入全部相册页：无定位锚点、禁用定位按钮，且保持独立任务栈以便在多任务窗口可见。 */
+        fun createAlbumListIntent(context: Context): Intent {
+            return Intent(context, GalleryBrowserActivity::class.java).apply {
+                putExtra(EXTRA_START_ALBUM_LIST, true)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             }
         }
@@ -414,25 +462,30 @@ class GalleryBrowserActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        val startAlbumList = intent.getBooleanExtra(EXTRA_START_ALBUM_LIST, false)
         val uri = intent.getStringExtra(EXTRA_PHOTO_URI).orEmpty()
-        if (uri.isBlank()) {
-            finishAndRemoveTask()
-            return
-        }
 
-        val added = intent.getLongExtra(EXTRA_DATE_ADDED, 0L)
-        val initialPhoto = PhotoInfo(
-            uri = uri,
-            albumName = intent.getStringExtra(EXTRA_ALBUM_NAME).orEmpty()
-                .ifBlank { getString(R.string.album_unknown) },
-            dateAdded = added,
-            dateModified = intent.getLongExtra(EXTRA_DATE_MODIFIED, added),
-            size = intent.getLongExtra(EXTRA_FILE_SIZE, 0L),
-            width = intent.getIntExtra(EXTRA_WIDTH, 0),
-            height = intent.getIntExtra(EXTRA_HEIGHT, 0),
-            displayName = intent.getStringExtra(EXTRA_DISPLAY_NAME).orEmpty(),
-            bucketId = intent.getLongExtra(EXTRA_BUCKET_ID, -1L)
-        )
+        val initialPhoto: PhotoInfo? = if (startAlbumList) {
+            null
+        } else {
+            if (uri.isBlank()) {
+                finishAndRemoveTask()
+                return
+            }
+            val added = intent.getLongExtra(EXTRA_DATE_ADDED, 0L)
+            PhotoInfo(
+                uri = uri,
+                albumName = intent.getStringExtra(EXTRA_ALBUM_NAME).orEmpty()
+                    .ifBlank { getString(R.string.album_unknown) },
+                dateAdded = added,
+                dateModified = intent.getLongExtra(EXTRA_DATE_MODIFIED, added),
+                size = intent.getLongExtra(EXTRA_FILE_SIZE, 0L),
+                width = intent.getIntExtra(EXTRA_WIDTH, 0),
+                height = intent.getIntExtra(EXTRA_HEIGHT, 0),
+                displayName = intent.getStringExtra(EXTRA_DISPLAY_NAME).orEmpty(),
+                bucketId = intent.getLongExtra(EXTRA_BUCKET_ID, -1L)
+            )
+        }
 
         setContent {
             PHOTOSMANAGERTheme {
@@ -456,16 +509,17 @@ private fun isSameAlbum(
     bucketB: Long,
     nameB: String
 ): Boolean {
+    if (nameB.isBlank() && (bucketB == 0L || bucketB == -1L)) return false
     return if (bucketA != 0L && bucketA != -1L && bucketB != 0L && bucketB != -1L) {
         bucketA == bucketB
     } else {
-        nameA == nameB
+        nameA.isNotBlank() && nameA == nameB
     }
 }
 
 @Composable
 private fun GalleryBrowserScreen(
-    originPhoto: PhotoInfo,
+    originPhoto: PhotoInfo?,
     requestIntentSender: suspend (android.content.IntentSender) -> Boolean,
     onExitToPreviousApp: () -> Unit
 ) {
@@ -478,16 +532,20 @@ private fun GalleryBrowserScreen(
 
     var destination by remember {
         mutableStateOf<GalleryDestination>(
-            GalleryDestination.PhotoViewer(
-                bucketId = originPhoto.bucketId,
-                albumName = originPhoto.albumName,
-                initialUri = originPhoto.uri
-            )
+            if (originPhoto != null) {
+                GalleryDestination.PhotoViewer(
+                    bucketId = originPhoto.bucketId,
+                    albumName = originPhoto.albumName,
+                    initialUri = originPhoto.uri
+                )
+            } else {
+                GalleryDestination.AlbumList
+            }
         )
     }
 
-    // 最初长按打开的那张照片是否仍存在于原相册中（删除或移出后立刻取消高亮并禁用定位按钮）
-    var originAvailable by remember { mutableStateOf(true) }
+    // 最初长按打开的那张照片是否仍存在于原相册中（首页直接进入或原图被删/移出时为 false）
+    var originAvailable by remember { mutableStateOf(originPhoto != null) }
 
     val albumPhotosCache = remember { mutableStateMapOf<String, List<PhotoInfo>>() }
     var loadingAlbumKey by remember { mutableStateOf<String?>(null) }
@@ -495,10 +553,13 @@ private fun GalleryBrowserScreen(
     var allAlbums by remember { mutableStateOf<List<PhotoRepository.GalleryAlbumSummary>>(emptyList()) }
     var isAlbumsLoaded by remember { mutableStateOf(false) }
 
-    // 记忆「全部相册」的滚动位置与搜索词：从单个相册返回时停留在上次离开的位置
+    // 记忆「全部相册」以及每个「单个相册网格」的滚动状态：
+    // 只有首次从长按定位退回原相册时自动定位并跳动；此后翻动后进入大图再返回均保持上次滚动位置
     val albumListGridState = rememberLazyGridState()
     var albumListSearchQuery by remember { mutableStateOf("") }
-    var hasInitializedAlbumList by remember { mutableStateOf(false) }
+    var hasInitializedAlbumList by remember { mutableStateOf(originPhoto == null) }
+    val albumGridStates = remember { mutableMapOf<String, LazyGridState>() }
+    val initializedAlbumGridKeys = remember { mutableSetOf<String>() }
 
     // 删除确认弹窗（仅在无感删除开启或 Android 10 及以下无需系统删除窗时给出二次确认）
     var confirmDirectDeleteTargets by remember { mutableStateOf<List<PhotoInfo>?>(null) }
@@ -525,10 +586,16 @@ private fun GalleryBrowserScreen(
             loadingAlbumKey = key
             val loaded = photoRepository.getAlbumPhotos(bucketId, albumName)
             albumPhotosCache[key] = loaded
-            if (isSameAlbum(bucketId, albumName, originPhoto.bucketId, originPhoto.albumName) &&
-                loaded.none { it.uri == originPhoto.uri }
+            if (originPhoto != null &&
+                isSameAlbum(bucketId, albumName, originPhoto.bucketId, originPhoto.albumName)
             ) {
-                originAvailable = false
+                val originId = parseMediaIdOrNull(originPhoto.uri)
+                val stillExists = loaded.any {
+                    it.uri == originPhoto.uri || (originId != null && parseMediaIdOrNull(it.uri) == originId)
+                }
+                if (!stillExists) {
+                    originAvailable = false
+                }
             }
             if (loadingAlbumKey == key) {
                 loadingAlbumKey = null
@@ -545,42 +612,67 @@ private fun GalleryBrowserScreen(
 
     suspend fun recordHandledAndNotify(count: Int) {
         if (count <= 0) return
-        val milestone = preferencesRepository.addHandledPhotos(count)
-        if (milestone != null) {
+        val after = preferencesRepository.addHandledPhotos(count)
+        PreferencesRepository.deletedMilestone(after - count, after)?.let { milestone ->
             NotificationHelper.showDeletedMilestone(context, milestone)
         }
     }
 
-    fun applyLocalRemoval(albumBucketId: Long, albumName: String, removedUris: Set<String>) {
+    fun applyLocalRemoval(removedUris: Set<String>) {
         if (removedUris.isEmpty()) return
         SessionPreloader.markMediaDirty()
-        val key = albumCacheKey(albumBucketId, albumName)
-        val remaining = albumPhotosCache[key]?.filterNot { it.uri in removedUris }
-        if (remaining != null) {
-            albumPhotosCache[key] = remaining
+
+        val removedIds = removedUris.mapNotNull { parseMediaIdOrNull(it) }.toSet()
+        fun matchesRemoved(uri: String): Boolean {
+            if (uri in removedUris) return true
+            val id = parseMediaIdOrNull(uri)
+            return id != null && id in removedIds
         }
+
+        // 同步清理内存缩略图缓存，避免残留已删图片
+        context.imageLoader.memoryCache?.let { mem ->
+            removedUris.forEach { uri ->
+                mem.remove(MemoryCache.Key("thumb_$uri"))
+                mem.remove(MemoryCache.Key("cover_$uri"))
+                mem.remove(MemoryCache.Key(uri))
+            }
+        }
+
+        // 遍历全部已加载相册缓存统一剔除，彻底规避 bucketId 键名不一致导致的未刷新问题
+        for (cacheKey in albumPhotosCache.keys.toList()) {
+            val currentList = albumPhotosCache[cacheKey] ?: continue
+            val filtered = currentList.filterNot { matchesRemoved(it.uri) }
+            if (filtered.size != currentList.size) {
+                albumPhotosCache[cacheKey] = filtered
+            }
+        }
+
         // 删除或移走「当前」原始照片时，立即取消原图高亮与定位入口
-        if (originPhoto.uri in removedUris) {
+        if (originPhoto != null && matchesRemoved(originPhoto.uri)) {
             originAvailable = false
             val cur = destination
-            if (cur is GalleryDestination.AlbumGrid && cur.highlightUri == originPhoto.uri) {
+            if (cur is GalleryDestination.AlbumGrid && cur.highlightUri != null && matchesRemoved(cur.highlightUri)) {
                 destination = cur.copy(highlightUri = null)
             }
         }
+
         // 若当前大图页删空了整个相册，顺滑回退到所在相册网格
         val cur = destination
-        if (cur is GalleryDestination.PhotoViewer &&
-            isSameAlbum(cur.bucketId, cur.albumName, albumBucketId, albumName) &&
-            remaining != null &&
-            remaining.isEmpty()
-        ) {
-            val isOrigin = isSameAlbum(cur.bucketId, cur.albumName, originPhoto.bucketId, originPhoto.albumName)
-            destination = GalleryDestination.AlbumGrid(
-                bucketId = cur.bucketId,
-                albumName = cur.albumName,
-                highlightUri = if (originAvailable && isOrigin) originPhoto.uri else null
-            )
+        if (cur is GalleryDestination.PhotoViewer) {
+            val curKey = albumCacheKey(cur.bucketId, cur.albumName)
+            val remaining = albumPhotosCache[curKey]
+            val noFallback = originPhoto == null || !originAvailable || matchesRemoved(cur.initialUri)
+            if ((remaining != null && remaining.isEmpty()) || (remaining == null && noFallback)) {
+                val isOrigin = originPhoto != null &&
+                    isSameAlbum(cur.bucketId, cur.albumName, originPhoto.bucketId, originPhoto.albumName)
+                destination = GalleryDestination.AlbumGrid(
+                    bucketId = cur.bucketId,
+                    albumName = cur.albumName,
+                    highlightUri = if (originAvailable && isOrigin) originPhoto?.uri else null
+                )
+            }
         }
+
         // 标记相册汇总需刷新（返回全部相册时会重新拉取最新张数与封面）
         isAlbumsLoaded = false
         selectionResetToken++
@@ -589,19 +681,20 @@ private fun GalleryBrowserScreen(
     fun executeDirectDelete(targets: List<PhotoInfo>) {
         if (targets.isEmpty() || isMutating) return
         isMutating = true
-        val albumBucketId = targets.first().bucketId
-        val albumName = targets.first().albumName
         scope.launch {
             try {
+                val uris = targets.map { it.uri }
                 val removedUris = mutableSetOf<String>()
                 for (photo in targets) {
                     if (photoRepository.deletePhoto(photo.uri)) {
                         removedUris.add(photo.uri)
                     }
                 }
+                // 与 MediaStore 二次核对：即使部分 ROM 返回 0 但文件已删除，也立即同步释放界面
+                removedUris.addAll(photoRepository.filterGoneUris(uris))
                 if (removedUris.isNotEmpty()) {
                     recordHandledAndNotify(removedUris.size)
-                    applyLocalRemoval(albumBucketId, albumName, removedUris)
+                    applyLocalRemoval(removedUris)
                     Toast.makeText(
                         context.applicationContext,
                         context.getString(R.string.gallery_toast_deleted, removedUris.size),
@@ -622,8 +715,6 @@ private fun GalleryBrowserScreen(
             !PermissionHelper.canDeleteWithoutConfirm(context)
         if (needsSystemConfirm) {
             isMutating = true
-            val albumBucketId = targets.first().bucketId
-            val albumName = targets.first().albumName
             scope.launch {
                 try {
                     val uris = targets.map { it.uri }
@@ -633,16 +724,25 @@ private fun GalleryBrowserScreen(
                     )
                     val approved = requestIntentSender(deleteRequest.intentSender)
                     if (approved) {
-                        val goneCount = photoRepository.countGonePhotos(uris)
-                        if (goneCount > 0) {
-                            recordHandledAndNotify(goneCount)
-                            applyLocalRemoval(albumBucketId, albumName, uris.toSet())
-                            Toast.makeText(
-                                context.applicationContext,
-                                context.getString(R.string.gallery_toast_deleted, goneCount),
-                                Toast.LENGTH_SHORT
-                            ).show()
+                        var goneUris = photoRepository.filterGoneUris(uris)
+                        if (goneUris.size < uris.size) {
+                            for (u in uris) {
+                                if (u !in goneUris) {
+                                    photoRepository.deletePhoto(u)
+                                }
+                            }
+                            delay(80L)
+                            goneUris = photoRepository.filterGoneUris(uris)
                         }
+                        // 用户已在系统删除窗点击确认：若因 ROM 索引延迟暂未查到消失，仍按已删立即更新视图
+                        val effectiveRemoved = if (goneUris.isNotEmpty()) goneUris else uris.toSet()
+                        recordHandledAndNotify(effectiveRemoved.size)
+                        applyLocalRemoval(effectiveRemoved)
+                        Toast.makeText(
+                            context.applicationContext,
+                            context.getString(R.string.gallery_toast_deleted, effectiveRemoved.size),
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 } catch (e: Exception) {
                     Log.e("GalleryBrowser", "系统删除授权失败", e)
@@ -680,8 +780,6 @@ private fun GalleryBrowserScreen(
 
     fun executeMoveToTarget(targets: List<PhotoInfo>, target: MoveTarget) {
         if (targets.isEmpty() || isMutating) return
-        val sourceBucketId = targets.first().bucketId
-        val sourceAlbumName = targets.first().albumName
         pendingMovePhotos = null
         isMutating = true
         scope.launch {
@@ -721,7 +819,7 @@ private fun GalleryBrowserScreen(
                 if (movedUris.isNotEmpty()) {
                     recordHandledAndNotify(movedUris.size)
                     albumPhotosCache.remove(albumCacheKey(target.bucketId, target.albumName))
-                    applyLocalRemoval(sourceBucketId, sourceAlbumName, movedUris)
+                    applyLocalRemoval(movedUris)
                     val msg = if (failedCount > 0) {
                         context.getString(R.string.confirm_toast_moved_partial, movedUris.size, failedCount)
                     } else {
@@ -749,13 +847,13 @@ private fun GalleryBrowserScreen(
             return
         }
         val cur = destination
-        val isOriginAlbum = when (cur) {
+        val isOriginAlbum = originPhoto != null && when (cur) {
             is GalleryDestination.PhotoViewer -> isSameAlbum(cur.bucketId, cur.albumName, originPhoto.bucketId, originPhoto.albumName)
             else -> false
         }
         val prev = galleryPopDestination(
             current = cur,
-            originUri = if (isOriginAlbum) originPhoto.uri else null,
+            originUri = if (isOriginAlbum) originPhoto?.uri else null,
             originAvailable = originAvailable && isOriginAlbum
         )
         if (prev != null) {
@@ -781,7 +879,11 @@ private fun GalleryBrowserScreen(
                 is GalleryDestination.PhotoViewer -> {
                     val key = albumCacheKey(dest.bucketId, dest.albumName)
                     val cachedPhotos = albumPhotosCache[key].orEmpty()
-                    val fallbackPhoto = if (dest.initialUri == originPhoto.uri && originAvailable) originPhoto else null
+                    val fallbackPhoto = if (
+                        originPhoto != null &&
+                        dest.initialUri == originPhoto.uri &&
+                        originAvailable
+                    ) originPhoto else null
                     GalleryPhotoViewerLayer(
                         albumName = dest.albumName,
                         initialUri = dest.initialUri,
@@ -789,7 +891,6 @@ private fun GalleryBrowserScreen(
                         fallbackPhoto = fallbackPhoto,
                         isMutating = isMutating,
                         onBackToGrid = { handleBack() },
-                        onCloseAll = onExitToPreviousApp,
                         onOpenInSystemGallery = { photo ->
                             PhotoLocator.openPhotoInSystemGallery(context, photo)
                         },
@@ -803,19 +904,24 @@ private fun GalleryBrowserScreen(
                     val key = albumCacheKey(dest.bucketId, dest.albumName)
                     val photos = albumPhotosCache[key].orEmpty()
                     val isLoading = loadingAlbumKey == key && photos.isEmpty()
-                    val isOriginAlbum = isSameAlbum(
+                    val isOriginAlbum = originPhoto != null && isSameAlbum(
                         dest.bucketId, dest.albumName,
                         originPhoto.bucketId, originPhoto.albumName
                     )
                     val activeHighlightUri = if (originAvailable && isOriginAlbum) {
-                        originPhoto.uri
+                        originPhoto?.uri
                     } else {
                         null
                     }
+                    val rememberedGridState = albumGridStates.getOrPut(key) { LazyGridState() }
                     GalleryAlbumGridLayer(
+                        albumKey = key,
                         albumName = dest.albumName,
                         photos = photos,
                         isLoading = isLoading,
+                        gridState = rememberedGridState,
+                        hasInitializedLocation = key in initializedAlbumGridKeys,
+                        onMarkLocationInitialized = { initializedAlbumGridKeys.add(key) },
                         highlightUri = activeHighlightUri,
                         selectionResetToken = selectionResetToken,
                         isMutating = isMutating,
@@ -828,8 +934,7 @@ private fun GalleryBrowserScreen(
                         },
                         onMoveSelected = { selected -> openMovePickerFor(selected) },
                         onDeleteSelected = { selected -> requestDeletePhotos(selected) },
-                        onBackToAlbums = { destination = GalleryDestination.AlbumList },
-                        onCloseAll = onExitToPreviousApp
+                        onBackToAlbums = { destination = GalleryDestination.AlbumList }
                     )
                 }
 
@@ -842,20 +947,21 @@ private fun GalleryBrowserScreen(
                         onSearchQueryChange = { albumListSearchQuery = it },
                         hasInitializedLocation = hasInitializedAlbumList,
                         onMarkLocationInitialized = { hasInitializedAlbumList = true },
-                        originBucketId = originPhoto.bucketId,
-                        originAlbumName = originPhoto.albumName,
+                        hasOriginAnchor = originPhoto != null,
+                        originBucketId = originPhoto?.bucketId ?: -1L,
+                        originAlbumName = originPhoto?.albumName.orEmpty(),
                         onAlbumClick = { album ->
-                            val isOrigin = isSameAlbum(
+                            val isOrigin = originPhoto != null && isSameAlbum(
                                 album.bucketId, album.name,
                                 originPhoto.bucketId, originPhoto.albumName
                             )
                             destination = GalleryDestination.AlbumGrid(
                                 bucketId = album.bucketId,
                                 albumName = album.name,
-                                highlightUri = if (originAvailable && isOrigin) originPhoto.uri else null
+                                highlightUri = if (originAvailable && isOrigin) originPhoto?.uri else null
                             )
                         },
-                        onBackExit = onExitToPreviousApp
+                        onCloseExit = onExitToPreviousApp
                     )
                 }
             }
@@ -928,7 +1034,6 @@ private fun GalleryPhotoViewerLayer(
     fallbackPhoto: PhotoInfo?,
     isMutating: Boolean,
     onBackToGrid: () -> Unit,
-    onCloseAll: () -> Unit,
     onOpenInSystemGallery: (PhotoInfo) -> Unit,
     onSharePhoto: (PhotoInfo) -> Unit,
     onMovePhoto: (PhotoInfo) -> Unit,
@@ -970,12 +1075,19 @@ private fun GalleryPhotoViewerLayer(
     var chromeVisible by remember { mutableStateOf(true) }
     var showPhotoInfo by remember { mutableStateOf(false) }
 
-    // 首次全量相册加载完成时一次性无缝锚定到目标页索引；后续删除/移动仅动态收缩当前列表，保持相邻照片顺畅衔接
+    // 首次全量相册加载完成时一次性无缝锚定到目标页索引；删除当前页后列表自动收缩，当前索引立即顺畅展示下一张（末张则前移一张）
     key(albumPhotos.isNotEmpty(), initialUri) {
         val pagerState = rememberPagerState(
             initialPage = initialIndex.coerceIn(0, (displayPhotos.size - 1).coerceAtLeast(0)),
             pageCount = { displayPhotos.size }
         )
+
+        LaunchedEffect(displayPhotos.size) {
+            if (displayPhotos.isNotEmpty() && pagerState.currentPage >= displayPhotos.size) {
+                pagerState.scrollToPage(displayPhotos.lastIndex)
+            }
+        }
+
         val safePage = pagerState.currentPage.coerceIn(0, (displayPhotos.size - 1).coerceAtLeast(0))
         val currentPhoto = displayPhotos[safePage]
 
@@ -1011,7 +1123,7 @@ private fun GalleryPhotoViewerLayer(
                     )
                 }
 
-                // 顶部栏：允许单击图片收起/展开，低饱和度莫奈主题色调，图标化操作
+                // 顶部栏：允许单击图片收起/展开，低饱和度莫奈主题色调，移除右上角关闭按钮
                 androidx.compose.animation.AnimatedVisibility(
                     visible = chromeVisible,
                     enter = fadeIn(tween(170)) + slideInVertically(tween(190)) { -it / 2 },
@@ -1067,20 +1179,13 @@ private fun GalleryPhotoViewerLayer(
                                         tint = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
-                                IconButton(onClick = onCloseAll) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = stringResource(R.string.cd_close),
-                                        tint = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
                             }
                         }
                         HorizontalDivider(thickness = 0.5.dp, color = barDividerColor)
                     }
                 }
 
-                // 右下角竖排三个圆形图标浮钮（信息 / 移动 / 删除），取代冗余底栏
+                // 右下角竖排三个圆形图标浮钮（信息 / 移动 / 删除）
                 androidx.compose.animation.AnimatedVisibility(
                     visible = chromeVisible,
                     enter = fadeIn(tween(170)) + scaleIn(tween(180), initialScale = 0.90f),
@@ -1387,7 +1492,7 @@ private fun ZoomableGalleryPhoto(
                         }
                     } while (event.changes.any { it.pressed })
 
-                    // 严格区分单击（延迟等待双击窗口后再切换顶栏与浮钮）与双击（立即取消单击任务并缩放，零闪烁）
+                    // 严格区分单击（等待双击时间窗后再切换顶栏与浮钮）与双击（立即取消单击任务并缩放，零闪烁）
                     if (!hadMultiTouch && !panUnlocked && maxDrift <= touchSlop) {
                         val isDouble = lastTapUpMs > 0L && isStrictDoubleTap(
                             firstDownMs = lastTapDownMs,
@@ -1471,32 +1576,33 @@ private fun ZoomableGalleryPhoto(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryAlbumGridLayer(
+    albumKey: String,
     albumName: String,
     photos: List<PhotoInfo>,
     isLoading: Boolean,
+    gridState: LazyGridState,
+    hasInitializedLocation: Boolean,
+    onMarkLocationInitialized: () -> Unit,
     highlightUri: String?,
     selectionResetToken: Int,
     isMutating: Boolean,
     onPhotoClick: (PhotoInfo) -> Unit,
     onMoveSelected: (List<PhotoInfo>) -> Unit,
     onDeleteSelected: (List<PhotoInfo>) -> Unit,
-    onBackToAlbums: () -> Unit,
-    onCloseAll: () -> Unit
+    onBackToAlbums: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val highlightIndex = remember(photos, highlightUri) {
         if (highlightUri.isNullOrBlank()) -1 else photos.indexOfFirst { it.uri == highlightUri }
     }
-    val initialAnchor = remember(highlightIndex) {
-        computeGridScrollAnchor(highlightIndex, columns = 4)
-    }
-    val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = initialAnchor)
+    val photoUris = remember(photos) { photos.map { it.uri } }
+    val latestPhotoUris by rememberUpdatedState(photoUris)
 
-    // 定位滚动中 / 快速拖动滚动条时完全暂停新缩略图解码（已命中内存缓存的仍瞬时显示），确保滑动过程丝滑无卡顿
+    // 定位滚动中 / 快速拖动滚动条时完全暂停新缩略图解码（已命中内存缓存的仍瞬时显示）
     var isProgrammaticScrolling by remember { mutableStateOf(false) }
     var isScrollbarDragging by remember { mutableStateOf(false) }
     val suppressDecode by remember {
@@ -1505,20 +1611,29 @@ private fun GalleryAlbumGridLayer(
         }
     }
 
-    // 定位高亮跳动动画触发器：进入网格时若命中原图自动跳动两次；点击定位图标平滑滑到位置后再跳动两次
-    var highlightPulseTrigger by remember { mutableIntStateOf(0) }
-    var hasInitialAligned by remember(albumName) { mutableStateOf(false) }
-    LaunchedEffect(photos.size, highlightIndex) {
-        if (highlightIndex >= 0 && !hasInitialAligned) {
-            hasInitialAligned = true
-            gridState.scrollToItem(computeGridScrollAnchor(highlightIndex, columns = 4))
-            highlightPulseTrigger++
+    // 仅在首次从长按定位退回该相册时自动滚到原照片并跳动两次；之后翻看其他照片再返回保持记忆位置
+    var highlightPulseTrigger by remember(albumKey) { mutableIntStateOf(0) }
+    LaunchedEffect(albumKey, photos.size, highlightIndex, hasInitializedLocation) {
+        if (!hasInitializedLocation && photos.isNotEmpty()) {
+            onMarkLocationInitialized()
+            if (highlightIndex >= 0) {
+                gridState.scrollToItem(computeGridScrollAnchor(highlightIndex, columns = 4))
+                highlightPulseTrigger++
+            }
         }
     }
 
-    // 长按多选模式
-    var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 长按多选 + 滑动快速批量选择状态
+    var selectedUris by remember(albumKey) { mutableStateOf<Set<String>>(emptySet()) }
+    val latestSelectedUris by rememberUpdatedState(selectedUris)
     val inSelectionMode = selectedUris.isNotEmpty()
+
+    var isDragSelecting by remember { mutableStateOf(false) }
+    var dragStartIndex by remember { mutableIntStateOf(-1) }
+    var dragSelectMode by remember { mutableStateOf(true) }
+    var dragBaseSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var dragPointerPos by remember { mutableStateOf(Offset.Zero) }
+    var gridHeightPx by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(selectionResetToken) {
         selectedUris = emptySet()
@@ -1531,6 +1646,37 @@ private fun GalleryAlbumGridLayer(
         }
     }
 
+    // 长按滑选接近网格上下边缘时自动平滑滚动并实时扩展选中区间
+    LaunchedEffect(isDragSelecting) {
+        if (!isDragSelecting) return@LaunchedEffect
+        val edgeZonePx = with(density) { 56.dp.toPx() }
+        val maxStepPx = with(density) { 20.dp.toPx() }
+        while (isDragSelecting) {
+            val y = dragPointerPos.y
+            val h = gridHeightPx
+            val delta = when {
+                h <= 0f -> 0f
+                y < edgeZonePx -> -((edgeZonePx - y) / edgeZonePx).coerceIn(0f, 1f) * maxStepPx
+                y > h - edgeZonePx -> ((y - (h - edgeZonePx)) / edgeZonePx).coerceIn(0f, 1f) * maxStepPx
+                else -> 0f
+            }
+            if (abs(delta) > 0.5f) {
+                gridState.scrollBy(delta)
+                val hit = gridState.findItemIndexAt(dragPointerPos)
+                if (hit != null && dragStartIndex >= 0) {
+                    selectedUris = computeDragSelectionRange(
+                        baseSelected = dragBaseSelected,
+                        uris = latestPhotoUris,
+                        startIndex = dragStartIndex,
+                        endIndex = hit,
+                        selectMode = dragSelectMode
+                    )
+                }
+            }
+            delay(16L)
+        }
+    }
+
     BackHandler(enabled = inSelectionMode) {
         selectedUris = emptySet()
     }
@@ -1540,7 +1686,7 @@ private fun GalleryAlbumGridLayer(
         color = MaterialTheme.colorScheme.background
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 顶部栏：普通模式 / 多选模式平滑切换
+            // 顶部栏：普通模式（移除右上角关闭按钮，仅保留定位图标）/ 多选模式平滑切换
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1598,7 +1744,7 @@ private fun GalleryAlbumGridLayer(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    // 图标化定位按钮：平滑滚动到位（期间跳过中间缩略图解码）并触发「当前」照片跳动两次
+                    // 图标化定位按钮：无定位锚点或原图已删时禁用；可用时平滑滚动到位并触发跳动两次动画
                     IconButton(
                         enabled = highlightIndex >= 0,
                         onClick = {
@@ -1622,12 +1768,6 @@ private fun GalleryAlbumGridLayer(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                             }
-                        )
-                    }
-                    IconButton(onClick = onCloseAll) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.cd_close)
                         )
                     }
                 }
@@ -1656,7 +1796,53 @@ private fun GalleryAlbumGridLayer(
                             state = gridState,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .then(if (inSelectionMode) Modifier else Modifier.navigationBarsPadding()),
+                                .then(if (inSelectionMode) Modifier else Modifier.navigationBarsPadding())
+                                .onSizeChanged { gridHeightPx = it.height.toFloat() }
+                                .pointerInput(albumKey) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { startOffset ->
+                                            val uris = latestPhotoUris
+                                            val hit = gridState.findItemIndexAt(startOffset) ?: return@detectDragGesturesAfterLongPress
+                                            if (hit !in uris.indices) return@detectDragGesturesAfterLongPress
+                                            detentTick(context)
+                                            val base = latestSelectedUris
+                                            val mode = uris[hit] !in base
+                                            dragBaseSelected = base
+                                            dragStartIndex = hit
+                                            dragSelectMode = mode
+                                            dragPointerPos = startOffset
+                                            isDragSelecting = true
+                                            selectedUris = computeDragSelectionRange(
+                                                baseSelected = base,
+                                                uris = uris,
+                                                startIndex = hit,
+                                                endIndex = hit,
+                                                selectMode = mode
+                                            )
+                                        },
+                                        onDrag = { change, _ ->
+                                            if (!isDragSelecting || dragStartIndex < 0) return@detectDragGesturesAfterLongPress
+                                            change.consume()
+                                            dragPointerPos = change.position
+                                            val hit = gridState.findItemIndexAt(change.position) ?: return@detectDragGesturesAfterLongPress
+                                            selectedUris = computeDragSelectionRange(
+                                                baseSelected = dragBaseSelected,
+                                                uris = latestPhotoUris,
+                                                startIndex = dragStartIndex,
+                                                endIndex = hit,
+                                                selectMode = dragSelectMode
+                                            )
+                                        },
+                                        onDragEnd = {
+                                            isDragSelecting = false
+                                            dragStartIndex = -1
+                                        },
+                                        onDragCancel = {
+                                            isDragSelecting = false
+                                            dragStartIndex = -1
+                                        }
+                                    )
+                                },
                             contentPadding = PaddingValues(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -1731,27 +1917,17 @@ private fun GalleryAlbumGridLayer(
                                                 else -> Modifier
                                             }
                                         )
-                                        .combinedClickable(
-                                            onClick = {
-                                                if (inSelectionMode) {
-                                                    selectedUris = if (isSelected) {
-                                                        selectedUris - photo.uri
-                                                    } else {
-                                                        selectedUris + photo.uri
-                                                    }
-                                                } else {
-                                                    onPhotoClick(photo)
-                                                }
-                                            },
-                                            onLongClick = {
-                                                detentTick(context)
+                                        .clickable {
+                                            if (inSelectionMode) {
                                                 selectedUris = if (isSelected) {
                                                     selectedUris - photo.uri
                                                 } else {
                                                     selectedUris + photo.uri
                                                 }
+                                            } else {
+                                                onPhotoClick(photo)
                                             }
-                                        )
+                                        }
                                 ) {
                                     if (allowDecode) {
                                         val thumbRequest = remember(photo.uri, cacheKey, context) {
@@ -1907,10 +2083,11 @@ private fun GalleryAlbumListLayer(
     onSearchQueryChange: (String) -> Unit,
     hasInitializedLocation: Boolean,
     onMarkLocationInitialized: () -> Unit,
+    hasOriginAnchor: Boolean,
     originBucketId: Long,
     originAlbumName: String,
     onAlbumClick: (PhotoRepository.GalleryAlbumSummary) -> Unit,
-    onBackExit: () -> Unit
+    onCloseExit: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1921,11 +2098,13 @@ private fun GalleryAlbumListLayer(
         else albums.filter { it.name.contains(q, ignoreCase = true) }
     }
 
-    val originIndexInAll = remember(albums, originBucketId, originAlbumName) {
-        albums.indexOfFirst { isSameAlbum(it.bucketId, it.name, originBucketId, originAlbumName) }
+    val originIndexInAll = remember(albums, hasOriginAnchor, originBucketId, originAlbumName) {
+        if (!hasOriginAnchor) -1
+        else albums.indexOfFirst { isSameAlbum(it.bucketId, it.name, originBucketId, originAlbumName) }
     }
-    val originIndexInFiltered = remember(filteredAlbums, originBucketId, originAlbumName) {
-        filteredAlbums.indexOfFirst { isSameAlbum(it.bucketId, it.name, originBucketId, originAlbumName) }
+    val originIndexInFiltered = remember(filteredAlbums, hasOriginAnchor, originBucketId, originAlbumName) {
+        if (!hasOriginAnchor) -1
+        else filteredAlbums.indexOfFirst { isSameAlbum(it.bucketId, it.name, originBucketId, originAlbumName) }
     }
 
     var isProgrammaticScrolling by remember { mutableStateOf(false) }
@@ -1938,7 +2117,7 @@ private fun GalleryAlbumListLayer(
 
     var originPulseTrigger by remember { mutableIntStateOf(0) }
 
-    // 仅在首次进入「全部相册」时自动滚到原相册并跳动提示；此后从单个相册返回时完整记忆上次滚动位置
+    // 仅在首次从长按定位退回「全部相册」时自动滚到原相册并跳动提示；此后从单个相册返回时记忆上次滚动位置
     LaunchedEffect(albums.size, hasInitializedLocation) {
         if (!hasInitializedLocation && albums.isNotEmpty()) {
             onMarkLocationInitialized()
@@ -1962,10 +2141,11 @@ private fun GalleryAlbumListLayer(
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBackExit) {
+                // 全部相册页已是顶层：左上角使用叉号关闭按钮，移除右上角冗余关闭按钮
+                IconButton(onClick = onCloseExit) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.cd_back)
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.cd_close)
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
@@ -1983,7 +2163,7 @@ private fun GalleryAlbumListLayer(
                         )
                     }
                 }
-                // 全部相册页右上角原相册定位图标按钮：平滑滚到原相册并播放跳动两次动画
+                // 全部相册页右上角原相册定位图标按钮：无定位锚点时禁用，可用时平滑滚到原相册并跳动两次
                 IconButton(
                     enabled = originIndexInAll >= 0,
                     onClick = {
@@ -2016,76 +2196,13 @@ private fun GalleryAlbumListLayer(
                         }
                     )
                 }
-                IconButton(onClick = onBackExit) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.cd_close)
-                    )
-                }
             }
 
-            // 紧凑轻巧搜索框（高度 40dp）
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                    .height(40.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.album_search_hint),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { onSearchQueryChange("") },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cd_clear_search),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
+            CompactAlbumSearchBar(
+                query = searchQuery,
+                onQueryChange = onSearchQueryChange,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            )
 
             Box(
                 modifier = Modifier
@@ -2119,7 +2236,7 @@ private fun GalleryAlbumListLayer(
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             items(filteredAlbums, key = { "${it.bucketId}_${it.relativePath}" }) { album ->
-                                val isOrigin = isSameAlbum(
+                                val isOrigin = hasOriginAnchor && isSameAlbum(
                                     album.bucketId, album.name,
                                     originBucketId, originAlbumName
                                 )

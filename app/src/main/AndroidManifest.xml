@@ -103,15 +103,14 @@
             android:excludeFromRecents="true"
             android:launchMode="standard" />
 
-        <!-- 独立轻量相册浏览层：与主应用分离任务栈且不出现在最近任务中，
-             大图 -> 所在相册网格 -> 全部相册列表，退出后直接回到用户原本正在使用的应用。 -->
+        <!-- 独立轻量相册浏览层：与主应用分离任务栈，在系统后台多任务窗口中正常保留可见；
+             支持从长按定位直达大图或从首页进入全部相册，关闭后回到原应用或首页。 -->
         <activity
             android:name=".ui.gallery.GalleryBrowserActivity"
             android:exported="false"
             android:label="@string/gallery_title"
             android:theme="@style/Theme.PHOTOSMANAGER"
             android:taskAffinity="com.changakira.daylit.gallery"
-            android:excludeFromRecents="true"
             android:launchMode="standard" />
         
         <!-- 整理界面（亮屏时那一层）。普通服务，不是前台服务：

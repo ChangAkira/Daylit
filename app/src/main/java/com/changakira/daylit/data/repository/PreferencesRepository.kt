@@ -37,7 +37,7 @@ class PreferencesRepository(private val context: Context) {
         const val DEFAULT_DND_START = 22 * 60
         const val DEFAULT_DND_END = 7 * 60
         const val DEFAULT_THEME_PALETTE = "waterlily"
-        const val DELETED_MILESTONE_STEP = 100
+        const val DELETED_MILESTONE_STEP = 50
         const val MAX_RECENT_MOVE_TARGETS = 7
         private const val RECENT_MOVE_DELIMITER = "\n"
 

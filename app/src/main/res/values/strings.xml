@@ -14,6 +14,7 @@
     <string name="main_stopped">未运行</string>
     <string name="home_request_perms">请求权限</string>
     <string name="home_request_perms_done">权限已授予</string>
+    <string name="home_open_gallery">照片查看器</string>
     <string name="home_open_settings">设置</string>
     <string name="home_battery_title">电池优化</string>
     <string name="home_battery_body">请设为「无限制」，避免应用在后台被清理导致亮屏不弹出</string>
@@ -23,9 +24,9 @@
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
-        <item>1. 优化内置相册平滑定位、快速滑动条与大图交互</item>
-        <item>2. 优化弹窗下拉手势手感与长按扫描光效</item>
-        <item>3. 精简首页、主题页与搜索框视觉排版</item>
+        <item>1. 修复单图删除刷新与相册页滚动记忆问题</item>
+        <item>2. 首页新增照片查看器入口，相册支持滑动快选</item>
+        <item>3. 统一搜索框与界面细节，喜报调整为每 50 张</item>
     </string-array>
 
     <string name="settings_title">设置</string>

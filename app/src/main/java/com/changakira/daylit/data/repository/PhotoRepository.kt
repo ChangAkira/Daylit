@@ -957,11 +957,90 @@ class PhotoRepository(private val context: Context) {
                     Log.e(TAG, "MediaStore删除异常: ${e.message}", e)
                 }
             }
+
+            // 兜底：若已授予所有文件访问（无感删除）但 ROM 拒绝 ContentResolver.delete，直接删除物理文件并通知媒体库清理
+            if (PermissionHelper.canDeleteWithoutConfirm(context)) {
+                val filePath = runCatching {
+                    context.contentResolver.query(
+                        photoUri,
+                        arrayOf(MediaStore.Images.Media.DATA),
+                        null,
+                        null,
+                        null
+                    )?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull()
+                if (!filePath.isNullOrBlank()) {
+                    val file = File(filePath)
+                    if (!file.exists() || file.delete()) {
+                        runCatching { context.contentResolver.delete(photoUri, null, null) }
+                        runCatching {
+                            MediaScannerConnection.scanFile(context, arrayOf(filePath), null, null)
+                        }
+                        database.deletedPhotoDao().insert(
+                            com.changakira.daylit.data.model.DeletedPhotoRecord(uri = uri)
+                        )
+                        return@withContext true
+                    }
+                }
+            }
             false
         } catch (e: Exception) {
             Log.e(TAG, "删除照片异常: ${e.message}", e)
             false
         }
+    }
+
+    /**
+     * 返回传入列表中在 MediaStore 里已不存在（或已被移入回收站）的 URI 集合。
+     */
+    suspend fun filterGoneUris(uris: List<String>): Set<String> = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext emptySet()
+        val idToUris = mutableMapOf<Long, MutableList<String>>()
+        val unparsed = mutableSetOf<String>()
+        for (u in uris) {
+            val id = runCatching { ContentUris.parseId(Uri.parse(u)) }.getOrNull()
+            if (id != null && id >= 0L) {
+                idToUris.getOrPut(id) { mutableListOf() }.add(u)
+            } else {
+                unparsed.add(u)
+            }
+        }
+        if (idToUris.isEmpty()) return@withContext unparsed
+        val ids = idToUris.keys.toList()
+        val selection = "${MediaStore.Images.Media._ID} IN (${ids.joinToString(",") { "?" }})"
+        val stillPresentIds = mutableSetOf<Long>()
+        val cols = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            arrayOf(MediaStore.Images.Media._ID, MediaStore.MediaColumns.IS_TRASHED)
+        } else {
+            arrayOf(MediaStore.Images.Media._ID)
+        }
+        context.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            cols,
+            selection,
+            ids.map { it.toString() }.toTypedArray(),
+            null
+        )?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(MediaStore.Images.Media._ID)
+            val trashIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+            } else -1
+            while (cursor.moveToNext()) {
+                val isTrashed = trashIdx >= 0 && cursor.getInt(trashIdx) == 1
+                if (!isTrashed && idIdx >= 0) {
+                    stillPresentIds.add(cursor.getLong(idIdx))
+                }
+            }
+        }
+        val gone = mutableSetOf<String>()
+        for ((id, list) in idToUris) {
+            if (id !in stillPresentIds) {
+                gone.addAll(list)
+            }
+        }
+        gone
     }
 
     suspend fun countGonePhotos(uris: List<String>): Int = withContext(Dispatchers.IO) {

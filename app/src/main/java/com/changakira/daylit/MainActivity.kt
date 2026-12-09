@@ -52,6 +52,7 @@ import com.changakira.daylit.service.FloatingWindowService
 import com.changakira.daylit.ui.components.PaletteCard
 import com.changakira.daylit.ui.components.pressScale
 import com.changakira.daylit.ui.onboarding.OnboardingActivity
+import com.changakira.daylit.ui.gallery.GalleryBrowserActivity
 import com.changakira.daylit.ui.settings.SettingsActivity
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import com.changakira.daylit.util.PermissionHelper
@@ -320,7 +321,7 @@ fun MainScreen(
 
         Spacer(modifier = Modifier.height(28.dp))
 
-        // 与下方「请求权限」「设置」保持完全一致的宽度、高度与圆角，去掉冗余状态点
+        // 首页主操作项统一 50dp 高度与 14dp 圆角，视觉齐整
         ServiceStatusToggleBar(
             isRunning = isServiceEnabled,
             text = if (isServiceEnabled) {
@@ -333,12 +334,33 @@ fun MainScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        val galleryInteraction = remember { MutableInteractionSource() }
+        FilledTonalButton(
+            onClick = {
+                if (PermissionHelper.hasPhotoPermission(context)) {
+                    context.startActivity(GalleryBrowserActivity.createAlbumListIntent(context))
+                } else {
+                    onRequestPermissions()
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .pressScale(galleryInteraction),
+            interactionSource = galleryInteraction,
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Text(stringResource(R.string.home_open_gallery))
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
         val permInteraction = remember { MutableInteractionSource() }
         Button(
             onClick = onRequestPermissions,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(50.dp)
                 .pressScale(permInteraction),
             interactionSource = permInteraction,
             shape = RoundedCornerShape(14.dp),
@@ -359,7 +381,7 @@ fun MainScreen(
             onClick = onOpenSettings,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(50.dp)
                 .pressScale(settingsInteraction),
             interactionSource = settingsInteraction,
             shape = RoundedCornerShape(14.dp)
@@ -451,11 +473,7 @@ fun MainScreen(
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showChangelogDialog = false }) {
-                    Text(stringResource(R.string.settings_all_files_warn_ok))
-                }
-            }
+            confirmButton = {}
         )
     }
 }
@@ -484,20 +502,30 @@ private fun ServiceStatusToggleBar(
         animationSpec = tween(220),
         label = "serviceBarText"
     )
+    val borderColor by animateColorAsState(
+        targetValue = if (isRunning) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+        },
+        animationSpec = tween(220),
+        label = "serviceBarBorder"
+    )
     val shape = RoundedCornerShape(14.dp)
     Surface(
         shape = shape,
         color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(50.dp)
             .clip(shape)
             .clickable { onToggle(!isRunning) }
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 16.dp, end = 10.dp),
+                .padding(start = 18.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -511,8 +539,8 @@ private fun ServiceStatusToggleBar(
                 checked = isRunning,
                 onCheckedChange = onToggle,
                 modifier = Modifier.graphicsLayer {
-                    scaleX = 0.84f
-                    scaleY = 0.84f
+                    scaleX = 0.78f
+                    scaleY = 0.78f
                 }
             )
         }

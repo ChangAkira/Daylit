@@ -119,6 +119,7 @@ import coil.request.ImageRequest
 import coil.size.Dimension
 import coil.size.Size as CoilSize
 import com.changakira.daylit.R
+import com.changakira.daylit.ui.components.CompactAlbumSearchBar
 import com.changakira.daylit.data.model.AlbumInfo
 import com.changakira.daylit.data.model.MoveTarget
 import com.changakira.daylit.data.model.PendingMove
@@ -561,10 +562,10 @@ fun FloatingWindowContent(
                                 }
                             } else if (photos.isNotEmpty()) {
                                 val safeIndex = currentIndex.coerceIn(0, photos.lastIndex)
-                                // 相比顶部把手（48dp / 450dp/s）略严格一点点，既防误触又易触发
-                                val imageDismissThresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
-                                val imageMinFlickPx = remember(density) { with(density) { 26.dp.toPx() } }
-                                val imageFlickVelocityPx = remember(density) { with(density) { 680.dp.toPx() } }
+                                // 相比顶部把手（48dp / 450dp/s）适度严格，既稳定防误触又顺手易关
+                                val imageDismissThresholdPx = remember(density) { with(density) { 82.dp.toPx() } }
+                                val imageMinFlickPx = remember(density) { with(density) { 34.dp.toPx() } }
+                                val imageFlickVelocityPx = remember(density) { with(density) { 820.dp.toPx() } }
                                 val imagePullMaxRefPx = remember(density) { with(density) { 280.dp.toPx() } }
                                 PhotoViewerContent(
                                     photos = photos,
@@ -956,35 +957,10 @@ internal fun MoveAlbumPickerOverlay(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { searchFocused = it.isFocused },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                placeholder = { Text(stringResource(R.string.album_search_hint)) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                trailingIcon = if (searchQuery.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cd_clear_search),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                } else {
-                    null
-                }
+            CompactAlbumSearchBar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                onFocusChanged = { searchFocused = it }
             )
             Spacer(modifier = Modifier.height(8.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
@@ -1634,8 +1610,8 @@ fun PhotoViewerContent(
                                                 val dx = primary.position.x - downPos.x
                                                 val dy = currentScreenY - downPos.y
                                                 if (!pullDismissActive &&
-                                                    dy > touchSlop * 1.15f &&
-                                                    dy > abs(dx) * 1.35f
+                                                    dy > touchSlop * 1.35f &&
+                                                    dy > abs(dx) * 1.55f
                                                 ) {
                                                     pullDismissActive = true
                                                     pullStartScreenY = currentScreenY
@@ -2213,7 +2189,7 @@ internal fun isStrictDoubleTap(
  */
 internal fun dampedImagePullOffset(rawPullPx: Float, maxRefPx: Float): Float {
     if (rawPullPx <= 0f || maxRefPx <= 0f) return 0f
-    return rawPullPx * 0.78f / (1f + rawPullPx / (maxRefPx * 3.8f))
+    return rawPullPx * 0.72f / (1f + rawPullPx / (maxRefPx * 3.2f))
 }
 
 internal fun shouldDismissFromImagePull(
