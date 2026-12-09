@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_sort_now"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/quick_sort_label"
+        android:shortcutLongLabel="@string/quick_sort_long_label">
+        <intent
+            android:action="com.changakira.daylit.action.START_SESSION"
+            android:targetPackage="com.changakira.daylit"
+            android:targetClass="com.changakira.daylit.ui.trigger.TriggerSessionActivity" />
+    </shortcut>
+</shortcuts>

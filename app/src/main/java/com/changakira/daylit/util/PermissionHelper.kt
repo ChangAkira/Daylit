@@ -72,6 +72,66 @@ object PermissionHelper {
             }
         }
     }
+
+    /**
+     * 核心运行权限：读取相册 + 悬浮窗 +（Android 13+）通知权限。
+     * 首页启用服务、设置页「权限授予」状态均统一以此为准。
+     */
+    fun hasAllCorePermissions(context: Context): Boolean =
+        hasStoragePermission(context) &&
+            hasNotificationPermission(context) &&
+            hasOverlayPermission(context)
+
+    /**
+     * 主动唤起整理弹窗所需的最低权限（无需依赖常驻通知）。
+     */
+    fun hasQuickTriggerPermissions(context: Context): Boolean =
+        hasStoragePermission(context) && hasOverlayPermission(context)
+
+    /**
+     * 当前尚未授予的运行时权限列表（供单次请求使用，不再递归重试避免死循环闪退）。
+     */
+    fun missingRuntimePermissions(context: Context): List<String> {
+        val missing = mutableListOf<String>()
+        if (!hasStoragePermission(context)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                missing.add(Manifest.permission.READ_MEDIA_IMAGES)
+            } else {
+                missing.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    missing.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }
+            }
+        }
+        if (!hasNotificationPermission(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            missing.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return missing
+    }
+
+    /**
+     * 打开悬浮窗授权页；个别定制 ROM 缺少带包名 action 时平滑回退到应用详情页。
+     */
+    fun openOverlayPermissionSettings(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val intent = Intent(
+            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            android.net.Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }.onFailure {
+            openAppDetailsSettings(context)
+        }
+    }
+
+    /**
+     * 打开当前应用系统信息页（当运行时权限被选为「不再询问」时引导用户手动开启）。
+     */
+    fun openAppDetailsSettings(context: Context) {
+        val intent = Intent(
+            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.fromParts("package", context.packageName, null)
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
 }
-
-

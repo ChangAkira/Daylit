@@ -15,6 +15,25 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "photos_manager_prefs")
 
+/**
+ * 弹窗页点击「删除」时的视觉反馈样式（按用户约定顺序：见光成尘 -> 褪色沉降 -> 折收吸入，均无震动）。
+ */
+enum class DeleteEffect(val id: String) {
+    DUST("dust"),
+    FADE("fade"),
+    FOLD("fold");
+
+    companion object {
+        val ordered: List<DeleteEffect> = listOf(DUST, FADE, FOLD)
+        val default: DeleteEffect = DUST
+
+        fun fromId(id: String?): DeleteEffect {
+            if (id.isNullOrBlank()) return default
+            return ordered.firstOrNull { it.id == id } ?: default
+        }
+    }
+}
+
 class PreferencesRepository(private val context: Context) {
     companion object {
         private val KEY_PHOTOS_PER_SESSION = intPreferencesKey("photos_per_session")
@@ -31,12 +50,16 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_TOTAL_DELETED = intPreferencesKey("total_deleted_photos")
         private val KEY_RECENT_MOVE_TARGETS = stringPreferencesKey("recent_move_targets")
         private val KEY_LAST_SEEN_CHANGELOG_VERSION = stringPreferencesKey("last_seen_changelog_version")
+        private val KEY_LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
+        private val KEY_DELETE_EFFECT = stringPreferencesKey("delete_effect")
 
         const val DEFAULT_PHOTOS_PER_SESSION = 5
         const val DEFAULT_NEARBY_PHOTOS_COUNT = 10
         const val DEFAULT_DND_START = 22 * 60
         const val DEFAULT_DND_END = 7 * 60
         const val DEFAULT_THEME_PALETTE = "waterlily"
+        const val DEFAULT_LIQUID_GLASS_ENABLED = true
+        val DEFAULT_DELETE_EFFECT = DeleteEffect.default
         const val DELETED_MILESTONE_STEP = 50
         const val MAX_RECENT_MOVE_TARGETS = 7
         private const val RECENT_MOVE_DELIMITER = "\n"
@@ -93,6 +116,14 @@ class PreferencesRepository(private val context: Context) {
 
     val themePaletteId: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[KEY_THEME_PALETTE] ?: DEFAULT_THEME_PALETTE
+    }
+
+    val liquidGlassEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_LIQUID_GLASS_ENABLED] ?: DEFAULT_LIQUID_GLASS_ENABLED
+    }
+
+    val deleteEffect: Flow<DeleteEffect> = context.dataStore.data.map { preferences ->
+        DeleteEffect.fromId(preferences[KEY_DELETE_EFFECT])
     }
 
     val lastSeenChangelogVersion: Flow<String> = context.dataStore.data.map { preferences ->
@@ -209,6 +240,18 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setThemePalette(id: String) {
         context.dataStore.edit { preferences ->
             preferences[KEY_THEME_PALETTE] = id
+        }
+    }
+
+    suspend fun setLiquidGlassEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_LIQUID_GLASS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setDeleteEffect(effect: DeleteEffect) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_DELETE_EFFECT] = effect.id
         }
     }
 

@@ -1,6 +1,5 @@
 package com.changakira.daylit
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -14,12 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -30,6 +24,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -46,18 +41,43 @@ import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.lifecycleScope
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.service.BackgroundService
 import com.changakira.daylit.service.FloatingWindowService
+import com.changakira.daylit.ui.components.LiquidGlass
 import com.changakira.daylit.ui.components.PaletteCard
 import com.changakira.daylit.ui.components.pressScale
-import com.changakira.daylit.ui.onboarding.OnboardingActivity
 import com.changakira.daylit.ui.gallery.GalleryBrowserActivity
+import com.changakira.daylit.ui.onboarding.OnboardingActivity
 import com.changakira.daylit.ui.settings.SettingsActivity
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
+import com.changakira.daylit.ui.theme.ThemeState
 import com.changakira.daylit.util.PermissionHelper
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+/**
+ * 决定首页服务状态栏文案状态：
+ * - 运行中（必须同时满足已开启开关且核心权限齐全）
+ * - 缺少必要权限（提示「请开启必要权限」）
+ * - 权限齐全但服务未开启（提示「整理服务已暂停」）
+ */
+internal enum class HomeServiceStatus {
+    RUNNING,
+    MISSING_PERMISSIONS,
+    STOPPED
+}
+
+internal fun resolveHomeServiceStatus(
+    isServiceEnabled: Boolean,
+    hasAllCorePermissions: Boolean
+): HomeServiceStatus = when {
+    !hasAllCorePermissions -> HomeServiceStatus.MISSING_PERMISSIONS
+    isServiceEnabled -> HomeServiceStatus.RUNNING
+    else -> HomeServiceStatus.STOPPED
+}
 
 class MainActivity : ComponentActivity() {
     private lateinit var preferencesRepository: PreferencesRepository
@@ -67,30 +87,60 @@ class MainActivity : ComponentActivity() {
      */
     private val permissionsGranted = mutableStateOf(false)
     private val batteryOptimizationIgnored = mutableStateOf(true)
+    private val permissionWarningHighlighted = mutableStateOf(false)
 
-    private val requestPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            requestPermissions()
-        }
-    }
+    // 单次请求流程上下文，严禁在结果回调里递归再次发起运行时权限弹窗，彻底杜绝「不再询问」闪退死循环
+    private var pendingEnableServiceAfterPerms = false
+    private var pendingOpenGalleryAfterStorage = false
+    private var hasAttemptedRuntimePrompt = false
 
     private val requestMultiplePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
-        requestPermissions()
+        val stillMissingRuntime = PermissionHelper.missingRuntimePermissions(this)
+        if (pendingOpenGalleryAfterStorage) {
+            pendingOpenGalleryAfterStorage = false
+            if (PermissionHelper.hasStoragePermission(this)) {
+                startActivity(GalleryBrowserActivity.createAlbumListIntent(this))
+            } else {
+                val permanentlyDenied = stillMissingRuntime.any { perm ->
+                    !ActivityCompat.shouldShowRequestPermissionRationale(this, perm)
+                }
+                if (permanentlyDenied) {
+                    PermissionHelper.openAppDetailsSettings(this)
+                }
+            }
+            syncPermissionAndServiceState()
+            return@registerForActivityResult
+        }
+
+        if (stillMissingRuntime.isEmpty()) {
+            // 运行时权限全部就绪后，仅一步检查悬浮窗权限（不递归调用运行时权限）
+            if (!PermissionHelper.hasOverlayPermission(this)) {
+                launchOverlayPermissionOnce()
+            } else {
+                completePendingServiceEnableIfReady()
+            }
+        } else {
+            // 用户拒绝或此前勾选了「不再询问」：不得开启服务，标注「请开启必要权限」
+            pendingEnableServiceAfterPerms = false
+            permissionWarningHighlighted.value = true
+            enforceServiceOffWhenPermissionsMissing()
+        }
+        syncPermissionAndServiceState()
     }
 
     private val requestOverlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        checkAndStartServices()
+        completePendingServiceEnableIfReady()
+        syncPermissionAndServiceState()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         preferencesRepository = PreferencesRepository(this)
+        permissionsGranted.value = PermissionHelper.hasAllCorePermissions(this)
         batteryOptimizationIgnored.value = isIgnoringBatteryOptimizations(this)
         enableEdgeToEdge()
         setContent {
@@ -101,8 +151,12 @@ class MainActivity : ComponentActivity() {
                 ) {
                     MainScreen(
                         hasAllPermissions = permissionsGranted.value,
+                        permissionWarningHighlighted = permissionWarningHighlighted.value,
                         isBatteryOptimizationIgnored = batteryOptimizationIgnored.value,
-                        onRequestPermissions = { requestPermissions() },
+                        onToggleServiceRequest = { targetEnabled ->
+                            handleToggleService(targetEnabled)
+                        },
+                        onOpenGallery = { handleOpenGallery() },
                         onOpenSettings = {
                             startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
                         }
@@ -111,18 +165,18 @@ class MainActivity : ComponentActivity() {
             }
         }
         checkFirstLaunch()
-        checkAndStartServices()
+        syncPermissionAndServiceState()
     }
 
     override fun onResume() {
         super.onResume()
-        permissionsGranted.value = hasAllCorePermissions(this)
         batteryOptimizationIgnored.value = isIgnoringBatteryOptimizations(this)
+        completePendingServiceEnableIfReady()
+        syncPermissionAndServiceState()
     }
 
     private fun checkFirstLaunch() {
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
-        scope.launch {
+        lifecycleScope.launch {
             try {
                 if (preferencesRepository.isFirstLaunch.first()) {
                     // 只要首次自动展示过引导就立即记录，避免跳过或返回键导致反复弹出
@@ -135,86 +189,172 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestPermissions() {
-        val permissionsToRequest = mutableListOf<String>()
+    private fun handleToggleService(targetEnabled: Boolean) {
+        if (!targetEnabled) {
+            pendingEnableServiceAfterPerms = false
+            lifecycleScope.launch {
+                preferencesRepository.setServiceEnabled(false)
+                stopDaylitServices(this@MainActivity)
+            }
+            return
+        }
 
-        if (!PermissionHelper.hasStoragePermission(this)) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                permissionsToRequest.add(Manifest.permission.READ_MEDIA_IMAGES)
+        // 开启服务前先严格检查核心权限：权限齐全立即开启；不足时单次请求权限，绝不提前写入开启状态
+        if (PermissionHelper.hasAllCorePermissions(this)) {
+            permissionWarningHighlighted.value = false
+            permissionsGranted.value = true
+            lifecycleScope.launch {
+                preferencesRepository.setServiceEnabled(true)
+                startDaylitServices(this@MainActivity)
+            }
+            return
+        }
+
+        pendingEnableServiceAfterPerms = true
+        requestCorePermissionsSafely()
+    }
+
+    private fun handleOpenGallery() {
+        if (PermissionHelper.hasStoragePermission(this)) {
+            startActivity(GalleryBrowserActivity.createAlbumListIntent(this))
+            return
+        }
+        val missingStorage = PermissionHelper.missingRuntimePermissions(this).filter { perm ->
+            perm != android.Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (missingStorage.isEmpty()) {
+            PermissionHelper.openAppDetailsSettings(this)
+            return
+        }
+        val permanentlyDenied = hasAttemptedRuntimePrompt && missingStorage.any { perm ->
+            !ActivityCompat.shouldShowRequestPermissionRationale(this, perm)
+        }
+        if (permanentlyDenied) {
+            PermissionHelper.openAppDetailsSettings(this)
+        } else {
+            hasAttemptedRuntimePrompt = true
+            pendingOpenGalleryAfterStorage = true
+            runCatching {
+                requestMultiplePermissionsLauncher.launch(missingStorage.toTypedArray())
+            }.onFailure {
+                pendingOpenGalleryAfterStorage = false
+                PermissionHelper.openAppDetailsSettings(this)
+            }
+        }
+    }
+
+    /**
+     * 安全单次权限请求：
+     * - 若缺少运行时权限：首次弹窗申请；若已被设为「禁止后不再询问」，直接跳转应用系统设置页，不再死循环。
+     * - 若运行时权限齐全但缺悬浮窗：单次跳转悬浮窗授权页。
+     */
+    private fun requestCorePermissionsSafely() {
+        val missingRuntime = PermissionHelper.missingRuntimePermissions(this)
+        if (missingRuntime.isNotEmpty()) {
+            val permanentlyDenied = hasAttemptedRuntimePrompt && missingRuntime.any { perm ->
+                !ActivityCompat.shouldShowRequestPermissionRationale(this, perm)
+            }
+            if (permanentlyDenied) {
+                permissionWarningHighlighted.value = true
+                PermissionHelper.openAppDetailsSettings(this)
             } else {
-                permissionsToRequest.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                    permissionsToRequest.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                hasAttemptedRuntimePrompt = true
+                runCatching {
+                    requestMultiplePermissionsLauncher.launch(missingRuntime.toTypedArray())
+                }.onFailure {
+                    pendingEnableServiceAfterPerms = false
+                    permissionWarningHighlighted.value = true
+                    PermissionHelper.openAppDetailsSettings(this)
                 }
             }
-        }
-
-        if (!PermissionHelper.hasNotificationPermission(this)) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-
-        if (permissionsToRequest.isNotEmpty()) {
-            requestMultiplePermissionsLauncher.launch(permissionsToRequest.toTypedArray())
             return
         }
 
         if (!PermissionHelper.hasOverlayPermission(this)) {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            requestOverlayPermissionLauncher.launch(intent)
+            launchOverlayPermissionOnce()
             return
         }
 
-        permissionsGranted.value = true
-        checkAndStartServices()
+        completePendingServiceEnableIfReady()
     }
 
-    private fun checkAndStartServices() {
-        if (!hasAllCorePermissions(this)) {
-            android.util.Log.d("MainActivity", "权限未完全授予，跳过服务启动")
+    private fun launchOverlayPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            completePendingServiceEnableIfReady()
             return
         }
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        runCatching {
+            requestOverlayPermissionLauncher.launch(intent)
+        }.onFailure {
+            pendingEnableServiceAfterPerms = false
+            permissionWarningHighlighted.value = true
+            PermissionHelper.openAppDetailsSettings(this)
+        }
+    }
 
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
-        scope.launch {
+    private fun completePendingServiceEnableIfReady() {
+        val granted = PermissionHelper.hasAllCorePermissions(this)
+        permissionsGranted.value = granted
+        if (granted) {
+            permissionWarningHighlighted.value = false
+            if (pendingEnableServiceAfterPerms) {
+                pendingEnableServiceAfterPerms = false
+                lifecycleScope.launch {
+                    preferencesRepository.setServiceEnabled(true)
+                    startDaylitServices(this@MainActivity)
+                }
+            }
+        } else if (pendingEnableServiceAfterPerms) {
+            pendingEnableServiceAfterPerms = false
+            permissionWarningHighlighted.value = true
+            enforceServiceOffWhenPermissionsMissing()
+        }
+    }
+
+    private fun enforceServiceOffWhenPermissionsMissing() {
+        lifecycleScope.launch {
+            if (preferencesRepository.isServiceEnabled.first()) {
+                preferencesRepository.setServiceEnabled(false)
+            }
+            stopDaylitServices(this@MainActivity)
+        }
+    }
+
+    private fun syncPermissionAndServiceState() {
+        val granted = PermissionHelper.hasAllCorePermissions(this)
+        permissionsGranted.value = granted
+        lifecycleScope.launch {
             try {
-                if (preferencesRepository.isServiceEnabled.first()) {
-                    startBackgroundService()
+                val enabled = preferencesRepository.isServiceEnabled.first()
+                if (granted) {
+                    permissionWarningHighlighted.value = false
+                    if (enabled) {
+                        startDaylitServices(this@MainActivity)
+                    }
+                } else if (enabled) {
+                    // 系统设置里撤销权限或老版本残留开启状态时，强制回落关闭并停止服务
+                    preferencesRepository.setServiceEnabled(false)
+                    stopDaylitServices(this@MainActivity)
+                    permissionWarningHighlighted.value = true
                 }
             } catch (e: Exception) {
-                android.util.Log.e("MainActivity", "检查服务状态失败", e)
+                android.util.Log.e("MainActivity", "同步权限与服务状态失败", e)
             }
-        }
-    }
-
-    private fun startBackgroundService() {
-        try {
-            val intent = Intent(this, BackgroundService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("MainActivity", "启动后台服务失败", e)
         }
     }
 }
 
-private fun hasAllCorePermissions(context: Context): Boolean =
-    PermissionHelper.hasStoragePermission(context) &&
-        PermissionHelper.hasNotificationPermission(context) &&
-        PermissionHelper.hasOverlayPermission(context)
-
 @Composable
 fun MainScreen(
     hasAllPermissions: Boolean,
+    permissionWarningHighlighted: Boolean,
     isBatteryOptimizationIgnored: Boolean,
-    onRequestPermissions: () -> Unit,
+    onToggleServiceRequest: (Boolean) -> Unit,
+    onOpenGallery: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
@@ -233,23 +373,19 @@ fun MainScreen(
     var showChangelogDialog by remember { mutableStateOf(false) }
     val whatsNewItems = stringArrayResource(R.array.home_whats_new_items)
 
+    val serviceStatus = resolveHomeServiceStatus(
+        isServiceEnabled = isServiceEnabled,
+        hasAllCorePermissions = hasAllPermissions
+    )
+    val effectiveRunning = serviceStatus == HomeServiceStatus.RUNNING
+    val statusText = when (serviceStatus) {
+        HomeServiceStatus.RUNNING -> stringResource(R.string.main_running, photosPerSession)
+        HomeServiceStatus.MISSING_PERMISSIONS -> stringResource(R.string.main_need_permissions)
+        HomeServiceStatus.STOPPED -> stringResource(R.string.main_stopped)
+    }
+
     val scroll = rememberScrollState()
     val centered = scroll.maxValue == 0
-
-    fun toggleService(enabled: Boolean) {
-        scope.launch {
-            preferencesRepository.setServiceEnabled(enabled)
-            if (enabled) {
-                if (hasAllPermissions) {
-                    startDaylitServices(context)
-                } else {
-                    onRequestPermissions()
-                }
-            } else {
-                stopDaylitServices(context)
-            }
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -323,26 +459,17 @@ fun MainScreen(
 
         // 首页主操作项统一 50dp 高度与 14dp 圆角，视觉齐整
         ServiceStatusToggleBar(
-            isRunning = isServiceEnabled,
-            text = if (isServiceEnabled) {
-                stringResource(R.string.main_running, photosPerSession)
-            } else {
-                stringResource(R.string.main_stopped)
-            },
-            onToggle = { toggleService(it) }
+            isRunning = effectiveRunning,
+            isWarning = serviceStatus == HomeServiceStatus.MISSING_PERMISSIONS && permissionWarningHighlighted,
+            text = statusText,
+            onToggle = onToggleServiceRequest
         )
 
         Spacer(modifier = Modifier.height(12.dp))
 
         val galleryInteraction = remember { MutableInteractionSource() }
         FilledTonalButton(
-            onClick = {
-                if (PermissionHelper.hasStoragePermission(context)) {
-                    context.startActivity(GalleryBrowserActivity.createAlbumListIntent(context))
-                } else {
-                    onRequestPermissions()
-                }
-            },
+            onClick = onOpenGallery,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(50.dp)
@@ -351,27 +478,6 @@ fun MainScreen(
             shape = RoundedCornerShape(14.dp)
         ) {
             Text(stringResource(R.string.home_open_gallery))
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        val permInteraction = remember { MutableInteractionSource() }
-        Button(
-            onClick = onRequestPermissions,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .pressScale(permInteraction),
-            interactionSource = permInteraction,
-            shape = RoundedCornerShape(14.dp),
-            enabled = !hasAllPermissions
-        ) {
-            Text(
-                stringResource(
-                    if (hasAllPermissions) R.string.home_request_perms_done
-                    else R.string.home_request_perms
-                )
-            )
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -414,6 +520,7 @@ fun MainScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+
         PaletteCard(contentPadding = PaddingValues(0.dp)) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -481,41 +588,55 @@ fun MainScreen(
 @Composable
 private fun ServiceStatusToggleBar(
     isRunning: Boolean,
+    isWarning: Boolean,
     text: String,
     onToggle: (Boolean) -> Unit
 ) {
+    val isDark = isSystemInDarkTheme()
+    val glassEnabled = ThemeState.liquidGlassEnabled
     val bgColor by animateColorAsState(
-        targetValue = if (isRunning) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+        targetValue = when {
+            isRunning -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (glassEnabled) 0.72f else 0.78f)
+            isWarning -> MaterialTheme.colorScheme.errorContainer.copy(alpha = if (glassEnabled) 0.68f else 0.78f)
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (glassEnabled) 0.84f else 1f)
         },
         animationSpec = tween(220),
         label = "serviceBarBg"
     )
     val contentColor by animateColorAsState(
-        targetValue = if (isRunning) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
+        targetValue = when {
+            isRunning -> MaterialTheme.colorScheme.onPrimaryContainer
+            isWarning -> MaterialTheme.colorScheme.onErrorContainer
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
         },
         animationSpec = tween(220),
         label = "serviceBarText"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (isRunning) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-        } else {
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+        targetValue = when {
+            isRunning -> MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+            isWarning -> MaterialTheme.colorScheme.error.copy(alpha = 0.36f)
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
         },
         animationSpec = tween(220),
         label = "serviceBarBorder"
     )
     val shape = RoundedCornerShape(14.dp)
+    val border = if (glassEnabled && !isWarning) {
+        LiquidGlass.rimBorder(
+            primary = MaterialTheme.colorScheme.primary,
+            outlineVariant = borderColor,
+            isDark = isDark,
+            enabled = true,
+            width = 1.dp
+        )
+    } else {
+        BorderStroke(1.dp, borderColor)
+    }
     Surface(
         shape = shape,
         color = bgColor,
-        border = BorderStroke(1.dp, borderColor),
+        border = border,
         modifier = Modifier
             .fillMaxWidth()
             .height(50.dp)

@@ -34,10 +34,16 @@ class PhotosManagerApp : Application(), ImageLoaderFactory {
         // 配色要在整个进程里跟着 DataStore 走：悬浮窗服务、设置页都不是同一个 Activity，
         // 只在某个页面里读一次的话，冷启动弹出的悬浮窗会退回默认米白。
         // 这个 scope 和应用进程同生命周期，不需要取消。
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        appScope.launch {
             repository.themePaletteId
                 .catch { emit(PreferencesRepository.DEFAULT_THEME_PALETTE) }
                 .collect { ThemeState.select(it) }
+        }
+        appScope.launch {
+            repository.liquidGlassEnabled
+                .catch { emit(PreferencesRepository.DEFAULT_LIQUID_GLASS_ENABLED) }
+                .collect { ThemeState.setLiquidGlass(it) }
         }
     }
 }

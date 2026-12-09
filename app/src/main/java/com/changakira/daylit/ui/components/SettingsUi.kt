@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -31,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.changakira.daylit.ui.theme.ThemeState
 
 /**
  * 全站共用的"设置项外观"约定，对应孪生项目 ScreenshotBye 的 themes.xml 里那几套文字样式：
@@ -48,13 +50,23 @@ fun PaletteCard(
     contentPadding: PaddingValues = PaddingValues(vertical = 8.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val isDark = isSystemInDarkTheme()
+    val glassEnabled = ThemeState.liquidGlassEnabled
     val shape = RoundedCornerShape(16.dp)
-    val border = BorderStroke(
-        width = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    val border = LiquidGlass.rimBorder(
+        primary = MaterialTheme.colorScheme.primary,
+        outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+        isDark = isDark,
+        enabled = glassEnabled,
+        width = if (glassEnabled) 0.9.dp else 0.5.dp
     )
     val colors = CardDefaults.cardColors(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = LiquidGlass.cardContainerColor(
+            surface = MaterialTheme.colorScheme.surface,
+            primary = MaterialTheme.colorScheme.primary,
+            isDark = isDark,
+            enabled = glassEnabled
+        ),
         contentColor = MaterialTheme.colorScheme.onSurface
     )
     val body: @Composable ColumnScope.() -> Unit = {

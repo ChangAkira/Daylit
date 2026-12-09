@@ -67,6 +67,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import android.app.ActivityManager
+import com.changakira.daylit.ui.components.LiquidGlass
+import com.changakira.daylit.ui.theme.ThemeState
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -395,6 +399,25 @@ private val MoveFolderIcon: ImageVector by lazy {
  * 轻量独立相册浏览层（独立任务栈 taskAffinity="com.changakira.daylit.gallery"，在系统后台多任务窗口正常可见）：
  * 支持从长按定位直达单图（完整三层返回栈与高亮定位），也支持从应用首页直接进入全部相册浏览。
  */
+
+/**
+ * 计算相册网格缩略图按行顺序加载的起始延迟（毫秒）：
+ * 仅对未命中内存缓存的条目按「可视首行到当前行」依次错峰解码，已缓存项零延迟直出，
+ * 避免按文件大小随机乱序蹦出，视觉上呈自然整齐的逐行展开。
+ */
+internal fun computeRowStaggerDelayMs(
+    itemIndex: Int,
+    firstVisibleIndex: Int,
+    columns: Int,
+    baseDelayMs: Long = 16L,
+    rowStepMs: Long = 34L,
+    maxDelayMs: Long = 240L
+): Long {
+    val safeCols = columns.coerceAtLeast(1)
+    val relativeRow = ((itemIndex - firstVisibleIndex).coerceAtLeast(0)) / safeCols
+    return (baseDelayMs + relativeRow * rowStepMs).coerceAtMost(maxDelayMs)
+}
+
 class GalleryBrowserActivity : ComponentActivity() {
     companion object {
         private const val TAG = "GalleryBrowserActivity"
@@ -458,8 +481,25 @@ class GalleryBrowserActivity : ComponentActivity() {
         }
     }
 
+    private fun applyGalleryTaskLabel() {
+        val label = getString(R.string.gallery_title)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                setTaskDescription(
+                    ActivityManager.TaskDescription.Builder()
+                        .setLabel(label)
+                        .build()
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                setTaskDescription(ActivityManager.TaskDescription(label))
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyGalleryTaskLabel()
         enableEdgeToEdge()
 
         val startAlbumList = intent.getBooleanExtra(EXTRA_START_ALBUM_LIST, false)
@@ -1133,9 +1173,14 @@ private fun GalleryPhotoViewerLayer(
                         .fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        val glassEnabled = ThemeState.liquidGlassEnabled
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            color = chromeBarBg.copy(alpha = 0.90f)
+                            color = LiquidGlass.floatingChromeColor(
+                                chromeBase = chromeBarBg,
+                                isDark = isDark,
+                                enabled = glassEnabled
+                            )
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1199,30 +1244,47 @@ private fun GalleryPhotoViewerLayer(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        val glassEnabled = ThemeState.liquidGlassEnabled
+                        val fabContainerColor = LiquidGlass.floatingChromeColor(
+                            chromeBase = chromeBarBg,
+                            isDark = isDark,
+                            enabled = glassEnabled
+                        )
+                        val fabBorder = if (glassEnabled) {
+                            LiquidGlass.rimBorder(
+                                primary = MaterialTheme.colorScheme.primary,
+                                outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+                                isDark = isDark,
+                                enabled = true,
+                                width = 1.dp
+                            )
+                        } else {
+                            BorderStroke(0.7.dp, barDividerColor)
+                        }
                         FloatingCircleActionButton(
                             icon = Icons.Default.Info,
                             contentDescription = stringResource(R.string.gallery_info_title),
-                            containerColor = chromeBarBg.copy(alpha = 0.90f),
+                            containerColor = fabContainerColor,
                             iconTint = MaterialTheme.colorScheme.onSurface,
-                            borderColor = barDividerColor,
+                            border = fabBorder,
                             enabled = true,
                             onClick = { showPhotoInfo = true }
                         )
                         FloatingCircleActionButton(
                             icon = MoveFolderIcon,
                             contentDescription = stringResource(R.string.float_move),
-                            containerColor = chromeBarBg.copy(alpha = 0.90f),
+                            containerColor = fabContainerColor,
                             iconTint = MaterialTheme.colorScheme.primary,
-                            borderColor = barDividerColor,
+                            border = fabBorder,
                             enabled = !isMutating,
                             onClick = { onMovePhoto(currentPhoto) }
                         )
                         FloatingCircleActionButton(
                             icon = Icons.Default.Delete,
                             contentDescription = stringResource(R.string.float_delete),
-                            containerColor = chromeBarBg.copy(alpha = 0.90f),
+                            containerColor = fabContainerColor,
                             iconTint = MaterialTheme.colorScheme.error,
-                            borderColor = barDividerColor,
+                            border = fabBorder,
                             enabled = !isMutating,
                             onClick = { onDeletePhoto(currentPhoto) }
                         )
@@ -1246,7 +1308,7 @@ private fun FloatingCircleActionButton(
     contentDescription: String,
     containerColor: Color,
     iconTint: Color,
-    borderColor: Color,
+    border: BorderStroke,
     enabled: Boolean,
     onClick: () -> Unit
 ) {
@@ -1255,7 +1317,7 @@ private fun FloatingCircleActionButton(
         enabled = enabled,
         shape = CircleShape,
         color = containerColor,
-        border = BorderStroke(0.7.dp, borderColor),
+        border = border,
         shadowElevation = 3.dp,
         modifier = Modifier
             .size(44.dp)
@@ -1847,7 +1909,7 @@ private fun GalleryAlbumGridLayer(
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            items(photos, key = { it.uri }) { photo ->
+                            itemsIndexed(photos, key = { _, it -> it.uri }) { index, photo ->
                                 val isHighlighted = photo.uri == highlightUri
                                 val isSelected = photo.uri in selectedUris
 
@@ -1878,17 +1940,30 @@ private fun GalleryAlbumGridLayer(
                                     label = "selectScale"
                                 )
 
-                                // 滑动中完全跳过未缓存缩略图的解码，已进内存缓存的瞬时呈现，停稳后立刻补全
+                                // 按可视行顺序错峰解码并淡入，已进内存缓存的瞬时呈现；滑动中跳过未缓存项确保帧率
                                 val cacheKey = remember(photo.uri) { "thumb_${photo.uri}" }
                                 val isInMemoryCache = remember(cacheKey, context) {
                                     context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
                                 }
                                 var allowDecode by remember(cacheKey) {
-                                    mutableStateOf(isInMemoryCache || !suppressDecode)
+                                    mutableStateOf(isInMemoryCache)
                                 }
+                                var thumbLoaded by remember(cacheKey) {
+                                    mutableStateOf(isInMemoryCache)
+                                }
+                                val thumbAlpha by animateFloatAsState(
+                                    targetValue = if (thumbLoaded) 1f else 0f,
+                                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                                    label = "gridThumbAlpha"
+                                )
                                 LaunchedEffect(cacheKey, suppressDecode) {
                                     if (!allowDecode && !suppressDecode) {
-                                        delay(55L)
+                                        val staggerMs = computeRowStaggerDelayMs(
+                                            itemIndex = index,
+                                            firstVisibleIndex = gridState.firstVisibleItemIndex,
+                                            columns = 4
+                                        )
+                                        delay(staggerMs)
                                         allowDecode = true
                                     }
                                 }
@@ -1944,8 +2019,11 @@ private fun GalleryAlbumGridLayer(
                                         AsyncImage(
                                             model = thumbRequest,
                                             contentDescription = photo.displayName,
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentScale = ContentScale.Crop
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer { alpha = thumbAlpha },
+                                            contentScale = ContentScale.Crop,
+                                            onSuccess = { thumbLoaded = true }
                                         )
                                     }
                                     if (inSelectionMode) {
@@ -2235,7 +2313,7 @@ private fun GalleryAlbumListLayer(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(filteredAlbums, key = { "${it.bucketId}_${it.relativePath}" }) { album ->
+                            itemsIndexed(filteredAlbums, key = { _, it -> "${it.bucketId}_${it.relativePath}" }) { index, album ->
                                 val isOrigin = hasOriginAnchor && isSameAlbum(
                                     album.bucketId, album.name,
                                     originBucketId, originAlbumName
@@ -2269,11 +2347,24 @@ private fun GalleryAlbumListLayer(
                                         context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
                                 }
                                 var allowDecode by remember(cacheKey) {
-                                    mutableStateOf(isInMemoryCache || !suppressDecode)
+                                    mutableStateOf(isInMemoryCache)
                                 }
+                                var coverLoaded by remember(cacheKey) {
+                                    mutableStateOf(isInMemoryCache)
+                                }
+                                val coverAlpha by animateFloatAsState(
+                                    targetValue = if (coverLoaded) 1f else 0f,
+                                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                                    label = "albumCoverAlpha"
+                                )
                                 LaunchedEffect(cacheKey, suppressDecode) {
                                     if (!allowDecode && !suppressDecode) {
-                                        delay(55L)
+                                        val staggerMs = computeRowStaggerDelayMs(
+                                            itemIndex = index,
+                                            firstVisibleIndex = gridState.firstVisibleItemIndex,
+                                            columns = 2
+                                        )
+                                        delay(staggerMs)
                                         allowDecode = true
                                     }
                                 }
@@ -2322,8 +2413,11 @@ private fun GalleryAlbumListLayer(
                                             AsyncImage(
                                                 model = coverReq,
                                                 contentDescription = album.name,
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentScale = ContentScale.Crop
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .graphicsLayer { alpha = coverAlpha },
+                                                contentScale = ContentScale.Crop,
+                                                onSuccess = { coverLoaded = true }
                                             )
                                         }
                                         if (isOrigin) {

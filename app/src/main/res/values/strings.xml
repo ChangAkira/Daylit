@@ -12,9 +12,10 @@
     <string name="home_subtitle">利用每次亮屏的碎片时间整理相册</string>
     <string name="main_running">运行中 · 每次 %1$d 张</string>
     <string name="main_stopped">未运行</string>
+    <string name="main_need_permissions">请开启必要权限</string>
     <string name="home_request_perms">请求权限</string>
     <string name="home_request_perms_done">权限已授予</string>
-    <string name="home_open_gallery">照片查看器</string>
+    <string name="home_open_gallery">相册</string>
     <string name="home_open_settings">设置</string>
     <string name="home_battery_title">电池优化</string>
     <string name="home_battery_body">请设为「无限制」，避免应用在后台被清理导致亮屏不弹出</string>
@@ -24,9 +25,9 @@
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
-        <item>1. 修复单图删除刷新与相册页滚动记忆问题</item>
-        <item>2. 首页新增照片查看器入口，相册支持滑动快选</item>
-        <item>3. 统一搜索框与界面细节，喜报调整为每 50 张</item>
+        <item>1. 支持控制中心磁贴、快捷方式与通知栏随时唤起整理</item>
+        <item>2. 新增可选液态玻璃质感与三种无震动删除动效</item>
+        <item>3. 优化弹窗丝滑收起、相册逐行加载与权限校验</item>
     </string-array>
 
     <string name="settings_title">设置</string>
@@ -141,7 +142,7 @@
         <item>准备就绪</item>
     </string-array>
     <string-array name="onb_bodies">
-        <item>每次点亮屏幕随机展示几张照片，利用碎片时间轻松清理相册，已看过的不会重复出现。</item>
+        <item>每次点亮屏幕随机展示几张照片，也可通过下拉控制中心磁贴、桌面快捷方式或常驻通知随时主动唤起整理，已看过的不会重复出现。</item>
         <item>保留：跳过下一张
 移动：归类到已有或新建相册
 附近：拉入前后相邻照片追加到后面一起看
@@ -164,7 +165,7 @@
     <string name="cd_clear_search">清除搜索</string>
     <string name="float_locate_fallback">照片位于「%1$s」/%2$s</string>
     <string name="float_locate_chooser">在相册中查看照片</string>
-    <string name="gallery_title">相册定位</string>
+    <string name="gallery_title">见光-相册</string>
     <string name="gallery_all_albums">全部相册</string>
     <string name="gallery_photo_count">%1$d 张照片</string>
     <string name="gallery_current_badge">当前</string>
@@ -187,4 +188,20 @@
     <string name="gallery_info_time">时间</string>
     <string name="gallery_info_resolution">分辨率</string>
     <string name="gallery_info_size">文件大小</string>
+
+    <string name="quick_sort_label">立刻整理</string>
+    <string name="quick_sort_long_label">立刻整理一轮照片</string>
+    <string name="trigger_need_perms">请先开启相册与悬浮窗权限</string>
+
+    <string name="settings_permissions">权限授予</string>
+    <string name="settings_perms_granted">已授予</string>
+    <string name="settings_perms_missing">未授予</string>
+    <string name="settings_liquid_glass">液态玻璃</string>
+    <string name="settings_delete_effect">删除时</string>
+    <string name="delete_effect_dust">见光成尘</string>
+    <string name="delete_effect_dust_desc">照片化作微光轻尘随光消散</string>
+    <string name="delete_effect_fade">褪色沉降</string>
+    <string name="delete_effect_fade_desc">微微后退褪色后顺势划向下一张</string>
+    <string name="delete_effect_fold">折收吸入</string>
+    <string name="delete_effect_fold_desc">轻折收拢并滑入删除按钮</string>
 </resources>

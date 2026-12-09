@@ -130,11 +130,12 @@ private fun ThemePickerScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun MonetSwatchCard(
+internal fun MonetSwatchCard(
     palette: Palette,
     isDark: Boolean,
     isSelected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val colors = if (isDark) palette.cardDarkColors else palette.cardLightColors
@@ -147,7 +148,7 @@ private fun MonetSwatchCard(
     val shape = RoundedCornerShape(18.dp)
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .pressScale(interactionSource, pressedScale = 0.96f)
             .clip(shape)

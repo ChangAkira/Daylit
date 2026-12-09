@@ -31,6 +31,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.changakira.daylit.data.model.PendingMove
 import com.changakira.daylit.service.BackgroundService
+import com.changakira.daylit.ui.theme.ThemeState
 import com.changakira.daylit.ui.confirm.ConfirmDeleteActivity
 import com.changakira.daylit.util.PermissionHelper
 
@@ -148,6 +149,14 @@ class FloatingWindowManager(private val context: Context) {
                 // 全屏透明宿主窗口：既能稳定接收系统返回键/侧滑返回，也能在点击弹窗外上方区域时顺滑收起
                 flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                         WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                if (ThemeState.liquidGlassEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching {
+                        if (windowManager?.isCrossWindowBlurEnabled == true) {
+                            flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                            blurBehindRadius = 26
+                        }
+                    }
+                }
                 softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
                 width = WindowManager.LayoutParams.MATCH_PARENT
                 height = WindowManager.LayoutParams.MATCH_PARENT

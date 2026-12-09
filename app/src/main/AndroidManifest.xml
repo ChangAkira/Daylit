@@ -57,6 +57,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
         
         <activity
@@ -130,6 +133,34 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="照片管理-亮屏时整理照片" />
+        </service>
+
+        <!-- 主动唤起整理透明中转页：同时对外暴露标准 Action，可供快捷手势/侧边栏/自动化直接调用 -->
+        <activity
+            android:name=".ui.trigger.TriggerSessionActivity"
+            android:exported="true"
+            android:label="@string/quick_sort_label"
+            android:theme="@style/Theme.PHOTOSMANAGER.Transparent"
+            android:taskAffinity="com.changakira.daylit.trigger"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleInstance">
+            <intent-filter>
+                <action android:name="com.changakira.daylit.action.START_SESSION" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- 下拉控制中心快捷磁贴：一键立刻开启整理 -->
+        <service
+            android:name=".service.QuickSortTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_daylit"
+            android:label="@string/quick_sort_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
     </application>
 

@@ -495,7 +495,14 @@ object ThemeState {
     var palette: Palette by mutableStateOf(PaletteCatalog.default)
         private set
 
+    var liquidGlassEnabled: Boolean by mutableStateOf(true)
+        private set
+
     fun select(id: String?) {
         palette = PaletteCatalog.fromId(id)
+    }
+
+    fun setLiquidGlass(enabled: Boolean) {
+        liquidGlassEnabled = enabled
     }
 }

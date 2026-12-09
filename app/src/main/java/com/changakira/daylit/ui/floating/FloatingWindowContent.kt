@@ -82,6 +82,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -138,9 +140,69 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.layout.onSizeChanged
+import com.changakira.daylit.data.repository.DeleteEffect
+import com.changakira.daylit.ui.components.LiquidGlass
+import com.changakira.daylit.ui.theme.ThemeState
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
+
+
+internal data class DustParticle(
+    val x: Float,
+    val y: Float,
+    val radiusDp: Float,
+    val driftXRatio: Float,
+    val driftYRatio: Float,
+    val wakeAt: Float,
+    val colorSlot: Int
+)
+
+internal fun generateDustParticles(seed: Int, count: Int = 52): List<DustParticle> {
+    var state = seed.toLong() xor 0x5DEECE66DL
+    fun nextFloat(): Float {
+        state = (state * 25214903917L + 11L) and ((1L shl 48) - 1L)
+        return (state ushr 24).toFloat() / (1 shl 24).toFloat()
+    }
+    return List(count) { idx ->
+        val x = 0.08f + nextFloat() * 0.84f
+        val y = 0.08f + nextFloat() * 0.84f
+        val radiusDp = 1.6f + nextFloat() * 2.8f
+        val driftXRatio = (nextFloat() - 0.35f) * 0.14f
+        val driftYRatio = -(0.09f + nextFloat() * 0.19f)
+        // 从左下向右上扫过时依次被光尘唤醒
+        val diagonal = ((x * 0.65f + (1f - y) * 0.35f)).coerceIn(0f, 1f)
+        val wakeAt = (diagonal * 0.42f + nextFloat() * 0.10f).coerceIn(0f, 0.56f)
+        DustParticle(
+            x = x,
+            y = y,
+            radiusDp = radiusDp,
+            driftXRatio = driftXRatio,
+            driftYRatio = driftYRatio,
+            wakeAt = wakeAt,
+            colorSlot = idx % 3
+        )
+    }
+}
+
+internal fun computeDragDismissDurationMs(
+    currentOffsetPx: Float,
+    targetOffsetPx: Float,
+    velocityYPx: Float,
+    minSpeedPxPerSec: Float
+): Int {
+    val remaining = (targetOffsetPx - currentOffsetPx).coerceAtLeast(1f)
+    val speed = velocityYPx.coerceAtLeast(minSpeedPxPerSec.coerceAtLeast(1f))
+    return ((remaining / speed) * 1000f).toInt().coerceIn(145, 240)
+}
 
 @Composable
 fun FloatingWindowContent(
@@ -156,9 +218,16 @@ fun FloatingWindowContent(
     val scope = rememberCoroutineScope()
 
     val density = LocalDensity.current
+    val isDark = isSystemInDarkTheme()
+    val liquidGlassEnabled = ThemeState.liquidGlassEnabled
+    val deleteEffect by preferencesRepository.deleteEffect
+        .collectAsState(initial = PreferencesRepository.DEFAULT_DELETE_EFFECT)
     var sheetVisible by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
     val sheetDragOffset = remember { Animatable(0f) }
+    var sheetContainerHeightPx by remember(density) {
+        mutableFloatStateOf(with(density) { 560.dp.toPx() })
+    }
     // 放宽下拉关闭阈值：距离 48dp 或轻快下滑即可关闭
     val dismissDragThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
     val dismissMinFlickPx = remember(density) { with(density) { 16.dp.toPx() } }
@@ -188,9 +257,35 @@ fun FloatingWindowContent(
     fun closeWithAnimation(afterClose: () -> Unit) {
         if (isClosing) return
         isClosing = true
-        sheetVisible = false
         scope.launch {
-            delay(175L)
+            val targetOffset = sheetContainerHeightPx + with(density) { 32.dp.toPx() }
+            sheetDragOffset.animateTo(
+                targetValue = targetOffset,
+                animationSpec = tween(durationMillis = 195, easing = FastOutSlowInEasing)
+            )
+            afterClose()
+        }
+    }
+
+    /**
+     * 拖拽收起专用：从手指松开瞬间的精确偏移量与惯性速度无缝续滑到底部外侧，
+     * 不再切换 AnimatedVisibility 退场动画，彻底消除拖拽收起时的顿挫与跳帧。
+     */
+    fun closeByDrag(velocityY: Float, afterClose: () -> Unit) {
+        if (isClosing) return
+        isClosing = true
+        scope.launch {
+            val targetOffset = sheetContainerHeightPx + with(density) { 32.dp.toPx() }
+            val durationMs = computeDragDismissDurationMs(
+                currentOffsetPx = sheetDragOffset.value,
+                targetOffsetPx = targetOffset,
+                velocityYPx = velocityY,
+                minSpeedPxPerSec = with(density) { 1500.dp.toPx() }
+            )
+            sheetDragOffset.animateTo(
+                targetValue = targetOffset,
+                animationSpec = tween(durationMillis = durationMs, easing = LinearOutSlowInEasing)
+            )
             afterClose()
         }
     }
@@ -372,8 +467,9 @@ fun FloatingWindowContent(
         animationSpec = tween(200, easing = FastOutSlowInEasing),
         label = "sheetScrimVisibility"
     )
-    val scrimDragFade = (1f - (sheetDragOffset.value / (dismissDragThresholdPx * 4f))).coerceIn(0f, 1f)
-    val scrimAlpha = 0.28f * scrimVisibility * scrimDragFade
+    val scrimDragFade = (1f - (sheetDragOffset.value / sheetContainerHeightPx.coerceAtLeast(1f)))
+        .coerceIn(0f, 1f)
+    val scrimAlpha = (if (liquidGlassEnabled) 0.22f else 0.28f) * scrimVisibility * scrimDragFade
 
     Box(
         modifier = Modifier
@@ -398,6 +494,11 @@ fun FloatingWindowContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(0.75f)
+                    .onSizeChanged { size ->
+                        if (size.height > 0) {
+                            sheetContainerHeightPx = size.height.toFloat()
+                        }
+                    }
             ) {
                 androidx.compose.animation.AnimatedVisibility(
                     visible = sheetVisible,
@@ -427,7 +528,7 @@ fun FloatingWindowContent(
                         val shouldDismiss = dragged >= dismissDragThresholdPx ||
                             (velocityY >= dismissVelocityThresholdPx && dragged >= dismissMinFlickPx)
                         if (shouldDismiss) {
-                            closeWithAnimation(onDismiss)
+                            closeByDrag(velocityY, onDismiss)
                         } else {
                             scope.launch {
                                 sheetDragOffset.animateTo(
@@ -461,6 +562,19 @@ fun FloatingWindowContent(
                 )
             }
             val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+            val sheetContainerColor = LiquidGlass.sheetContainerColor(
+                background = MaterialTheme.colorScheme.background,
+                primary = MaterialTheme.colorScheme.primary,
+                isDark = isDark,
+                enabled = liquidGlassEnabled
+            )
+            val sheetBorder = LiquidGlass.rimBorder(
+                primary = MaterialTheme.colorScheme.primary,
+                outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+                isDark = isDark,
+                enabled = liquidGlassEnabled,
+                width = if (liquidGlassEnabled) 1.dp else 0.5.dp
+            )
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
@@ -468,15 +582,25 @@ fun FloatingWindowContent(
                         translationY = sheetDragOffset.value.coerceAtLeast(0f)
                     },
                 shape = sheetShape,
-                color = MaterialTheme.colorScheme.background,
-                tonalElevation = 1.dp,
-                shadowElevation = 12.dp,
-                border = BorderStroke(
-                    width = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                )
+                color = sheetContainerColor,
+                tonalElevation = if (liquidGlassEnabled) 0.dp else 1.dp,
+                shadowElevation = if (liquidGlassEnabled) 16.dp else 12.dp,
+                border = sheetBorder
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    if (liquidGlassEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(88.dp)
+                                .background(
+                                    LiquidGlass.glassSheenBrush(
+                                        isDark = isDark,
+                                        primary = MaterialTheme.colorScheme.primary
+                                    )
+                                )
+                        )
+                    }
                     Column(modifier = Modifier.fillMaxSize()) {
                         // 顶部拖拽把手条：支持向下拖动关闭浮窗，未达阈值时弹性回位
                         Box(
@@ -570,6 +694,8 @@ fun FloatingWindowContent(
                                 PhotoViewerContent(
                                     photos = photos,
                                     currentIndex = safeIndex,
+                                    deleteEffect = deleteEffect,
+                                    liquidGlassEnabled = liquidGlassEnabled,
                                     headerDragModifier = sheetDragModifier,
                                     currentSheetOffsetPx = { sheetDragOffset.value },
                                     onImagePullOffset = { rawPullPx ->
@@ -588,7 +714,7 @@ fun FloatingWindowContent(
                                             minFlickDistancePx = imageMinFlickPx
                                         )
                                         if (shouldDismiss) {
-                                            closeWithAnimation(onDismiss)
+                                            closeByDrag(velocityY, onDismiss)
                                         } else {
                                             scope.launch {
                                                 sheetDragOffset.animateTo(
@@ -758,6 +884,12 @@ internal fun MoveAlbumPickerOverlay(
     val pickerScope = rememberCoroutineScope()
     val pickerDragOffset = remember { Animatable(0f) }
     val pickerDensity = LocalDensity.current
+    val pickerIsDark = isSystemInDarkTheme()
+    val pickerGlassEnabled = ThemeState.liquidGlassEnabled
+    var pickerHeightPx by remember(pickerDensity) {
+        mutableFloatStateOf(with(pickerDensity) { 540.dp.toPx() })
+    }
+    var pickerClosing by remember { mutableStateOf(false) }
     val pickerDismissThresholdPx = remember(pickerDensity) { with(pickerDensity) { 48.dp.toPx() } }
     val pickerMinFlickPx = remember(pickerDensity) { with(pickerDensity) { 16.dp.toPx() } }
     val pickerVelocityThresholdPx = remember(pickerDensity) { with(pickerDensity) { 450.dp.toPx() } }
@@ -768,12 +900,27 @@ internal fun MoveAlbumPickerOverlay(
                 velocityTracker.resetTracking()
             },
             onDragEnd = {
+                if (pickerClosing) return@detectVerticalDragGestures
                 val velocityY = velocityTracker.calculateVelocity().y
                 val dragged = pickerDragOffset.value
                 val shouldClose = dragged >= pickerDismissThresholdPx ||
                     (velocityY >= pickerVelocityThresholdPx && dragged >= pickerMinFlickPx)
                 if (shouldClose) {
-                    onClose()
+                    pickerClosing = true
+                    pickerScope.launch {
+                        val targetOffset = pickerHeightPx + with(pickerDensity) { 24.dp.toPx() }
+                        val dur = computeDragDismissDurationMs(
+                            currentOffsetPx = pickerDragOffset.value,
+                            targetOffsetPx = targetOffset,
+                            velocityYPx = velocityY,
+                            minSpeedPxPerSec = with(pickerDensity) { 1500.dp.toPx() }
+                        )
+                        pickerDragOffset.animateTo(
+                            targetValue = targetOffset,
+                            animationSpec = tween(durationMillis = dur, easing = LinearOutSlowInEasing)
+                        )
+                        onClose()
+                    }
                 } else {
                     pickerScope.launch {
                         pickerDragOffset.animateTo(
@@ -815,11 +962,24 @@ internal fun MoveAlbumPickerOverlay(
     Surface(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { if (it.height > 0) pickerHeightPx = it.height.toFloat() }
             .graphicsLayer {
                 translationY = pickerDragOffset.value.coerceAtLeast(0f)
             },
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        color = MaterialTheme.colorScheme.background
+        color = LiquidGlass.sheetContainerColor(
+            background = MaterialTheme.colorScheme.background,
+            primary = MaterialTheme.colorScheme.primary,
+            isDark = pickerIsDark,
+            enabled = pickerGlassEnabled
+        ),
+        border = LiquidGlass.rimBorder(
+            primary = MaterialTheme.colorScheme.primary,
+            outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+            isDark = pickerIsDark,
+            enabled = pickerGlassEnabled,
+            width = if (pickerGlassEnabled) 1.dp else 0.5.dp
+        )
     ) {
         Column(
             modifier = Modifier
@@ -1203,6 +1363,8 @@ fun SessionCompleteContent(
 fun PhotoViewerContent(
     photos: List<PhotoSelection>,
     currentIndex: Int,
+    deleteEffect: DeleteEffect = PreferencesRepository.DEFAULT_DELETE_EFFECT,
+    liquidGlassEnabled: Boolean = PreferencesRepository.DEFAULT_LIQUID_GLASS_ENABLED,
     headerDragModifier: Modifier = Modifier,
     currentSheetOffsetPx: () -> Float = { 0f },
     onImagePullOffset: (Float) -> Unit = {},
@@ -1377,6 +1539,61 @@ fun PhotoViewerContent(
             activePageZoomed = false
         }
 
+        // 删除视觉特效状态（见光成尘 / 褪色沉降 / 折收吸入），严格不触发任何震动反馈
+        var deletingUri by remember { mutableStateOf<String?>(null) }
+        var deletingEffectType by remember { mutableStateOf(deleteEffect) }
+        val deleteAnimProgress = remember { Animatable(0f) }
+
+        fun runDeleteEffectThenAction() {
+            val idx = safeIndex.coerceIn(0, photos.lastIndex)
+            val targetSelection = photos.getOrNull(idx) ?: return
+            if (deletingUri != null) return
+            val targetUri = targetSelection.photoInfo.uri
+            val chosenEffect = deleteEffect
+            deletingUri = targetUri
+            deletingEffectType = chosenEffect
+            viewerScope.launch {
+                try {
+                    deleteAnimProgress.snapTo(0f)
+                    when (chosenEffect) {
+                        DeleteEffect.DUST -> {
+                            deleteAnimProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 285, easing = FastOutSlowInEasing)
+                            )
+                        }
+                        DeleteEffect.FADE -> {
+                            deleteAnimProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 195, easing = FastOutSlowInEasing)
+                            )
+                        }
+                        DeleteEffect.FOLD -> {
+                            deleteAnimProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(
+                                    durationMillis = 240,
+                                    easing = CubicBezierEasing(0.32f, 0f, 0.72f, 1f)
+                                )
+                            )
+                        }
+                    }
+                    onAction(PhotoAction.MARK_DELETE)
+                    if (idx < photos.lastIndex) {
+                        // 等待翻页切换离开当前页再清空特效态，避免已成尘/折收的图片短暂闪回
+                        withTimeoutOrNull(260L) {
+                            snapshotFlow { pagerState.currentPage }.first { it != idx }
+                        }
+                    } else {
+                        delay(180L)
+                    }
+                } finally {
+                    deletingUri = null
+                    deleteAnimProgress.snapTo(0f)
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1422,6 +1639,15 @@ fun PhotoViewerContent(
                     }
                 }
 
+                val isDeletingThisPage = deletingUri == photoUriString
+                val deleteP = if (isDeletingThisPage) deleteAnimProgress.value.coerceIn(0f, 1f) else 0f
+                val isFadePersisted = !isDeletingThisPage &&
+                    deleteEffect == DeleteEffect.FADE &&
+                    pageSelection.action == PhotoAction.MARK_DELETE
+                val dustParticles = remember(photoUriString) {
+                    generateDustParticles(photoUriString.hashCode())
+                }
+
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1430,12 +1656,59 @@ fun PhotoViewerContent(
                             val signedOffset = ((page - pagerState.currentPage) -
                                 pagerState.currentPageOffsetFraction).coerceIn(-1.5f, 1.5f)
                             val absOffset = abs(signedOffset).coerceIn(0f, 1f)
-                            transformOrigin = TransformOrigin(0.5f, 1.32f)
-                            rotationZ = (signedOffset * 11.5f).coerceIn(-13f, 13f)
-                            val scale = (1f - absOffset * 0.04f) * scanPressScale
-                            scaleX = scale
-                            scaleY = scale
-                            alpha = 1f - absOffset * 0.22f
+                            val baseScale = (1f - absOffset * 0.04f) * scanPressScale
+                            val baseAlpha = 1f - absOffset * 0.22f
+                            val baseRotZ = (signedOffset * 11.5f).coerceIn(-13f, 13f)
+
+                            if (isDeletingThisPage) {
+                                when (deletingEffectType) {
+                                    DeleteEffect.DUST -> {
+                                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                        scaleX = baseScale * (1f - 0.03f * deleteP)
+                                        scaleY = baseScale * (1f - 0.03f * deleteP)
+                                        rotationZ = baseRotZ
+                                        alpha = baseAlpha
+                                    }
+                                    DeleteEffect.FADE -> {
+                                        // 褪色沉降：微微后退缩小并轻沉，随后衔接原有扇形划走，不盖章
+                                        transformOrigin = TransformOrigin(0.5f, 1.32f)
+                                        val fadeScale = baseScale * (1f - 0.075f * deleteP)
+                                        scaleX = fadeScale
+                                        scaleY = fadeScale
+                                        translationY = (6.dp.toPx()) * deleteP
+                                        rotationZ = baseRotZ
+                                        alpha = baseAlpha * (1f - 0.26f * deleteP)
+                                    }
+                                    DeleteEffect.FOLD -> {
+                                        // 折收吸入：轻度 3D 透视折收并滑入右下角「删除」按钮
+                                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                        cameraDistance = 12f * density
+                                        val foldScale = (1f - 0.84f * deleteP).coerceAtLeast(0.12f)
+                                        scaleX = baseScale * foldScale
+                                        scaleY = baseScale * foldScale
+                                        rotationX = -15f * deleteP
+                                        rotationY = 12f * deleteP
+                                        rotationZ = baseRotZ + 7f * deleteP
+                                        translationX = size.width * 0.36f * deleteP
+                                        translationY = size.height * 0.48f * deleteP
+                                        alpha = (baseAlpha * (1f - deleteP * deleteP * 0.92f)).coerceIn(0f, 1f)
+                                    }
+                                }
+                            } else if (isFadePersisted) {
+                                transformOrigin = TransformOrigin(0.5f, 1.32f)
+                                val fadeScale = baseScale * 0.925f
+                                scaleX = fadeScale
+                                scaleY = fadeScale
+                                translationY = 6.dp.toPx()
+                                rotationZ = baseRotZ
+                                alpha = baseAlpha * 0.74f
+                            } else {
+                                transformOrigin = TransformOrigin(0.5f, 1.32f)
+                                rotationZ = baseRotZ
+                                scaleX = baseScale
+                                scaleY = baseScale
+                                alpha = baseAlpha
+                            }
                             clip = true
                             shape = RoundedCornerShape(16.dp)
                         }
@@ -1770,11 +2043,34 @@ fun PhotoViewerContent(
                                             .crossfade(false)
                                             .build()
                                     }
+                                    val fadeSaturation = when {
+                                        isDeletingThisPage && deletingEffectType == DeleteEffect.FADE ->
+                                            (1f - 0.85f * deleteP).coerceIn(0.15f, 1f)
+                                        isFadePersisted -> 0.15f
+                                        else -> 1f
+                                    }
+                                    val photoColorFilter = remember(fadeSaturation) {
+                                        if (fadeSaturation < 0.99f) {
+                                            ColorFilter.colorMatrix(
+                                                ColorMatrix().apply { setToSaturation(fadeSaturation) }
+                                            )
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                    val dustPhotoAlpha = if (isDeletingThisPage && deletingEffectType == DeleteEffect.DUST) {
+                                        (1f - deleteP * 1.18f).coerceIn(0f, 1f)
+                                    } else {
+                                        1f
+                                    }
                                     AsyncImage(
                                         model = request,
                                         contentDescription = null,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        contentScale = ContentScale.FillWidth
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .graphicsLayer { alpha = dustPhotoAlpha },
+                                        contentScale = ContentScale.FillWidth,
+                                        colorFilter = photoColorFilter
                                     )
                                 } else {
                                     Text(
@@ -1889,6 +2185,63 @@ fun PhotoViewerContent(
                         }
                     }
 
+                    // 「见光成尘」光尘粒子画布（无震动）：柔光斜扫而过，约 52 颗低饱和莫奈微尘轻浮散入晨光
+                    if (isDeletingThisPage && deletingEffectType == DeleteEffect.DUST && deleteP > 0.001f) {
+                        val isDarkDust = isSystemInDarkTheme()
+                        val warmLight = lerp(scanPrimaryColor, Color.White, if (isDarkDust) 0.58f else 0.72f)
+                        val softDustPrimary = lerp(scanPrimaryColor, Color.White, 0.35f)
+                        val softDustSecondary = lerp(scanSecondaryColor, Color.White, 0.45f)
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            // 柔光掠影带：从左下斜扫至右上并自然消散
+                            val bandProgress = (deleteP * 1.35f).coerceIn(0f, 1.35f)
+                            val bandCenterX = size.width * (bandProgress - 0.12f)
+                            val bandWidth = size.width * 0.36f
+                            val bandAlpha = ((1f - deleteP) * if (isDarkDust) 0.34f else 0.44f).coerceIn(0f, 1f)
+                            if (bandAlpha > 0.005f) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            warmLight.copy(alpha = bandAlpha),
+                                            Color.Transparent
+                                        ),
+                                        startX = bandCenterX - bandWidth,
+                                        endX = bandCenterX + bandWidth
+                                    )
+                                )
+                            }
+
+                            // 光尘粒子：按对角线依次被唤醒，轻盈上升并柔光消散
+                            for (p in dustParticles) {
+                                val localT = ((deleteP - p.wakeAt) / (1f - p.wakeAt).coerceAtLeast(0.25f))
+                                    .coerceIn(0f, 1f)
+                                if (localT <= 0f || localT >= 1f) continue
+                                val ease = 1f - (1f - localT) * (1f - localT)
+                                val alphaCurve = sin(localT * PI).toFloat().coerceIn(0f, 1f)
+                                val cx = (p.x + p.driftXRatio * ease) * size.width
+                                val cy = (p.y + p.driftYRatio * ease) * size.height
+                                val baseRadius = p.radiusDp.dp.toPx() * (0.75f + 0.5f * (1f - localT))
+                                val particleColor = when (p.colorSlot) {
+                                    0 -> warmLight
+                                    1 -> softDustPrimary
+                                    else -> softDustSecondary
+                                }
+                                // 外层微光晕
+                                drawCircle(
+                                    color = particleColor.copy(alpha = alphaCurve * 0.28f),
+                                    radius = baseRadius * 2.1f,
+                                    center = Offset(cx, cy)
+                                )
+                                // 中心光尘核心
+                                drawCircle(
+                                    color = particleColor.copy(alpha = alphaCurve * 0.86f),
+                                    radius = baseRadius,
+                                    center = Offset(cx, cy)
+                                )
+                            }
+                        }
+                    }
+
                     // 比例滚动条：整条轨道代表图片总长，滑块长度 = 当前可视页占整图比例，随滑动平移
                     val thumbMetrics = computeScrollbarThumb(
                         viewportPx = viewportHeightPx,
@@ -1996,8 +2349,17 @@ fun PhotoViewerContent(
                     .pressScale(keepInteraction),
                 interactionSource = keepInteraction,
                 shape = actionShape,
+                border = if (liquidGlassEnabled) {
+                    LiquidGlass.rimBorder(
+                        primary = MaterialTheme.colorScheme.primary,
+                        outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+                        isDark = isSystemInDarkTheme(),
+                        enabled = true,
+                        width = 0.75.dp
+                    )
+                } else null,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = keepBg,
+                    containerColor = if (liquidGlassEnabled) keepBg.copy(alpha = 0.88f) else keepBg,
                     contentColor = keepFg
                 ),
                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
@@ -2019,8 +2381,17 @@ fun PhotoViewerContent(
                     .pressScale(moveInteraction),
                 interactionSource = moveInteraction,
                 shape = actionShape,
+                border = if (liquidGlassEnabled) {
+                    LiquidGlass.rimBorder(
+                        primary = MaterialTheme.colorScheme.primary,
+                        outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+                        isDark = isSystemInDarkTheme(),
+                        enabled = true,
+                        width = 0.75.dp
+                    )
+                } else null,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = moveBg,
+                    containerColor = if (liquidGlassEnabled) moveBg.copy(alpha = 0.88f) else moveBg,
                     contentColor = moveFg
                 ),
                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
@@ -2061,16 +2432,29 @@ fun PhotoViewerContent(
             }
 
             val deleteInteraction = remember { MutableInteractionSource() }
+            val actionGlassBorder = if (liquidGlassEnabled) {
+                LiquidGlass.rimBorder(
+                    primary = MaterialTheme.colorScheme.primary,
+                    outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+                    isDark = isSystemInDarkTheme(),
+                    enabled = true,
+                    width = 0.75.dp
+                )
+            } else {
+                null
+            }
             Button(
-                onClick = { onAction(PhotoAction.MARK_DELETE) },
+                onClick = { runDeleteEffectThenAction() },
+                enabled = deletingUri == null,
                 modifier = Modifier
                     .weight(1f)
                     .height(44.dp)
                     .pressScale(deleteInteraction),
                 interactionSource = deleteInteraction,
                 shape = actionShape,
+                border = actionGlassBorder,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = deleteBg,
+                    containerColor = if (liquidGlassEnabled) deleteBg.copy(alpha = 0.88f) else deleteBg,
                     contentColor = deleteFg
                 ),
                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
