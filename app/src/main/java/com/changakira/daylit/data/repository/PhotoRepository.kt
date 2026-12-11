@@ -71,6 +71,71 @@ class PhotoRepository(private val context: Context) {
             return trimmed
         }
 
+        const val LIKE_ALBUM_BUCKET_ID: Long = -1001L
+        const val LIKE_ALBUM_RELATIVE_PATH: String = "__daylit_like__/"
+        const val LIKE_ALBUM_STABLE_KEY: String = "__daylit_like__"
+
+        fun galleryAlbumStableKey(
+            bucketId: Long,
+            relativePath: String,
+            name: String
+        ): String {
+            if (bucketId == LIKE_ALBUM_BUCKET_ID) return LIKE_ALBUM_STABLE_KEY
+            val norm = normalizeRelativePath(relativePath).lowercase()
+            return if (norm.isNotEmpty()) "p:$norm" else "n:${name.trim().lowercase()}"
+        }
+
+        /**
+         * 根据原相册相对路径与新相册名称生成重命名后的目标相对路径（保留父目录层级，如 DCIM/Old/ -> DCIM/New/）。
+         */
+        fun buildRenamedRelativePath(currentRelativePath: String, newAlbumName: String): String {
+            val cleanNew = sanitizeAlbumName(newAlbumName) ?: return ""
+            val trimmed = normalizeRelativePath(currentRelativePath).trimEnd('/')
+            val parent = trimmed.substringBeforeLast('/', missingDelimiterValue = "")
+            return if (parent.isNotBlank()) {
+                normalizeRelativePath("$parent/$cleanNew")
+            } else {
+                buildNewAlbumRelativePath(cleanNew)
+            }
+        }
+
+        /**
+         * 对全部相册页列表排序：特殊「喜欢」相册永远置于最顶端，不参与任何用户排序或自定义顺序。
+         */
+        fun sortGalleryAlbums(
+            albums: List<GalleryAlbumSummary>,
+            sortOrder: AlbumSortOrder,
+            customOrderKeys: List<String> = emptyList()
+        ): List<GalleryAlbumSummary> {
+            val (likeAlbums, normalAlbums) = albums.partition { it.bucketId == LIKE_ALBUM_BUCKET_ID }
+            val sortedNormal = when (sortOrder) {
+                AlbumSortOrder.RECENT_DESC -> normalAlbums.sortedWith(
+                    compareByDescending<GalleryAlbumSummary> { it.latestDateAdded }
+                        .thenByDescending { it.photoCount }
+                        .thenBy { it.name.lowercase() }
+                )
+                AlbumSortOrder.COUNT_DESC -> normalAlbums.sortedWith(
+                    compareByDescending<GalleryAlbumSummary> { it.photoCount }
+                        .thenByDescending { it.latestDateAdded }
+                        .thenBy { it.name.lowercase() }
+                )
+                AlbumSortOrder.NAME_ASC -> normalAlbums.sortedWith(
+                    compareBy<GalleryAlbumSummary> { it.name.lowercase() }
+                        .thenByDescending { it.photoCount }
+                )
+                AlbumSortOrder.CUSTOM -> {
+                    val rankMap = customOrderKeys.withIndex().associate { (idx, k) -> k to idx }
+                    normalAlbums.sortedWith(
+                        compareBy<GalleryAlbumSummary> {
+                            rankMap[galleryAlbumStableKey(it.bucketId, it.relativePath, it.name)] ?: Int.MAX_VALUE
+                        }.thenByDescending { it.latestDateAdded }
+                            .thenBy { it.name.lowercase() }
+                    )
+                }
+            }
+            return likeAlbums + sortedNormal
+        }
+
         fun buildNewAlbumRelativePath(albumName: String): String {
             val clean = sanitizeAlbumName(albumName) ?: albumName.trim()
             return normalizeRelativePath("Pictures/$clean")
@@ -518,7 +583,8 @@ class PhotoRepository(private val context: Context) {
         val name: String,
         val relativePath: String,
         val coverUri: String?,
-        val photoCount: Int
+        val photoCount: Int,
+        val latestDateAdded: Long = 0L
     )
 
     /**
@@ -543,6 +609,28 @@ class PhotoRepository(private val context: Context) {
         emptyList()
     }
 
+
+    /**
+     * 按给定 URI 列表批量查询仍然存在的照片，并严格保持传入顺序（供特殊「喜欢」相册使用）。
+     */
+    suspend fun getPhotosByUris(uris: List<String>): List<PhotoInfo> = withContext(Dispatchers.IO) {
+        if (uris.isEmpty() || !PermissionHelper.hasStoragePermission(context)) return@withContext emptyList()
+        val ids = uris.mapNotNull { u -> runCatching { ContentUris.parseId(Uri.parse(u)) }.getOrNull() }
+            .distinct()
+        if (ids.isEmpty()) return@withContext emptyList()
+        val foundByUri = hashMapOf<String, PhotoInfo>()
+        // 分块查询，避免超长 IN 子句触发 SQLite 参数上限
+        ids.chunked(200).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            val selection = "${MediaStore.Images.Media._ID} IN ($placeholders)"
+            val args = chunk.map { it.toString() }.toTypedArray()
+            queryPhotos(selection = selection, selectionArgs = args).forEach { photo ->
+                foundByUri[photo.uri] = photo
+            }
+        }
+        uris.mapNotNull { foundByUri[it] }
+    }
+
     /**
      * 读取设备上所有相册摘要（含最新一张封面图与照片总数，按最新照片时间倒序）。
      */
@@ -553,14 +641,16 @@ class PhotoRepository(private val context: Context) {
             val name: String,
             val relativePath: String,
             var coverUri: String?,
-            var count: Int = 0
+            var count: Int = 0,
+            val latestDateAdded: Long = 0L
         )
 
         val albumsByKey = linkedMapOf<String, MutableSummary>()
         val cols = mutableListOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.BUCKET_ID,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Images.Media.DATE_ADDED
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             cols.add(MediaStore.Images.Media.RELATIVE_PATH)
@@ -583,6 +673,7 @@ class PhotoRepository(private val context: Context) {
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
             val bucketIdCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
             val bucketNameCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+            val dateAddedCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
             val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
             } else {
@@ -615,12 +706,14 @@ class PhotoRepository(private val context: Context) {
                         MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                         id
                     ).toString()
+                    val dateAdded = if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) else 0L
                     MutableSummary(
                         bucketId = bucketId,
                         name = name,
                         relativePath = relPath,
                         coverUri = coverUri,
-                        count = 0
+                        count = 0,
+                        latestDateAdded = dateAdded
                     )
                 }
                 entry.count++
@@ -633,7 +726,8 @@ class PhotoRepository(private val context: Context) {
                 name = it.name,
                 relativePath = it.relativePath,
                 coverUri = it.coverUri,
-                photoCount = it.count
+                photoCount = it.count,
+                latestDateAdded = it.latestDateAdded
             )
         }
     }

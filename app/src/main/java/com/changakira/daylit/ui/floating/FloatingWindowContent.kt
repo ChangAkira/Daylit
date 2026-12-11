@@ -64,6 +64,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import android.content.Intent
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.ui.draw.alpha
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -222,6 +227,9 @@ fun FloatingWindowContent(
     val liquidGlassEnabled = ThemeState.liquidGlassEnabled
     val deleteEffect by preferencesRepository.deleteEffect
         .collectAsState(initial = PreferencesRepository.DEFAULT_DELETE_EFFECT)
+    val likedPhotoUris by preferencesRepository.likedPhotoUris
+        .collectAsState(initial = emptyList())
+    val likedUriSet = remember(likedPhotoUris) { likedPhotoUris.toSet() }
     var sheetVisible by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
     val sheetDragOffset = remember { Animatable(0f) }
@@ -261,7 +269,7 @@ fun FloatingWindowContent(
             val targetOffset = sheetContainerHeightPx + with(density) { 32.dp.toPx() }
             sheetDragOffset.animateTo(
                 targetValue = targetOffset,
-                animationSpec = tween(durationMillis = 195, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
             )
             afterClose()
         }
@@ -601,7 +609,16 @@ fun FloatingWindowContent(
                                 )
                         )
                     }
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    val mainContentAlpha by animateFloatAsState(
+                        targetValue = if (showMovePicker) 0f else 1f,
+                        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                        label = "mainSheetContentAlpha"
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = mainContentAlpha }
+                    ) {
                         // 顶部拖拽把手条：支持向下拖动关闭浮窗，未达阈值时弹性回位
                         Box(
                             modifier = Modifier
@@ -696,6 +713,35 @@ fun FloatingWindowContent(
                                     currentIndex = safeIndex,
                                     deleteEffect = deleteEffect,
                                     liquidGlassEnabled = liquidGlassEnabled,
+                                    likedUris = likedUriSet,
+                                    onToggleLike = { uri ->
+                                        scope.launch { preferencesRepository.toggleLike(uri) }
+                                    },
+                                    onSharePhoto = { targetSelection ->
+                                        if (!isClosing) {
+                                            val pos = photos.indexOfFirst { it.photoInfo.uri == targetSelection.photoInfo.uri }
+                                                .takeIf { it >= 0 } ?: currentIndex
+                                            SessionStore.setIndex(context, pos)
+                                            closeWithAnimation {
+                                                runCatching {
+                                                    val uri = Uri.parse(targetSelection.photoInfo.uri)
+                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "image/*"
+                                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    }
+                                                    val chooser = Intent.createChooser(
+                                                        shareIntent,
+                                                        context.getString(R.string.gallery_share)
+                                                    ).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                    context.startActivity(chooser)
+                                                }
+                                                onDismiss()
+                                            }
+                                        }
+                                    },
                                     headerDragModifier = sheetDragModifier,
                                     currentSheetOffsetPx = { sheetDragOffset.value },
                                     onImagePullOffset = { rawPullPx ->
@@ -827,6 +873,7 @@ fun FloatingWindowContent(
                             recentRelativePaths = recentTargets,
                             flaggedAlbums = flaggedAlbums,
                             isLoading = isAlbumsLoading,
+                            embeddedInSheet = true,
                             onFocusableChange = onFocusableChange,
                             onSelectTarget = { target ->
                                 val position = currentIndex
@@ -860,6 +907,7 @@ internal fun MoveAlbumPickerOverlay(
     recentRelativePaths: List<String>,
     flaggedAlbums: Set<String>,
     isLoading: Boolean,
+    embeddedInSheet: Boolean = false,
     onFocusableChange: (Boolean) -> Unit,
     onSelectTarget: (MoveTarget) -> Unit,
     onClose: () -> Unit
@@ -967,30 +1015,39 @@ internal fun MoveAlbumPickerOverlay(
                 translationY = pickerDragOffset.value.coerceAtLeast(0f)
             },
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        color = LiquidGlass.sheetContainerColor(
-            background = MaterialTheme.colorScheme.background,
-            primary = MaterialTheme.colorScheme.primary,
-            isDark = pickerIsDark,
-            enabled = pickerGlassEnabled
-        ),
-        border = LiquidGlass.rimBorder(
-            primary = MaterialTheme.colorScheme.primary,
-            outlineVariant = MaterialTheme.colorScheme.outlineVariant,
-            isDark = pickerIsDark,
-            enabled = pickerGlassEnabled,
-            width = if (pickerGlassEnabled) 1.dp else 0.5.dp
-        )
+        color = if (embeddedInSheet) {
+            Color.Transparent
+        } else {
+            LiquidGlass.sheetContainerColor(
+                background = MaterialTheme.colorScheme.background,
+                primary = MaterialTheme.colorScheme.primary,
+                isDark = pickerIsDark,
+                enabled = pickerGlassEnabled
+            )
+        },
+        border = if (embeddedInSheet) {
+            null
+        } else {
+            LiquidGlass.rimBorder(
+                primary = MaterialTheme.colorScheme.primary,
+                outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+                isDark = pickerIsDark,
+                enabled = pickerGlassEnabled,
+                width = if (pickerGlassEnabled) 1.dp else 0.5.dp
+            )
+        }
     ) {
+        // 与主整理卡片保持完全一致的顶部把手与标题行垂直偏移，右上角关闭叉号精确重合
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(pickerDragModifier)
-                    .padding(top = 2.dp, bottom = 8.dp),
+                    .padding(top = 12.dp, bottom = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
@@ -1001,6 +1058,8 @@ internal fun MoveAlbumPickerOverlay(
                         .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f))
                 )
             }
+
+            Spacer(modifier = Modifier.height(4.dp))
 
             Row(
                 modifier = Modifier
@@ -1179,7 +1238,9 @@ internal fun MoveAlbumPickerOverlay(
                                         .animateItem(),
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (isRecent) {
-                                        MaterialTheme.colorScheme.surface
+                                        MaterialTheme.colorScheme.primaryContainer.copy(
+                                            alpha = if (pickerIsDark) 0.34f else 0.44f
+                                        )
                                     } else {
                                         Color.Transparent
                                     }
@@ -1365,6 +1426,9 @@ fun PhotoViewerContent(
     currentIndex: Int,
     deleteEffect: DeleteEffect = PreferencesRepository.DEFAULT_DELETE_EFFECT,
     liquidGlassEnabled: Boolean = PreferencesRepository.DEFAULT_LIQUID_GLASS_ENABLED,
+    likedUris: Set<String> = emptySet(),
+    onToggleLike: (String) -> Unit = {},
+    onSharePhoto: (PhotoSelection) -> Unit = {},
     headerDragModifier: Modifier = Modifier,
     currentSheetOffsetPx: () -> Float = { 0f },
     onImagePullOffset: (Float) -> Unit = {},
@@ -1515,8 +1579,18 @@ fun PhotoViewerContent(
                     }
                 }
             }
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_close))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { onSharePhoto(photoSelection) }) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = stringResource(R.string.gallery_share),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_close))
+                }
             }
         }
 
@@ -1559,7 +1633,7 @@ fun PhotoViewerContent(
                         DeleteEffect.DUST -> {
                             deleteAnimProgress.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 285, easing = FastOutSlowInEasing)
+                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
                             )
                         }
                         DeleteEffect.FADE -> {
@@ -1572,7 +1646,7 @@ fun PhotoViewerContent(
                             deleteAnimProgress.animateTo(
                                 targetValue = 1f,
                                 animationSpec = tween(
-                                    durationMillis = 240,
+                                    durationMillis = 185,
                                     easing = CubicBezierEasing(0.32f, 0f, 0.72f, 1f)
                                 )
                             )
@@ -1581,11 +1655,11 @@ fun PhotoViewerContent(
                     onAction(PhotoAction.MARK_DELETE)
                     if (idx < photos.lastIndex) {
                         // 等待翻页切换离开当前页再清空特效态，避免已成尘/折收的图片短暂闪回
-                        withTimeoutOrNull(260L) {
+                        withTimeoutOrNull(200L) {
                             snapshotFlow { pagerState.currentPage }.first { it != idx }
                         }
                     } else {
-                        delay(180L)
+                        delay(125L)
                     }
                 } finally {
                     deletingUri = null
@@ -2282,6 +2356,139 @@ fun PhotoViewerContent(
                                     )
                             )
                         }
+                    }
+                }
+            }
+            // 图片显示区域右下角浮动「喜欢」按钮 + 点击爱心上浮隐现短特效（无震动）
+            val currentPhotoUri = photoSelection.photoInfo.uri
+            val isCurrentLiked = currentPhotoUri in likedUris
+            var likeBurstTrigger by remember { mutableIntStateOf(0) }
+            val likeBurstProgress = remember { Animatable(0f) }
+            val likeBtnScale = remember { Animatable(1f) }
+            val heartRoseColor = Color(0xFFE05A6D)
+
+            LaunchedEffect(likeBurstTrigger) {
+                if (likeBurstTrigger > 0) {
+                    launch {
+                        likeBtnScale.snapTo(1f)
+                        likeBtnScale.animateTo(1.22f, tween(95, easing = FastOutSlowInEasing))
+                        likeBtnScale.animateTo(
+                            1f,
+                            spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        )
+                    }
+                    likeBurstProgress.snapTo(0f)
+                    likeBurstProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+                    )
+                    likeBurstProgress.snapTo(0f)
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = 12.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                // 上浮隐现的柔和爱心短特效（3 颗大小错落的爱心自按钮轻盈上浮并淡出）
+                val burstP = likeBurstProgress.value
+                if (burstP > 0.001f && burstP < 0.999f) {
+                    val alpha1 = sin(burstP * PI).toFloat().coerceIn(0f, 1f)
+                    val t2 = ((burstP - 0.10f) / 0.90f).coerceIn(0f, 1f)
+                    val alpha2 = if (t2 > 0f) sin(t2 * PI).toFloat().coerceIn(0f, 1f) * 0.85f else 0f
+                    val t3 = ((burstP - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                    val alpha3 = if (t3 > 0f) sin(t3 * PI).toFloat().coerceIn(0f, 1f) * 0.72f else 0f
+
+                    Icon(
+                        imageVector = Icons.Default.Favorite,
+                        contentDescription = null,
+                        tint = heartRoseColor,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer {
+                                translationY = -(24.dp.toPx() + 44.dp.toPx() * burstP)
+                                translationX = (-4.dp.toPx()) * sin(burstP * PI * 1.5).toFloat()
+                                val sc = 0.72f + 0.42f * sin(burstP * PI).toFloat()
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = alpha1
+                            }
+                    )
+                    if (alpha2 > 0.01f) {
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = null,
+                            tint = heartRoseColor.copy(alpha = 0.9f),
+                            modifier = Modifier
+                                .size(13.dp)
+                                .graphicsLayer {
+                                    translationY = -(20.dp.toPx() + 52.dp.toPx() * t2)
+                                    translationX = -(12.dp.toPx() * t2)
+                                    val sc = 0.65f + 0.35f * sin(t2 * PI).toFloat()
+                                    scaleX = sc
+                                    scaleY = sc
+                                    alpha = alpha2
+                                }
+                        )
+                    }
+                    if (alpha3 > 0.01f) {
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = null,
+                            tint = heartRoseColor.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .size(11.dp)
+                                .graphicsLayer {
+                                    translationY = -(18.dp.toPx() + 46.dp.toPx() * t3)
+                                    translationX = 11.dp.toPx() * t3
+                                    val sc = 0.60f + 0.35f * sin(t3 * PI).toFloat()
+                                    scaleX = sc
+                                    scaleY = sc
+                                    alpha = alpha3
+                                }
+                        )
+                    }
+                }
+
+                val likeBg = if (isSystemInDarkTheme()) {
+                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f)
+                } else {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                }
+                Surface(
+                    onClick = {
+                        val willLike = !isCurrentLiked
+                        onToggleLike(currentPhotoUri)
+                        if (willLike) {
+                            likeBurstTrigger++
+                        }
+                    },
+                    shape = CircleShape,
+                    color = likeBg,
+                    border = BorderStroke(
+                        width = 0.6.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                    ),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .graphicsLayer {
+                            scaleX = likeBtnScale.value
+                            scaleY = likeBtnScale.value
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isCurrentLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = stringResource(R.string.gallery_like),
+                            tint = if (isCurrentLiked) heartRoseColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }

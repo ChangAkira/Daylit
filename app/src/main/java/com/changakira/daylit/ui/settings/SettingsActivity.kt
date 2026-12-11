@@ -386,11 +386,7 @@ fun SettingsScreen(
                                 lineHeight = 20.sp
                             )
                         },
-                        confirmButton = {
-                            TextButton(onClick = { showCostDialog = false }) {
-                                Text(stringResource(R.string.settings_all_files_warn_ok))
-                            }
-                        }
+                        confirmButton = {}
                     )
                 }
             }

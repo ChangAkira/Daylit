@@ -81,14 +81,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import android.app.WallpaperManager
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -144,6 +155,7 @@ import com.changakira.daylit.R
 import com.changakira.daylit.data.model.AlbumInfo
 import com.changakira.daylit.data.model.MoveTarget
 import com.changakira.daylit.data.model.PhotoInfo
+import com.changakira.daylit.data.repository.AlbumSortOrder
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.session.SessionPreloader
@@ -418,6 +430,28 @@ internal fun computeRowStaggerDelayMs(
     return (baseDelayMs + relativeRow * rowStepMs).coerceAtMost(maxDelayMs)
 }
 
+/**
+ * 网格缩略图与相册封面「从上到下、从左到右」有序错峰解码延迟计算：
+ * 同一行内按列序号由左向右递增，且下一行首列延迟大于上一行末列，
+ * 视觉上形成自然柔和的逐行逐列扫入观感，已命中内存缓存项零延迟直出。
+ */
+internal fun computeGridStaggerDelayMs(
+    itemIndex: Int,
+    firstVisibleIndex: Int,
+    columns: Int,
+    baseDelayMs: Long = 14L,
+    rowStepMs: Long = 34L,
+    colStepMs: Long = 10L,
+    maxDelayMs: Long = 260L
+): Long {
+    val safeCols = columns.coerceAtLeast(1)
+    val relIdx = (itemIndex - firstVisibleIndex).coerceAtLeast(0)
+    val relativeRow = relIdx / safeCols
+    val col = itemIndex.coerceAtLeast(0) % safeCols
+    val effectiveRowStep = maxOf(rowStepMs, safeCols * colStepMs)
+    return (baseDelayMs + relativeRow * effectiveRowStep + col * colStepMs).coerceAtMost(maxDelayMs)
+}
+
 class GalleryBrowserActivity : ComponentActivity() {
     companion object {
         private const val TAG = "GalleryBrowserActivity"
@@ -569,6 +603,12 @@ private fun GalleryBrowserScreen(
     val preferencesRepository = remember(context) { PreferencesRepository(context) }
     val recentTargets by preferencesRepository.recentMoveTargets.collectAsState(initial = emptyList())
     val flaggedAlbums by preferencesRepository.flaggedAlbums.collectAsState(initial = emptySet())
+    val likedPhotoUris by preferencesRepository.likedPhotoUris.collectAsState(initial = emptyList())
+    val likedUriSet = remember(likedPhotoUris) { likedPhotoUris.toSet() }
+    val albumCoverOverrides by preferencesRepository.albumCoverOverrides.collectAsState(initial = emptyMap())
+    val albumSortOrder by preferencesRepository.albumSortOrder.collectAsState(initial = AlbumSortOrder.RECENT_DESC)
+    val customAlbumOrder by preferencesRepository.customAlbumOrder.collectAsState(initial = emptyList())
+    val likeAlbumTitle = stringResource(R.string.gallery_like_album_name)
 
     var destination by remember {
         mutableStateOf<GalleryDestination>(
@@ -590,8 +630,44 @@ private fun GalleryBrowserScreen(
     val albumPhotosCache = remember { mutableStateMapOf<String, List<PhotoInfo>>() }
     var loadingAlbumKey by remember { mutableStateOf<String?>(null) }
 
-    var allAlbums by remember { mutableStateOf<List<PhotoRepository.GalleryAlbumSummary>>(emptyList()) }
+    var rawAlbums by remember { mutableStateOf<List<PhotoRepository.GalleryAlbumSummary>>(emptyList()) }
     var isAlbumsLoaded by remember { mutableStateOf(false) }
+
+    // 组合特殊「喜欢」相册（永置最顶，不参与任何用户排序）+ 自定义封面覆盖 + 用户排序
+    val displayAlbums = remember(
+        rawAlbums,
+        likedPhotoUris,
+        albumCoverOverrides,
+        albumSortOrder,
+        customAlbumOrder,
+        likeAlbumTitle
+    ) {
+        val likeCover = albumCoverOverrides[PhotoRepository.LIKE_ALBUM_STABLE_KEY]
+            ?.takeIf { it in likedPhotoUris }
+            ?: likedPhotoUris.firstOrNull()
+        val likeSummary = PhotoRepository.GalleryAlbumSummary(
+            bucketId = PhotoRepository.LIKE_ALBUM_BUCKET_ID,
+            name = likeAlbumTitle,
+            relativePath = PhotoRepository.LIKE_ALBUM_RELATIVE_PATH,
+            coverUri = likeCover,
+            photoCount = likedPhotoUris.size,
+            latestDateAdded = Long.MAX_VALUE
+        )
+        val overriddenDeviceAlbums = rawAlbums.map { album ->
+            val stableKey = PhotoRepository.galleryAlbumStableKey(
+                album.bucketId,
+                album.relativePath,
+                album.name
+            )
+            val customCover = albumCoverOverrides[stableKey]
+            if (!customCover.isNullOrBlank()) album.copy(coverUri = customCover) else album
+        }
+        PhotoRepository.sortGalleryAlbums(
+            albums = listOf(likeSummary) + overriddenDeviceAlbums,
+            sortOrder = albumSortOrder,
+            customOrderKeys = customAlbumOrder
+        )
+    }
 
     // 记忆「全部相册」以及每个「单个相册网格」的滚动状态：
     // 只有首次从长按定位退回原相册时自动定位并跳动；此后翻动后进入大图再返回均保持上次滚动位置
@@ -619,10 +695,18 @@ private fun GalleryBrowserScreen(
         GalleryDestination.AlbumList -> null
     }
 
-    LaunchedEffect(activeAlbumRef) {
+    LaunchedEffect(activeAlbumRef, likedPhotoUris) {
         val (bucketId, albumName) = activeAlbumRef ?: return@LaunchedEffect
         val key = albumCacheKey(bucketId, albumName)
-        if (!albumPhotosCache.containsKey(key)) {
+        if (bucketId == PhotoRepository.LIKE_ALBUM_BUCKET_ID) {
+            val isFirstLoad = !albumPhotosCache.containsKey(key)
+            if (isFirstLoad) loadingAlbumKey = key
+            val loaded = photoRepository.getPhotosByUris(likedPhotoUris)
+            albumPhotosCache[key] = loaded
+            if (loadingAlbumKey == key) {
+                loadingAlbumKey = null
+            }
+        } else if (!albumPhotosCache.containsKey(key)) {
             loadingAlbumKey = key
             val loaded = photoRepository.getAlbumPhotos(bucketId, albumName)
             albumPhotosCache[key] = loaded
@@ -645,7 +729,7 @@ private fun GalleryBrowserScreen(
 
     LaunchedEffect(destination is GalleryDestination.AlbumList, isAlbumsLoaded) {
         if (destination is GalleryDestination.AlbumList && !isAlbumsLoaded) {
-            allAlbums = photoRepository.getGalleryAlbums()
+            rawAlbums = photoRepository.getGalleryAlbums()
             isAlbumsLoaded = true
         }
     }
@@ -658,7 +742,7 @@ private fun GalleryBrowserScreen(
         }
     }
 
-    fun applyLocalRemoval(removedUris: Set<String>) {
+    fun applyLocalRemoval(removedUris: Set<String>, isDelete: Boolean = true) {
         if (removedUris.isEmpty()) return
         SessionPreloader.markMediaDirty()
 
@@ -669,17 +753,24 @@ private fun GalleryBrowserScreen(
             return id != null && id in removedIds
         }
 
-        // 同步清理内存缩略图缓存，避免残留已删图片
-        context.imageLoader.memoryCache?.let { mem ->
-            removedUris.forEach { uri ->
-                mem.remove(MemoryCache.Key("thumb_$uri"))
-                mem.remove(MemoryCache.Key("cover_$uri"))
-                mem.remove(MemoryCache.Key(uri))
+        if (isDelete) {
+            // 同步从特殊「喜欢」相册中移除已删除照片
+            scope.launch { preferencesRepository.removeLikedUris(removedUris) }
+            // 同步清理内存缩略图缓存，避免残留已删图片
+            context.imageLoader.memoryCache?.let { mem ->
+                removedUris.forEach { uri ->
+                    mem.remove(MemoryCache.Key("thumb_$uri"))
+                    mem.remove(MemoryCache.Key("cover_$uri"))
+                    mem.remove(MemoryCache.Key(uri))
+                }
             }
         }
 
-        // 遍历全部已加载相册缓存统一剔除，彻底规避 bucketId 键名不一致导致的未刷新问题
+        val likeCacheKey = albumCacheKey(PhotoRepository.LIKE_ALBUM_BUCKET_ID, likeAlbumTitle)
+
+        // 遍历全部已加载相册缓存统一剔除（移动照片时保留「喜欢」相册条目）
         for (cacheKey in albumPhotosCache.keys.toList()) {
+            if (!isDelete && cacheKey == likeCacheKey) continue
             val currentList = albumPhotosCache[cacheKey] ?: continue
             val filtered = currentList.filterNot { matchesRemoved(it.uri) }
             if (filtered.size != currentList.size) {
@@ -859,7 +950,7 @@ private fun GalleryBrowserScreen(
                 if (movedUris.isNotEmpty()) {
                     recordHandledAndNotify(movedUris.size)
                     albumPhotosCache.remove(albumCacheKey(target.bucketId, target.albumName))
-                    applyLocalRemoval(movedUris)
+                    applyLocalRemoval(movedUris, isDelete = false)
                     val msg = if (failedCount > 0) {
                         context.getString(R.string.confirm_toast_moved_partial, movedUris.size, failedCount)
                     } else {
@@ -875,6 +966,154 @@ private fun GalleryBrowserScreen(
                 }
             } catch (e: Exception) {
                 Log.e("GalleryBrowser", "移动照片失败", e)
+            } finally {
+                isMutating = false
+            }
+        }
+    }
+
+    fun resolveStableAlbumKey(bucketId: Long, albumName: String): String {
+        if (bucketId == PhotoRepository.LIKE_ALBUM_BUCKET_ID) {
+            return PhotoRepository.LIKE_ALBUM_STABLE_KEY
+        }
+        val matched = rawAlbums.firstOrNull { isSameAlbum(it.bucketId, it.name, bucketId, albumName) }
+        return PhotoRepository.galleryAlbumStableKey(
+            bucketId = bucketId,
+            relativePath = matched?.relativePath.orEmpty(),
+            name = albumName
+        )
+    }
+
+    fun executeRenameAlbum(
+        bucketId: Long,
+        oldAlbumName: String,
+        currentPhotos: List<PhotoInfo>,
+        newNameRaw: String
+    ) {
+        if (bucketId == PhotoRepository.LIKE_ALBUM_BUCKET_ID || isMutating) return
+        val cleanName = PhotoRepository.sanitizeAlbumName(newNameRaw)
+        if (cleanName == null) {
+            Toast.makeText(
+                context.applicationContext,
+                context.getString(R.string.gallery_rename_failed),
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        if (cleanName == oldAlbumName) return
+
+        isMutating = true
+        scope.launch {
+            try {
+                val photosToMove = if (currentPhotos.isNotEmpty()) {
+                    currentPhotos
+                } else {
+                    photoRepository.getAlbumPhotos(bucketId, oldAlbumName)
+                }
+                if (photosToMove.isEmpty()) {
+                    Toast.makeText(
+                        context.applicationContext,
+                        context.getString(R.string.gallery_rename_failed),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@launch
+                }
+
+                val oldRelPath = rawAlbums
+                    .firstOrNull { isSameAlbum(it.bucketId, it.name, bucketId, oldAlbumName) }
+                    ?.relativePath
+                    ?: photoRepository.getAllAlbums()
+                        .firstOrNull { isSameAlbum(it.bucketId, it.name, bucketId, oldAlbumName) }
+                        ?.relativePath
+                    ?: PhotoRepository.buildNewAlbumRelativePath(oldAlbumName)
+                val targetRelPath = PhotoRepository.buildRenamedRelativePath(oldRelPath, cleanName)
+                if (targetRelPath.isBlank()) {
+                    Toast.makeText(
+                        context.applicationContext,
+                        context.getString(R.string.gallery_rename_failed),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@launch
+                }
+
+                val needsBatchWrite = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    !PermissionHelper.canDeleteWithoutConfirm(context)
+                if (needsBatchWrite) {
+                    val writeReq = MediaStore.createWriteRequest(
+                        context.contentResolver,
+                        photosToMove.map { Uri.parse(it.uri) }
+                    )
+                    val approved = requestIntentSender(writeReq.intentSender)
+                    if (!approved) return@launch
+                }
+
+                val target = MoveTarget(
+                    albumName = cleanName,
+                    relativePath = targetRelPath
+                )
+                var movedCount = 0
+                for (photo in photosToMove) {
+                    when (val res = photoRepository.movePhoto(photo.uri, target)) {
+                        is PhotoRepository.MoveResult.Success -> movedCount++
+                        is PhotoRepository.MoveResult.NeedsPermission -> {
+                            val granted = requestIntentSender(res.intentSender)
+                            if (granted && photoRepository.movePhoto(photo.uri, target) is PhotoRepository.MoveResult.Success) {
+                                movedCount++
+                            }
+                        }
+                        is PhotoRepository.MoveResult.Failure -> Unit
+                    }
+                }
+
+                if (movedCount > 0) {
+                    SessionPreloader.markMediaDirty()
+                    val oldStableKey = PhotoRepository.galleryAlbumStableKey(bucketId, oldRelPath, oldAlbumName)
+                    val newStableKey = PhotoRepository.galleryAlbumStableKey(0L, targetRelPath, cleanName)
+                    preferencesRepository.migrateAlbumPreferencesOnRename(
+                        oldName = oldAlbumName,
+                        newName = cleanName,
+                        oldKey = oldStableKey,
+                        newKey = newStableKey
+                    )
+                    val refreshedAlbums = photoRepository.getGalleryAlbums()
+                    rawAlbums = refreshedAlbums
+                    isAlbumsLoaded = true
+
+                    val newSummary = refreshedAlbums.firstOrNull {
+                        PhotoRepository.normalizeRelativePath(it.relativePath)
+                            .equals(targetRelPath, ignoreCase = true)
+                    } ?: refreshedAlbums.firstOrNull { it.name == cleanName }
+                    val newBucketId = newSummary?.bucketId ?: -1L
+                    val oldCacheKey = albumCacheKey(bucketId, oldAlbumName)
+                    val newCacheKey = albumCacheKey(newBucketId, cleanName)
+                    albumPhotosCache.remove(oldCacheKey)
+                    albumPhotosCache[newCacheKey] = photoRepository.getAlbumPhotos(newBucketId, cleanName)
+                    val cur = destination
+                    if (cur is GalleryDestination.AlbumGrid) {
+                        destination = cur.copy(
+                            bucketId = newBucketId,
+                            albumName = cleanName
+                        )
+                    }
+                    Toast.makeText(
+                        context.applicationContext,
+                        context.getString(R.string.gallery_rename_success, cleanName),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context.applicationContext,
+                        context.getString(R.string.gallery_rename_failed),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (e: Exception) {
+                Log.e("GalleryBrowser", "重命名相册失败", e)
+                Toast.makeText(
+                    context.applicationContext,
+                    context.getString(R.string.gallery_rename_failed),
+                    Toast.LENGTH_SHORT
+                ).show()
             } finally {
                 isMutating = false
             }
@@ -929,12 +1168,27 @@ private fun GalleryBrowserScreen(
                         initialUri = dest.initialUri,
                         albumPhotos = cachedPhotos,
                         fallbackPhoto = fallbackPhoto,
+                        likedUris = likedUriSet,
                         isMutating = isMutating,
                         onBackToGrid = { handleBack() },
                         onOpenInSystemGallery = { photo ->
                             PhotoLocator.openPhotoInSystemGallery(context, photo)
                         },
                         onSharePhoto = { photo -> sharePhoto(context, photo) },
+                        onToggleLike = { photo ->
+                            scope.launch {
+                                val liked = preferencesRepository.toggleLike(photo.uri)
+                                Toast.makeText(
+                                    context.applicationContext,
+                                    context.getString(
+                                        if (liked) R.string.gallery_toast_liked
+                                        else R.string.gallery_toast_unliked
+                                    ),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        onSetAsWallpaper = { photo -> setPhotoAsWallpaper(context, photo) },
                         onMovePhoto = { photo -> openMovePickerFor(listOf(photo)) },
                         onDeletePhoto = { photo -> requestDeletePhotos(listOf(photo)) }
                     )
@@ -942,9 +1196,14 @@ private fun GalleryBrowserScreen(
 
                 is GalleryDestination.AlbumGrid -> {
                     val key = albumCacheKey(dest.bucketId, dest.albumName)
+                    val isLikeAlbum = dest.bucketId == PhotoRepository.LIKE_ALBUM_BUCKET_ID
+                    val stableKey = remember(dest.bucketId, dest.albumName, rawAlbums) {
+                        resolveStableAlbumKey(dest.bucketId, dest.albumName)
+                    }
+                    val hasCustomCover = albumCoverOverrides.containsKey(stableKey)
                     val photos = albumPhotosCache[key].orEmpty()
                     val isLoading = loadingAlbumKey == key && photos.isEmpty()
-                    val isOriginAlbum = originPhoto != null && isSameAlbum(
+                    val isOriginAlbum = !isLikeAlbum && originPhoto != null && isSameAlbum(
                         dest.bucketId, dest.albumName,
                         originPhoto.bucketId, originPhoto.albumName
                     )
@@ -957,7 +1216,10 @@ private fun GalleryBrowserScreen(
                     GalleryAlbumGridLayer(
                         albumKey = key,
                         albumName = dest.albumName,
+                        isLikeAlbum = isLikeAlbum,
+                        hasCustomCover = hasCustomCover,
                         photos = photos,
+                        likedUris = likedUriSet,
                         isLoading = isLoading,
                         gridState = rememberedGridState,
                         hasInitializedLocation = key in initializedAlbumGridKeys,
@@ -972,6 +1234,42 @@ private fun GalleryBrowserScreen(
                                 initialUri = photo.uri
                             )
                         },
+                        onBatchSetLike = { selected, like ->
+                            scope.launch {
+                                preferencesRepository.setLiked(selected.map { it.uri }, like)
+                                selectionResetToken++
+                                Toast.makeText(
+                                    context.applicationContext,
+                                    context.getString(
+                                        if (like) R.string.gallery_toast_liked
+                                        else R.string.gallery_toast_unliked
+                                    ),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        onRenameAlbum = { newName ->
+                            executeRenameAlbum(
+                                bucketId = dest.bucketId,
+                                oldAlbumName = dest.albumName,
+                                currentPhotos = photos,
+                                newNameRaw = newName
+                            )
+                        },
+                        onSetAlbumCover = { coverUri ->
+                            scope.launch {
+                                val targetKey = resolveStableAlbumKey(dest.bucketId, dest.albumName)
+                                preferencesRepository.setAlbumCover(targetKey, coverUri)
+                                Toast.makeText(
+                                    context.applicationContext,
+                                    context.getString(
+                                        if (coverUri != null) R.string.gallery_cover_updated
+                                        else R.string.gallery_cover_reset
+                                    ),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
                         onMoveSelected = { selected -> openMovePickerFor(selected) },
                         onDeleteSelected = { selected -> requestDeletePhotos(selected) },
                         onBackToAlbums = { destination = GalleryDestination.AlbumList }
@@ -980,8 +1278,9 @@ private fun GalleryBrowserScreen(
 
                 GalleryDestination.AlbumList -> {
                     GalleryAlbumListLayer(
-                        albums = allAlbums,
-                        isLoading = !isAlbumsLoaded && allAlbums.isEmpty(),
+                        albums = displayAlbums,
+                        sortOrder = albumSortOrder,
+                        isLoading = !isAlbumsLoaded && rawAlbums.isEmpty(),
                         gridState = albumListGridState,
                         searchQuery = albumListSearchQuery,
                         onSearchQueryChange = { albumListSearchQuery = it },
@@ -990,11 +1289,21 @@ private fun GalleryBrowserScreen(
                         hasOriginAnchor = originPhoto != null,
                         originBucketId = originPhoto?.bucketId ?: -1L,
                         originAlbumName = originPhoto?.albumName.orEmpty(),
+                        onSelectSortOrder = { order ->
+                            scope.launch { preferencesRepository.setAlbumSortOrder(order) }
+                        },
+                        onSaveCustomOrder = { orderedKeys ->
+                            scope.launch {
+                                preferencesRepository.setCustomAlbumOrder(orderedKeys)
+                                preferencesRepository.setAlbumSortOrder(AlbumSortOrder.CUSTOM)
+                            }
+                        },
                         onAlbumClick = { album ->
-                            val isOrigin = originPhoto != null && isSameAlbum(
-                                album.bucketId, album.name,
-                                originPhoto.bucketId, originPhoto.albumName
-                            )
+                            val isOrigin = album.bucketId != PhotoRepository.LIKE_ALBUM_BUCKET_ID &&
+                                originPhoto != null && isSameAlbum(
+                                    album.bucketId, album.name,
+                                    originPhoto.bucketId, originPhoto.albumName
+                                )
                             destination = GalleryDestination.AlbumGrid(
                                 bucketId = album.bucketId,
                                 albumName = album.name,
@@ -1072,10 +1381,13 @@ private fun GalleryPhotoViewerLayer(
     initialUri: String,
     albumPhotos: List<PhotoInfo>,
     fallbackPhoto: PhotoInfo?,
+    likedUris: Set<String>,
     isMutating: Boolean,
     onBackToGrid: () -> Unit,
     onOpenInSystemGallery: (PhotoInfo) -> Unit,
     onSharePhoto: (PhotoInfo) -> Unit,
+    onToggleLike: (PhotoInfo) -> Unit,
+    onSetAsWallpaper: (PhotoInfo) -> Unit,
     onMovePhoto: (PhotoInfo) -> Unit,
     onDeletePhoto: (PhotoInfo) -> Unit
 ) {
@@ -1244,23 +1556,12 @@ private fun GalleryPhotoViewerLayer(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        val glassEnabled = ThemeState.liquidGlassEnabled
-                        val fabContainerColor = LiquidGlass.floatingChromeColor(
-                            chromeBase = chromeBarBg,
-                            isDark = isDark,
-                            enabled = glassEnabled
-                        )
-                        val fabBorder = if (glassEnabled) {
-                            LiquidGlass.rimBorder(
-                                primary = MaterialTheme.colorScheme.primary,
-                                outlineVariant = MaterialTheme.colorScheme.outlineVariant,
-                                isDark = isDark,
-                                enabled = true,
-                                width = 1.dp
-                            )
-                        } else {
-                            BorderStroke(0.7.dp, barDividerColor)
-                        }
+                        // 右下角浮动圆形按钮采用克制干净的柔和半透明底色（取消液态玻璃对角高光细边）
+                        val fabContainerColor = chromeBarBg.copy(alpha = if (isDark) 0.86f else 0.90f)
+                        val fabBorder = BorderStroke(0.6.dp, barDividerColor)
+                        val isLiked = currentPhoto.uri in likedUris
+                        val heartRoseColor = Color(0xFFE05A6D)
+
                         FloatingCircleActionButton(
                             icon = Icons.Default.Info,
                             contentDescription = stringResource(R.string.gallery_info_title),
@@ -1269,6 +1570,15 @@ private fun GalleryPhotoViewerLayer(
                             border = fabBorder,
                             enabled = true,
                             onClick = { showPhotoInfo = true }
+                        )
+                        FloatingCircleActionButton(
+                            icon = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = stringResource(R.string.gallery_like),
+                            containerColor = fabContainerColor,
+                            iconTint = if (isLiked) heartRoseColor else MaterialTheme.colorScheme.onSurface,
+                            border = fabBorder,
+                            enabled = !isMutating,
+                            onClick = { onToggleLike(currentPhoto) }
                         )
                         FloatingCircleActionButton(
                             icon = MoveFolderIcon,
@@ -1296,6 +1606,10 @@ private fun GalleryPhotoViewerLayer(
         if (showPhotoInfo) {
             PhotoInfoDialog(
                 photo = currentPhoto,
+                onSetAsWallpaper = {
+                    showPhotoInfo = false
+                    onSetAsWallpaper(currentPhoto)
+                },
                 onDismiss = { showPhotoInfo = false }
             )
         }
@@ -1337,6 +1651,7 @@ private fun FloatingCircleActionButton(
 @Composable
 private fun PhotoInfoDialog(
     photo: PhotoInfo,
+    onSetAsWallpaper: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val timestamp = if (photo.dateModified > 0L) photo.dateModified else photo.dateAdded
@@ -1393,8 +1708,11 @@ private fun PhotoInfoDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.cd_close))
+            TextButton(onClick = onSetAsWallpaper) {
+                Text(
+                    text = stringResource(R.string.gallery_info_set_as),
+                    fontWeight = FontWeight.Medium
+                )
             }
         }
     )
@@ -1642,7 +1960,10 @@ private fun ZoomableGalleryPhoto(
 private fun GalleryAlbumGridLayer(
     albumKey: String,
     albumName: String,
+    isLikeAlbum: Boolean,
+    hasCustomCover: Boolean,
     photos: List<PhotoInfo>,
+    likedUris: Set<String>,
     isLoading: Boolean,
     gridState: LazyGridState,
     hasInitializedLocation: Boolean,
@@ -1651,6 +1972,9 @@ private fun GalleryAlbumGridLayer(
     selectionResetToken: Int,
     isMutating: Boolean,
     onPhotoClick: (PhotoInfo) -> Unit,
+    onBatchSetLike: (List<PhotoInfo>, Boolean) -> Unit,
+    onRenameAlbum: (String) -> Unit,
+    onSetAlbumCover: (String?) -> Unit,
     onMoveSelected: (List<PhotoInfo>) -> Unit,
     onDeleteSelected: (List<PhotoInfo>) -> Unit,
     onBackToAlbums: () -> Unit
@@ -1697,6 +2021,16 @@ private fun GalleryAlbumGridLayer(
     var dragPointerPos by remember { mutableStateOf(Offset.Zero) }
     var gridHeightPx by remember { mutableFloatStateOf(0f) }
 
+    // 修复：长按选中单张照片直接抬手时，避免同一次 UP 事件继续穿透触发子项 clickable 将刚选中的照片反选取消
+    var ignoreUpClickForUri by remember(albumKey) { mutableStateOf<String?>(null) }
+    var clearIgnoreJob by remember(albumKey) { mutableStateOf<Job?>(null) }
+
+    // 单个相册设置菜单：重命名 / 设置封面
+    var showAlbumMenu by remember(albumKey) { mutableStateOf(false) }
+    var showRenameDialog by remember(albumKey) { mutableStateOf(false) }
+    var isPickingCover by remember(albumKey) { mutableStateOf(false) }
+    val latestIsPickingCover by rememberUpdatedState(isPickingCover)
+
     LaunchedEffect(selectionResetToken) {
         selectedUris = emptySet()
     }
@@ -1739,7 +2073,11 @@ private fun GalleryAlbumGridLayer(
         }
     }
 
-    BackHandler(enabled = inSelectionMode) {
+    BackHandler(enabled = isPickingCover) {
+        isPickingCover = false
+    }
+
+    BackHandler(enabled = inSelectionMode && !isPickingCover) {
         selectedUris = emptySet()
     }
 
@@ -1748,7 +2086,7 @@ private fun GalleryAlbumGridLayer(
         color = MaterialTheme.colorScheme.background
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 顶部栏：普通模式（移除右上角关闭按钮，仅保留定位图标）/ 多选模式平滑切换
+            // 顶部栏：普通模式（定位按钮 + 三点相册设置）/ 选择封面模式 / 多选模式平滑切换
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1757,7 +2095,33 @@ private fun GalleryAlbumGridLayer(
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (inSelectionMode) {
+                if (isPickingCover) {
+                    IconButton(onClick = { isPickingCover = false }) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.confirm_cancel)
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.gallery_pick_cover_title),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (hasCustomCover) {
+                        TextButton(
+                            onClick = {
+                                onSetAlbumCover(null)
+                                isPickingCover = false
+                            }
+                        ) {
+                            Text(text = stringResource(R.string.gallery_cover_reset_btn))
+                        }
+                    }
+                } else if (inSelectionMode) {
                     IconButton(onClick = { selectedUris = emptySet() }) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -1806,7 +2170,7 @@ private fun GalleryAlbumGridLayer(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    // 图标化定位按钮：无定位锚点或原图已删时禁用；可用时平滑滚动到位并触发跳动两次动画
+                    // 定位按钮前移至三点菜单左侧：无定位锚点或原图已删时禁用
                     IconButton(
                         enabled = highlightIndex >= 0,
                         onClick = {
@@ -1831,6 +2195,53 @@ private fun GalleryAlbumGridLayer(
                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                             }
                         )
+                    }
+                    // 右上角三点菜单：重命名（非「喜欢」相册）与设置封面
+                    Box {
+                        IconButton(
+                            enabled = !isMutating && (!isLikeAlbum || photos.isNotEmpty() || hasCustomCover),
+                            onClick = { showAlbumMenu = true }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = stringResource(R.string.gallery_album_more),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showAlbumMenu,
+                            onDismissRequest = { showAlbumMenu = false }
+                        ) {
+                            if (!isLikeAlbum) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.gallery_album_rename)) },
+                                    enabled = photos.isNotEmpty() && !isMutating,
+                                    onClick = {
+                                        showAlbumMenu = false
+                                        showRenameDialog = true
+                                    }
+                                )
+                            }
+                            if (photos.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.gallery_album_set_cover)) },
+                                    onClick = {
+                                        showAlbumMenu = false
+                                        selectedUris = emptySet()
+                                        isPickingCover = true
+                                    }
+                                )
+                            }
+                            if (hasCustomCover) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.gallery_cover_reset_btn)) },
+                                    onClick = {
+                                        showAlbumMenu = false
+                                        onSetAlbumCover(null)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1863,10 +2274,13 @@ private fun GalleryAlbumGridLayer(
                                 .pointerInput(albumKey) {
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = { startOffset ->
+                                            if (latestIsPickingCover) return@detectDragGesturesAfterLongPress
                                             val uris = latestPhotoUris
                                             val hit = gridState.findItemIndexAt(startOffset) ?: return@detectDragGesturesAfterLongPress
                                             if (hit !in uris.indices) return@detectDragGesturesAfterLongPress
                                             detentTick(context)
+                                            clearIgnoreJob?.cancel()
+                                            ignoreUpClickForUri = uris[hit]
                                             val base = latestSelectedUris
                                             val mode = uris[hit] !in base
                                             dragBaseSelected = base
@@ -1898,10 +2312,20 @@ private fun GalleryAlbumGridLayer(
                                         onDragEnd = {
                                             isDragSelecting = false
                                             dragStartIndex = -1
+                                            clearIgnoreJob?.cancel()
+                                            clearIgnoreJob = scope.launch {
+                                                delay(160L)
+                                                ignoreUpClickForUri = null
+                                            }
                                         },
                                         onDragCancel = {
                                             isDragSelecting = false
                                             dragStartIndex = -1
+                                            clearIgnoreJob?.cancel()
+                                            clearIgnoreJob = scope.launch {
+                                                delay(160L)
+                                                ignoreUpClickForUri = null
+                                            }
                                         }
                                     )
                                 },
@@ -1958,7 +2382,7 @@ private fun GalleryAlbumGridLayer(
                                 )
                                 LaunchedEffect(cacheKey, suppressDecode) {
                                     if (!allowDecode && !suppressDecode) {
-                                        val staggerMs = computeRowStaggerDelayMs(
+                                        val staggerMs = computeGridStaggerDelayMs(
                                             itemIndex = index,
                                             firstVisibleIndex = gridState.firstVisibleItemIndex,
                                             columns = 4
@@ -1993,7 +2417,14 @@ private fun GalleryAlbumGridLayer(
                                             }
                                         )
                                         .clickable {
-                                            if (inSelectionMode) {
+                                            if (ignoreUpClickForUri == photo.uri) {
+                                                ignoreUpClickForUri = null
+                                                return@clickable
+                                            }
+                                            if (isPickingCover) {
+                                                onSetAlbumCover(photo.uri)
+                                                isPickingCover = false
+                                            } else if (inSelectionMode) {
                                                 selectedUris = if (isSelected) {
                                                     selectedUris - photo.uri
                                                 } else {
@@ -2088,15 +2519,17 @@ private fun GalleryAlbumGridLayer(
                 }
             }
 
-            // 多选模式底部操作栏：批量移动 / 批量删除
+            // 多选模式底部操作栏：批量喜欢（图标） / 批量移动 / 批量删除
             AnimatedVisibility(
-                visible = inSelectionMode,
+                visible = inSelectionMode && !isPickingCover,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(tween(160)),
                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(tween(140))
             ) {
                 val chosenPhotos = remember(photos, selectedUris) {
                     photos.filter { it.uri in selectedUris }
                 }
+                val allChosenLiked = chosenPhotos.isNotEmpty() && chosenPhotos.all { it.uri in likedUris }
+                val heartRoseColor = Color(0xFFE05A6D)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     color = MaterialTheme.colorScheme.surface,
@@ -2107,8 +2540,28 @@ private fun GalleryAlbumGridLayer(
                             .fillMaxWidth()
                             .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Surface(
+                            onClick = { onBatchSetLike(chosenPhotos, !allChosenLiked) },
+                            enabled = !isMutating && chosenPhotos.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .width(52.dp)
+                                .height(44.dp)
+                                .alpha(if (!isMutating && chosenPhotos.isNotEmpty()) 1f else 0.45f)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (allChosenLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    contentDescription = stringResource(R.string.gallery_like),
+                                    tint = if (allChosenLiked) heartRoseColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
                         Button(
                             onClick = { onMoveSelected(chosenPhotos) },
                             enabled = !isMutating && chosenPhotos.isNotEmpty(),
@@ -2150,11 +2603,64 @@ private fun GalleryAlbumGridLayer(
             }
         }
     }
+
+    if (showRenameDialog) {
+        RenameAlbumDialog(
+            currentName = albumName,
+            onDismiss = { showRenameDialog = false },
+            onConfirm = { newName ->
+                showRenameDialog = false
+                onRenameAlbum(newName)
+            }
+        )
+    }
+}
+
+@Composable
+private fun RenameAlbumDialog(
+    currentName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var input by remember(currentName) { mutableStateOf(currentName) }
+    val cleanCandidate = PhotoRepository.sanitizeAlbumName(input)
+    val canSave = cleanCandidate != null && cleanCandidate != currentName
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.gallery_album_rename)) },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                singleLine = true,
+                placeholder = { Text(stringResource(R.string.gallery_rename_hint)) },
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = canSave,
+                onClick = { cleanCandidate?.let(onConfirm) }
+            ) {
+                Text(
+                    text = stringResource(R.string.gallery_sort_save),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.confirm_cancel))
+            }
+        }
+    )
 }
 
 @Composable
 private fun GalleryAlbumListLayer(
     albums: List<PhotoRepository.GalleryAlbumSummary>,
+    sortOrder: AlbumSortOrder,
     isLoading: Boolean,
     gridState: LazyGridState,
     searchQuery: String,
@@ -2164,6 +2670,8 @@ private fun GalleryAlbumListLayer(
     hasOriginAnchor: Boolean,
     originBucketId: Long,
     originAlbumName: String,
+    onSelectSortOrder: (AlbumSortOrder) -> Unit,
+    onSaveCustomOrder: (List<String>) -> Unit,
     onAlbumClick: (PhotoRepository.GalleryAlbumSummary) -> Unit,
     onCloseExit: () -> Unit
 ) {
@@ -2194,6 +2702,8 @@ private fun GalleryAlbumListLayer(
     }
 
     var originPulseTrigger by remember { mutableIntStateOf(0) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showCustomOrderDialog by remember { mutableStateOf(false) }
 
     // 仅在首次从长按定位退回「全部相册」时自动滚到原相册并跳动提示；此后从单个相册返回时记忆上次滚动位置
     LaunchedEffect(albums.size, hasInitializedLocation) {
@@ -2273,6 +2783,55 @@ private fun GalleryAlbumListLayer(
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                         }
                     )
+                }
+                // 全部相册页右上角三点按钮：排列相册顺序（「喜欢」相册始终置顶，不参与排序）
+                Box {
+                    IconButton(onClick = { showSortMenu = true }) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = stringResource(R.string.gallery_sort_albums),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showSortMenu,
+                        onDismissRequest = { showSortMenu = false }
+                    ) {
+                        val sortItems = listOf(
+                            AlbumSortOrder.RECENT_DESC to R.string.gallery_sort_recent,
+                            AlbumSortOrder.COUNT_DESC to R.string.gallery_sort_count,
+                            AlbumSortOrder.NAME_ASC to R.string.gallery_sort_name,
+                            AlbumSortOrder.CUSTOM to R.string.gallery_sort_custom
+                        )
+                        sortItems.forEach { (option, labelRes) ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(labelRes),
+                                        fontWeight = if (sortOrder == option) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                },
+                                trailingIcon = if (sortOrder == option) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    showSortMenu = false
+                                    if (option == AlbumSortOrder.CUSTOM) {
+                                        showCustomOrderDialog = true
+                                    } else {
+                                        onSelectSortOrder(option)
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -2359,7 +2918,7 @@ private fun GalleryAlbumListLayer(
                                 )
                                 LaunchedEffect(cacheKey, suppressDecode) {
                                     if (!allowDecode && !suppressDecode) {
-                                        val staggerMs = computeRowStaggerDelayMs(
+                                        val staggerMs = computeGridStaggerDelayMs(
                                             itemIndex = index,
                                             firstVisibleIndex = gridState.firstVisibleItemIndex,
                                             columns = 2
@@ -2398,6 +2957,8 @@ private fun GalleryAlbumListLayer(
                                                 }
                                             )
                                     ) {
+                                        val isLikeAlbumCard = album.bucketId == PhotoRepository.LIKE_ALBUM_BUCKET_ID
+                                        val heartRoseColor = Color(0xFFE05A6D)
                                         if (coverUri != null && cacheKey != null && allowDecode) {
                                             val coverReq = remember(coverUri, cacheKey, context) {
                                                 ImageRequest.Builder(context)
@@ -2419,6 +2980,39 @@ private fun GalleryAlbumListLayer(
                                                 contentScale = ContentScale.Crop,
                                                 onSuccess = { coverLoaded = true }
                                             )
+                                        } else if (isLikeAlbumCard) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(heartRoseColor.copy(alpha = 0.10f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Favorite,
+                                                    contentDescription = null,
+                                                    tint = heartRoseColor.copy(alpha = 0.72f),
+                                                    modifier = Modifier.size(38.dp)
+                                                )
+                                            }
+                                        }
+                                        if (isLikeAlbumCard) {
+                                            Surface(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(8.dp)
+                                                    .size(26.dp),
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Favorite,
+                                                        contentDescription = null,
+                                                        tint = heartRoseColor,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                         if (isOrigin) {
                                             Surface(
@@ -2477,6 +3071,129 @@ private fun GalleryAlbumListLayer(
             }
         }
     }
+
+    if (showCustomOrderDialog) {
+        val reorderableAlbums = remember(albums) {
+            albums.filter { it.bucketId != PhotoRepository.LIKE_ALBUM_BUCKET_ID }
+        }
+        CustomAlbumOrderDialog(
+            albums = reorderableAlbums,
+            onDismiss = { showCustomOrderDialog = false },
+            onSave = { orderedKeys ->
+                showCustomOrderDialog = false
+                onSaveCustomOrder(orderedKeys)
+            }
+        )
+    }
+}
+
+@Composable
+private fun CustomAlbumOrderDialog(
+    albums: List<PhotoRepository.GalleryAlbumSummary>,
+    onDismiss: () -> Unit,
+    onSave: (List<String>) -> Unit
+) {
+    var ordered by remember(albums) { mutableStateOf(albums) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.gallery_sort_custom_title)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                ordered.forEachIndexed { idx, album ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = album.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = stringResource(R.string.gallery_photo_count, album.photoCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            enabled = idx > 0,
+                            onClick = {
+                                if (idx > 0) {
+                                    val mutable = ordered.toMutableList()
+                                    val moved = mutable.removeAt(idx)
+                                    mutable.add(idx - 1, moved)
+                                    ordered = mutable
+                                }
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowUp,
+                                contentDescription = stringResource(R.string.gallery_sort_move_up),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            enabled = idx < ordered.lastIndex,
+                            onClick = {
+                                if (idx < ordered.lastIndex) {
+                                    val mutable = ordered.toMutableList()
+                                    val moved = mutable.removeAt(idx)
+                                    mutable.add(idx + 1, moved)
+                                    ordered = mutable
+                                }
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = stringResource(R.string.gallery_sort_move_down),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    if (idx < ordered.lastIndex) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val keys = ordered.map {
+                        PhotoRepository.galleryAlbumStableKey(it.bucketId, it.relativePath, it.name)
+                    }
+                    onSave(keys)
+                }
+            ) {
+                Text(
+                    text = stringResource(R.string.gallery_sort_save),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.confirm_cancel))
+            }
+        }
+    )
 }
 
 /**
@@ -2631,5 +3348,37 @@ private fun sharePhoto(context: Context, photo: PhotoInfo) {
         context.startActivity(Intent.createChooser(intent, context.getString(R.string.gallery_share)))
     }.onFailure { e ->
         Log.e("GalleryBrowser", "分享照片失败", e)
+    }
+}
+
+private fun setPhotoAsWallpaper(context: Context, photo: PhotoInfo) {
+    val uri = Uri.parse(photo.uri)
+    val launched = runCatching {
+        val attachIntent = Intent(Intent.ACTION_ATTACH_DATA).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+            setDataAndType(uri, "image/*")
+            putExtra("mimeType", "image/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(
+            Intent.createChooser(attachIntent, context.getString(R.string.gallery_set_as_chooser))
+        )
+        true
+    }.getOrElse { false }
+
+    if (!launched) {
+        runCatching {
+            val wpIntent = WallpaperManager.getInstance(context)
+                .getCropAndSetWallpaperIntent(uri)
+                .apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            context.startActivity(wpIntent)
+        }.onFailure { e ->
+            Log.e("GalleryBrowser", "设置为壁纸失败", e)
+            Toast.makeText(
+                context.applicationContext,
+                context.getString(R.string.gallery_set_as_failed),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 }

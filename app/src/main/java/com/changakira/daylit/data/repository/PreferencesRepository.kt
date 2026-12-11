@@ -34,6 +34,26 @@ enum class DeleteEffect(val id: String) {
     }
 }
 
+/**
+ * 全部相册页排序方式（特殊「喜欢」相册不参与用户排序，永远置顶）。
+ */
+enum class AlbumSortOrder(val id: String) {
+    RECENT_DESC("recent_desc"),
+    COUNT_DESC("count_desc"),
+    NAME_ASC("name_asc"),
+    CUSTOM("custom");
+
+    companion object {
+        val ordered: List<AlbumSortOrder> = listOf(RECENT_DESC, COUNT_DESC, NAME_ASC, CUSTOM)
+        val default: AlbumSortOrder = RECENT_DESC
+
+        fun fromId(id: String?): AlbumSortOrder {
+            if (id.isNullOrBlank()) return default
+            return ordered.firstOrNull { it.id == id } ?: default
+        }
+    }
+}
+
 class PreferencesRepository(private val context: Context) {
     companion object {
         private val KEY_PHOTOS_PER_SESSION = intPreferencesKey("photos_per_session")
@@ -52,6 +72,10 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_LAST_SEEN_CHANGELOG_VERSION = stringPreferencesKey("last_seen_changelog_version")
         private val KEY_LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
         private val KEY_DELETE_EFFECT = stringPreferencesKey("delete_effect")
+        private val KEY_LIKED_PHOTOS = stringPreferencesKey("liked_photos_ordered")
+        private val KEY_ALBUM_COVER_OVERRIDES = stringPreferencesKey("album_cover_overrides")
+        private val KEY_ALBUM_SORT_ORDER = stringPreferencesKey("album_sort_order")
+        private val KEY_CUSTOM_ALBUM_ORDER = stringPreferencesKey("custom_album_order")
 
         const val DEFAULT_PHOTOS_PER_SESSION = 5
         const val DEFAULT_NEARBY_PHOTOS_COUNT = 10
@@ -63,6 +87,54 @@ class PreferencesRepository(private val context: Context) {
         const val DELETED_MILESTONE_STEP = 50
         const val MAX_RECENT_MOVE_TARGETS = 7
         private const val RECENT_MOVE_DELIMITER = "\n"
+        private const val LINE_DELIMITER = "\n"
+        private const val KV_DELIMITER = "\t"
+
+        fun toggleLikedList(current: List<String>, uri: String): Pair<List<String>, Boolean> {
+            val clean = uri.trim()
+            if (clean.isEmpty()) return current to false
+            return if (clean in current) {
+                current.filterNot { it == clean } to false
+            } else {
+                (listOf(clean) + current) to true
+            }
+        }
+
+        fun setLikedBatch(current: List<String>, uris: Collection<String>, liked: Boolean): List<String> {
+            val cleaned = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (cleaned.isEmpty()) return current
+            val targetSet = cleaned.toSet()
+            return if (liked) {
+                cleaned + current.filterNot { it in targetSet }
+            } else {
+                current.filterNot { it in targetSet }
+            }
+        }
+
+        fun parseCoverOverrides(raw: String?): Map<String, String> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            val result = linkedMapOf<String, String>()
+            raw.split(LINE_DELIMITER).forEach { line ->
+                val tab = line.indexOf(KV_DELIMITER)
+                if (tab > 0 && tab < line.lastIndex) {
+                    val key = line.substring(0, tab).trim()
+                    val value = line.substring(tab + 1).trim()
+                    if (key.isNotEmpty() && value.isNotEmpty()) {
+                        result[key] = value
+                    }
+                }
+            }
+            return result
+        }
+
+        fun encodeCoverOverrides(map: Map<String, String>): String =
+            map.entries
+                .filter { it.key.isNotBlank() && it.value.isNotBlank() }
+                .joinToString(LINE_DELIMITER) { (k, v) ->
+                    val safeK = k.replace(KV_DELIMITER, " ").replace(LINE_DELIMITER, "")
+                    val safeV = v.replace(KV_DELIMITER, " ").replace(LINE_DELIMITER, "")
+                    "$safeK$KV_DELIMITER$safeV"
+                }
 
         fun deletedMilestone(before: Int, after: Int): Int? {
             if (after <= before) return null
@@ -276,4 +348,126 @@ class PreferencesRepository(private val context: Context) {
     fun inDoNotDisturb(startMinute: Int, endMinute: Int, nowMinute: Int): Boolean =
         if (startMinute <= endMinute) nowMinute in startMinute until endMinute
         else nowMinute >= startMinute || nowMinute < endMinute
+
+    val likedPhotoUris: Flow<List<String>> = context.dataStore.data.map { preferences ->
+        val raw = preferences[KEY_LIKED_PHOTOS].orEmpty()
+        if (raw.isBlank()) emptyList()
+        else raw.split(LINE_DELIMITER).map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    val albumCoverOverrides: Flow<Map<String, String>> = context.dataStore.data.map { preferences ->
+        parseCoverOverrides(preferences[KEY_ALBUM_COVER_OVERRIDES])
+    }
+
+    val albumSortOrder: Flow<AlbumSortOrder> = context.dataStore.data.map { preferences ->
+        AlbumSortOrder.fromId(preferences[KEY_ALBUM_SORT_ORDER])
+    }
+
+    val customAlbumOrder: Flow<List<String>> = context.dataStore.data.map { preferences ->
+        val raw = preferences[KEY_CUSTOM_ALBUM_ORDER].orEmpty()
+        if (raw.isBlank()) emptyList()
+        else raw.split(LINE_DELIMITER).map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    suspend fun toggleLike(uri: String): Boolean {
+        var nowLiked = false
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_LIKED_PHOTOS].orEmpty()
+                .split(LINE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val (updated, liked) = toggleLikedList(current, uri)
+            nowLiked = liked
+            preferences[KEY_LIKED_PHOTOS] = updated.joinToString(LINE_DELIMITER)
+        }
+        return nowLiked
+    }
+
+    suspend fun setLiked(uris: Collection<String>, liked: Boolean) {
+        if (uris.isEmpty()) return
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_LIKED_PHOTOS].orEmpty()
+                .split(LINE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val updated = setLikedBatch(current, uris, liked)
+            preferences[KEY_LIKED_PHOTOS] = updated.joinToString(LINE_DELIMITER)
+        }
+    }
+
+    suspend fun removeLikedUris(removedUris: Set<String>) {
+        if (removedUris.isEmpty()) return
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_LIKED_PHOTOS].orEmpty()
+                .split(LINE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val updated = current.filterNot { it in removedUris }
+            if (updated.size != current.size) {
+                preferences[KEY_LIKED_PHOTOS] = updated.joinToString(LINE_DELIMITER)
+            }
+        }
+    }
+
+    suspend fun setAlbumCover(albumKey: String, photoUri: String?) {
+        if (albumKey.isBlank()) return
+        context.dataStore.edit { preferences ->
+            val map = parseCoverOverrides(preferences[KEY_ALBUM_COVER_OVERRIDES]).toMutableMap()
+            if (photoUri.isNullOrBlank()) {
+                map.remove(albumKey)
+            } else {
+                map[albumKey] = photoUri.trim()
+            }
+            preferences[KEY_ALBUM_COVER_OVERRIDES] = encodeCoverOverrides(map)
+        }
+    }
+
+    suspend fun setAlbumSortOrder(order: AlbumSortOrder) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_ALBUM_SORT_ORDER] = order.id
+        }
+    }
+
+    suspend fun setCustomAlbumOrder(keys: List<String>) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_CUSTOM_ALBUM_ORDER] = keys.map { it.trim() }.filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString(LINE_DELIMITER)
+        }
+    }
+
+    suspend fun migrateAlbumPreferencesOnRename(
+        oldName: String,
+        newName: String,
+        oldKey: String,
+        newKey: String
+    ) {
+        context.dataStore.edit { preferences ->
+            val enabled = preferences[KEY_ENABLED_ALBUMS] ?: emptySet()
+            if (oldName in enabled) {
+                preferences[KEY_ENABLED_ALBUMS] = (enabled - oldName) + newName
+            }
+            val flagged = preferences[KEY_FLAGGED_ALBUMS] ?: emptySet()
+            if (oldName in flagged) {
+                preferences[KEY_FLAGGED_ALBUMS] = (flagged - oldName) + newName
+            }
+            if (oldKey.isNotBlank() && newKey.isNotBlank() && oldKey != newKey) {
+                val covers = parseCoverOverrides(preferences[KEY_ALBUM_COVER_OVERRIDES]).toMutableMap()
+                val existingCover = covers.remove(oldKey)
+                if (existingCover != null) {
+                    covers[newKey] = existingCover
+                    preferences[KEY_ALBUM_COVER_OVERRIDES] = encodeCoverOverrides(covers)
+                }
+                val customOrder = preferences[KEY_CUSTOM_ALBUM_ORDER].orEmpty()
+                    .split(LINE_DELIMITER)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (oldKey in customOrder) {
+                    val migrated = customOrder.map { if (it == oldKey) newKey else it }.distinct()
+                    preferences[KEY_CUSTOM_ALBUM_ORDER] = migrated.joinToString(LINE_DELIMITER)
+                }
+            }
+        }
+    }
+
 }
