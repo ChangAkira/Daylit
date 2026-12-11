@@ -75,6 +75,131 @@ enum class IncrementalScope(val id: String) {
     }
 }
 
+/**
+ * 整理模式：
+ * - STOCK_ONLY：仅存量（仅整理已有照片，不开启增量监听）
+ * - INCREMENTAL_ALL：增量模式 · 全部相册（常规整理 + 实时监听全部相册新保存照片）
+ * - INCREMENTAL_SELECTED：增量模式 · 仅指定相册（常规整理 + 仅监听单独指定的增量相册新保存照片）
+ * - INCREMENTAL_ONLY：仅增量（不抽取已有旧照片，只整理新保存照片）
+ */
+enum class SortingMode(val id: String) {
+    STOCK_ONLY("stock_only"),
+    INCREMENTAL_ALL("incremental_all"),
+    INCREMENTAL_SELECTED("incremental_selected"),
+    INCREMENTAL_ONLY("incremental_only");
+
+    val isIncrementalEnabled: Boolean
+        get() = this != STOCK_ONLY
+
+    val includesStockPhotos: Boolean
+        get() = this != INCREMENTAL_ONLY
+
+    companion object {
+        val ordered: List<SortingMode> = listOf(
+            STOCK_ONLY,
+            INCREMENTAL_ALL,
+            INCREMENTAL_SELECTED,
+            INCREMENTAL_ONLY
+        )
+        val default: SortingMode = STOCK_ONLY
+
+        fun fromId(id: String?): SortingMode? {
+            if (id.isNullOrBlank()) return null
+            return ordered.firstOrNull { it.id == id }
+        }
+
+        fun resolve(
+            storedModeId: String?,
+            legacyIncrementalEnabled: Boolean,
+            legacyScope: IncrementalScope
+        ): SortingMode {
+            fromId(storedModeId)?.let { return it }
+            if (!legacyIncrementalEnabled) return STOCK_ONLY
+            return when (legacyScope) {
+                IncrementalScope.ALL_ALBUMS -> INCREMENTAL_ALL
+                IncrementalScope.SELECTED_ALBUMS -> INCREMENTAL_SELECTED
+            }
+        }
+
+        fun effectiveIncrementalScope(
+            mode: SortingMode,
+            incrementalOnlyScope: IncrementalScope
+        ): IncrementalScope = when (mode) {
+            STOCK_ONLY -> IncrementalScope.ALL_ALBUMS
+            INCREMENTAL_ALL -> IncrementalScope.ALL_ALBUMS
+            INCREMENTAL_SELECTED -> IncrementalScope.SELECTED_ALBUMS
+            INCREMENTAL_ONLY -> incrementalOnlyScope
+        }
+    }
+}
+
+enum class DeferUnit {
+    ROUNDS,
+    DAYS
+}
+
+/**
+ * 「延迟处理」等待时长选项：支持按轮数、按天数，以及随缘搞笑选项（1 年 / 5 年，不保证可靠性）。
+ */
+enum class DeferOption(
+    val id: String,
+    val unit: DeferUnit,
+    val amount: Int,
+    val isJokeOption: Boolean = false
+) {
+    ROUNDS_1("r1", DeferUnit.ROUNDS, 1),
+    ROUNDS_3("r3", DeferUnit.ROUNDS, 3),
+    ROUNDS_5("r5", DeferUnit.ROUNDS, 5),
+    ROUNDS_7("r7", DeferUnit.ROUNDS, 7),
+    ROUNDS_10("r10", DeferUnit.ROUNDS, 10),
+    ROUNDS_15("r15", DeferUnit.ROUNDS, 15),
+    DAYS_1("d1", DeferUnit.DAYS, 1),
+    DAYS_3("d3", DeferUnit.DAYS, 3),
+    DAYS_5("d5", DeferUnit.DAYS, 5),
+    DAYS_7("d7", DeferUnit.DAYS, 7),
+    DAYS_10("d10", DeferUnit.DAYS, 10),
+    DAYS_15("d15", DeferUnit.DAYS, 15),
+    YEAR_1("y1", DeferUnit.DAYS, 365, isJokeOption = true),
+    YEARS_5("y5", DeferUnit.DAYS, 365 * 5, isJokeOption = true);
+
+    companion object {
+        val roundOptions: List<DeferOption> = listOf(
+            ROUNDS_1, ROUNDS_3, ROUNDS_5, ROUNDS_7, ROUNDS_10, ROUNDS_15
+        )
+        val dayOptions: List<DeferOption> = listOf(
+            DAYS_1, DAYS_3, DAYS_5, DAYS_7, DAYS_10, DAYS_15
+        )
+        val jokeOptions: List<DeferOption> = listOf(
+            YEAR_1, YEARS_5
+        )
+        val ordered: List<DeferOption> = roundOptions + dayOptions + jokeOptions
+        val default: DeferOption = ROUNDS_1
+
+        fun fromId(id: String?): DeferOption {
+            if (id.isNullOrBlank()) return default
+            return ordered.firstOrNull { it.id == id } ?: default
+        }
+    }
+}
+
+/**
+ * 被延迟处理的照片记录。
+ * - 按轮数延迟：[dueAtRound] 非空，当新整理轮次号 >= dueAtRound 时重新加入整理队列；
+ * - 按天数延迟：[dueAtMillis] 非空，当当前时间戳 >= dueAtMillis 时重新加入整理队列。
+ */
+data class DeferredPhotoRecord(
+    val uri: String,
+    val fromIncremental: Boolean = false,
+    val dueAtRound: Long? = null,
+    val dueAtMillis: Long? = null
+) {
+    fun isDue(currentRound: Long, nowMillis: Long): Boolean {
+        if (dueAtRound != null) return currentRound >= dueAtRound
+        if (dueAtMillis != null) return nowMillis >= dueAtMillis
+        return true
+    }
+}
+
 class PreferencesRepository(private val context: Context) {
     companion object {
         private val KEY_PHOTOS_PER_SESSION = intPreferencesKey("photos_per_session")
@@ -104,6 +229,12 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_INCREMENTAL_WATERMARK_SEC = longPreferencesKey("incremental_watermark_sec")
         private val KEY_INCREMENTAL_SEEN_IDS = stringPreferencesKey("incremental_seen_ids")
         private val KEY_PENDING_INCREMENTAL_URIS = stringPreferencesKey("pending_incremental_uris")
+        private val KEY_SORTING_MODE = stringPreferencesKey("sorting_mode")
+        private val KEY_INCREMENTAL_ONLY_SCOPE = stringPreferencesKey("incremental_only_scope")
+        private val KEY_INCREMENTAL_FLAGGED_ALBUMS = stringSetPreferencesKey("incremental_flagged_albums")
+        private val KEY_DEFER_OPTION = stringPreferencesKey("defer_option")
+        private val KEY_SESSION_ROUND_SEQ = longPreferencesKey("session_round_seq")
+        private val KEY_DEFERRED_PHOTOS = stringPreferencesKey("deferred_photos_json")
 
         const val DEFAULT_PHOTOS_PER_SESSION = 5
         const val DEFAULT_NEARBY_PHOTOS_COUNT = 10
@@ -117,6 +248,9 @@ class PreferencesRepository(private val context: Context) {
         const val DEFAULT_INCREMENTAL_ENABLED = false
         val DEFAULT_INCREMENTAL_SCOPE = IncrementalScope.ALL_ALBUMS
         const val MAX_INCREMENTAL_SEEN_IDS = 500
+        val DEFAULT_SORTING_MODE = SortingMode.default
+        val DEFAULT_DEFER_OPTION = DeferOption.default
+        const val DAY_MILLIS = 86_400_000L
         private const val RECENT_MOVE_DELIMITER = "\n"
         private const val LINE_DELIMITER = "\n"
         private const val KV_DELIMITER = "\t"
@@ -178,6 +312,80 @@ class PreferencesRepository(private val context: Context) {
             combined.addAll(newlySeen)
             val list = combined.toList()
             return if (list.size > maxSize) list.takeLast(maxSize) else list
+        }
+
+        fun createDeferredRecord(
+            uri: String,
+            fromIncremental: Boolean,
+            option: DeferOption,
+            currentRound: Long,
+            nowMillis: Long
+        ): DeferredPhotoRecord = when (option.unit) {
+            DeferUnit.ROUNDS -> DeferredPhotoRecord(
+                uri = uri.trim(),
+                fromIncremental = fromIncremental,
+                dueAtRound = currentRound + option.amount.toLong(),
+                dueAtMillis = null
+            )
+            DeferUnit.DAYS -> DeferredPhotoRecord(
+                uri = uri.trim(),
+                fromIncremental = fromIncremental,
+                dueAtRound = null,
+                dueAtMillis = nowMillis + option.amount.toLong() * DAY_MILLIS
+            )
+        }
+
+        fun splitDueDeferred(
+            records: List<DeferredPhotoRecord>,
+            currentRound: Long,
+            nowMillis: Long
+        ): Pair<List<DeferredPhotoRecord>, List<DeferredPhotoRecord>> {
+            val due = mutableListOf<DeferredPhotoRecord>()
+            val sleeping = mutableListOf<DeferredPhotoRecord>()
+            for (rec in records) {
+                if (rec.isDue(currentRound, nowMillis)) {
+                    due.add(rec)
+                } else {
+                    sleeping.add(rec)
+                }
+            }
+            return due to sleeping
+        }
+
+        fun encodeDeferredRecords(records: List<DeferredPhotoRecord>): String {
+            val seen = HashSet<String>(records.size)
+            return records.mapNotNull { rec ->
+                val cleanUri = rec.uri.replace(KV_DELIMITER, "").replace(LINE_DELIMITER, "").trim()
+                if (cleanUri.isEmpty() || !seen.add(cleanUri)) return@mapNotNull null
+                val incFlag = if (rec.fromIncremental) "1" else "0"
+                val dueRoundStr = rec.dueAtRound?.toString().orEmpty()
+                val dueMsStr = rec.dueAtMillis?.toString().orEmpty()
+                listOf(cleanUri, incFlag, dueRoundStr, dueMsStr).joinToString(KV_DELIMITER)
+            }.joinToString(LINE_DELIMITER)
+        }
+
+        fun decodeDeferredRecords(raw: String?): List<DeferredPhotoRecord> {
+            if (raw.isNullOrBlank()) return emptyList()
+            val list = mutableListOf<DeferredPhotoRecord>()
+            val seen = HashSet<String>()
+            raw.split(LINE_DELIMITER).forEach { line ->
+                if (line.isBlank()) return@forEach
+                val parts = line.split(KV_DELIMITER)
+                val uri = parts.getOrNull(0)?.trim().orEmpty()
+                if (uri.isEmpty() || !seen.add(uri)) return@forEach
+                val fromInc = parts.getOrNull(1)?.trim() == "1"
+                val dueRound = parts.getOrNull(2)?.trim()?.takeIf { it.isNotEmpty() }?.toLongOrNull()
+                val dueMs = parts.getOrNull(3)?.trim()?.takeIf { it.isNotEmpty() }?.toLongOrNull()
+                list.add(
+                    DeferredPhotoRecord(
+                        uri = uri,
+                        fromIncremental = fromInc,
+                        dueAtRound = dueRound,
+                        dueAtMillis = dueMs
+                    )
+                )
+            }
+            return list
         }
 
         fun encodeCoverOverrides(map: Map<String, String>): String =
@@ -524,6 +732,10 @@ class PreferencesRepository(private val context: Context) {
             if (oldName in incAlbums) {
                 preferences[KEY_INCREMENTAL_ALBUMS] = (incAlbums - oldName) + newName
             }
+            val incFlagged = preferences[KEY_INCREMENTAL_FLAGGED_ALBUMS] ?: emptySet()
+            if (oldName in incFlagged) {
+                preferences[KEY_INCREMENTAL_FLAGGED_ALBUMS] = (incFlagged - oldName) + newName
+            }
         }
     }
 
@@ -633,6 +845,118 @@ class PreferencesRepository(private val context: Context) {
             val remaining = current.filterNot { it in removeSet }
             if (remaining.size != current.size) {
                 preferences[KEY_PENDING_INCREMENTAL_URIS] = remaining.joinToString(LINE_DELIMITER)
+            }
+        }
+    }
+
+    val sortingMode: Flow<SortingMode> = context.dataStore.data.map { preferences ->
+        SortingMode.resolve(
+            storedModeId = preferences[KEY_SORTING_MODE],
+            legacyIncrementalEnabled = preferences[KEY_INCREMENTAL_ENABLED] ?: DEFAULT_INCREMENTAL_ENABLED,
+            legacyScope = IncrementalScope.fromId(preferences[KEY_INCREMENTAL_SCOPE])
+        )
+    }
+
+    val incrementalOnlyScope: Flow<IncrementalScope> = context.dataStore.data.map { preferences ->
+        IncrementalScope.fromId(preferences[KEY_INCREMENTAL_ONLY_SCOPE])
+    }
+
+    suspend fun setSortingMode(mode: SortingMode, nowSec: Long = System.currentTimeMillis() / 1000L) {
+        context.dataStore.edit { preferences ->
+            val prevMode = SortingMode.resolve(
+                storedModeId = preferences[KEY_SORTING_MODE],
+                legacyIncrementalEnabled = preferences[KEY_INCREMENTAL_ENABLED] ?: DEFAULT_INCREMENTAL_ENABLED,
+                legacyScope = IncrementalScope.fromId(preferences[KEY_INCREMENTAL_SCOPE])
+            )
+            preferences[KEY_SORTING_MODE] = mode.id
+            preferences[KEY_INCREMENTAL_ENABLED] = mode.isIncrementalEnabled
+            when (mode) {
+                SortingMode.INCREMENTAL_ALL -> preferences[KEY_INCREMENTAL_SCOPE] = IncrementalScope.ALL_ALBUMS.id
+                SortingMode.INCREMENTAL_SELECTED -> preferences[KEY_INCREMENTAL_SCOPE] = IncrementalScope.SELECTED_ALBUMS.id
+                else -> Unit
+            }
+            if (mode.isIncrementalEnabled && !prevMode.isIncrementalEnabled) {
+                // 从仅存量切入任何增量模式时，将水位线置为当前时刻，避免把历史照片涌入队列
+                preferences[KEY_INCREMENTAL_WATERMARK_SEC] = nowSec
+                preferences.remove(KEY_INCREMENTAL_SEEN_IDS)
+            }
+        }
+    }
+
+    suspend fun setIncrementalOnlyScope(scope: IncrementalScope) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_INCREMENTAL_ONLY_SCOPE] = scope.id
+        }
+    }
+
+    val incrementalFlaggedAlbums: Flow<Set<String>> = context.dataStore.data.map { preferences ->
+        preferences[KEY_INCREMENTAL_FLAGGED_ALBUMS] ?: emptySet()
+    }
+
+    suspend fun setIncrementalFlaggedAlbums(albums: Set<String>) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_INCREMENTAL_FLAGGED_ALBUMS] = albums
+        }
+    }
+
+    val deferOption: Flow<DeferOption> = context.dataStore.data.map { preferences ->
+        DeferOption.fromId(preferences[KEY_DEFER_OPTION])
+    }
+
+    suspend fun setDeferOption(option: DeferOption) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_DEFER_OPTION] = option.id
+        }
+    }
+
+    val sessionRoundSeq: Flow<Long> = context.dataStore.data.map { preferences ->
+        preferences[KEY_SESSION_ROUND_SEQ] ?: 0L
+    }
+
+    suspend fun incrementSessionRoundSeq(): Long {
+        var next = 0L
+        context.dataStore.edit { preferences ->
+            next = (preferences[KEY_SESSION_ROUND_SEQ] ?: 0L) + 1L
+            preferences[KEY_SESSION_ROUND_SEQ] = next
+        }
+        return next
+    }
+
+    val deferredPhotos: Flow<List<DeferredPhotoRecord>> = context.dataStore.data.map { preferences ->
+        decodeDeferredRecords(preferences[KEY_DEFERRED_PHOTOS])
+    }
+
+    suspend fun deferPhoto(
+        uri: String,
+        fromIncremental: Boolean,
+        option: DeferOption,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        val clean = uri.trim()
+        if (clean.isEmpty()) return
+        context.dataStore.edit { preferences ->
+            val currentRound = preferences[KEY_SESSION_ROUND_SEQ] ?: 0L
+            val record = createDeferredRecord(
+                uri = clean,
+                fromIncremental = fromIncremental,
+                option = option,
+                currentRound = currentRound,
+                nowMillis = nowMillis
+            )
+            val existing = decodeDeferredRecords(preferences[KEY_DEFERRED_PHOTOS])
+                .filterNot { it.uri == clean }
+            preferences[KEY_DEFERRED_PHOTOS] = encodeDeferredRecords(existing + record)
+        }
+    }
+
+    suspend fun removeDeferredUris(uris: Collection<String>) {
+        if (uris.isEmpty()) return
+        val removeSet = uris.toSet()
+        context.dataStore.edit { preferences ->
+            val current = decodeDeferredRecords(preferences[KEY_DEFERRED_PHOTOS])
+            val remaining = current.filterNot { it.uri in removeSet }
+            if (remaining.size != current.size) {
+                preferences[KEY_DEFERRED_PHOTOS] = encodeDeferredRecords(remaining)
             }
         }
     }

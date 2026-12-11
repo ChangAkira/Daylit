@@ -7,6 +7,7 @@ import android.util.Log
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.model.PhotoSelection
 import com.changakira.daylit.data.repository.IncrementalScope
+import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.session.SessionPreloader
@@ -99,10 +100,11 @@ object IncrementalPhotoTracker {
     suspend fun scanAndEnqueue(context: Context): Int = scanMutex.withLock {
         val appContext = context.applicationContext
         val prefs = PreferencesRepository(appContext)
-        val enabled = prefs.incrementalEnabled.first()
-        if (!enabled) return 0
+        val mode = prefs.sortingMode.first()
+        if (!mode.isIncrementalEnabled) return 0
 
-        val scope = prefs.incrementalScope.first()
+        val onlyScope = prefs.incrementalOnlyScope.first()
+        val scope = SortingMode.effectiveIncrementalScope(mode, onlyScope)
         val selectedAlbums = prefs.incrementalAlbums.first()
         if (scope == IncrementalScope.SELECTED_ALBUMS && selectedAlbums.isEmpty()) {
             return 0
@@ -125,7 +127,14 @@ object IncrementalPhotoTracker {
         val seenIds = prefs.incrementalSeenIds.first().toSet()
         val pendingUris = prefs.pendingIncrementalUris.first().toSet()
         val activeUris = SessionStore.queue.map { it.photoInfo.uri }.toSet()
-        val existingUris = activeUris + pendingUris
+        val currentRound = prefs.sessionRoundSeq.first()
+        val (_, sleepingDeferred) = PreferencesRepository.splitDueDeferred(
+            records = prefs.deferredPhotos.first(),
+            currentRound = currentRound,
+            nowMillis = System.currentTimeMillis()
+        )
+        val sleepingUris = sleepingDeferred.map { it.uri }.toSet()
+        val existingUris = activeUris + pendingUris + sleepingUris
 
         val filtered = filterCandidates(
             candidates = candidates,

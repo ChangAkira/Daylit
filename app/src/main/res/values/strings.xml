@@ -25,9 +25,9 @@
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
-        <item>新增增量模式（默认关闭）：支持「全部相册」或单独「仅指定相册」，新保存照片立即不限量加入整理队列，原定队列不受影响</item>
-        <item>全部相册右上角新增「新增相册」并移除左上角叉号，新建相册可直接在「移动到」中使用</item>
-        <item>修复磁贴、快捷方式与通知栏立即整理弹窗闪退消失，恢复弹窗「移动到」半透明背景并消除双叉号重影</item>
+        <item>新增「延迟处理」：弹窗喜欢按钮上方新增时钟倒流按钮与倒流动画，设置中可按轮数、天数或随缘年限自由指定</item>
+        <item>设置顶部新增「模式」单选（仅存量 / 增量全部 / 增量指定 / 仅增量），首页运行状态同步显示当前模式</item>
+        <item>整理相册与增量相册均支持长按标记且全端区分展示，移除了喜欢/取消喜欢时的 Toast 提示，并优化了设置页排布</item>
     </string-array>
 
     <string name="settings_title">设置</string>
@@ -73,7 +73,7 @@
 
     <string name="album_title">相册设置</string>
     <string name="album_empty">没有读取到相册</string>
-    <string name="album_hold_hint">点击勾选要整理的相册；长按可插旗做记号，再次长按取消。</string>
+    <string name="album_hold_hint">点击勾选要整理的相册；长按插旗做常规记号（书签为增量记号），再次长按取消。</string>
     <string name="cd_album_flagged">已作记号</string>
     <string name="album_unknown">未知相册</string>
 
@@ -245,4 +245,50 @@
     <string name="settings_incremental_scope_selected_desc">仅监听单独指定的相册，与整理相册互不影响</string>
     <string name="settings_incremental_albums">增量相册</string>
     <string name="settings_incremental_albums_title">选择增量相册</string>
+    <string name="main_running_with_mode">运行中 · %1$s · 每次 %2$d 张</string>
+    <string name="main_running_mode_only">运行中 · %1$s</string>
+    <string name="main_stopped_with_mode">未运行 · %1$s</string>
+    <string name="mode_short_stock_only">仅存量</string>
+    <string name="mode_short_incremental_all">增量(全部)</string>
+    <string name="mode_short_incremental_selected">增量(指定)</string>
+    <string name="mode_short_incremental_only">仅增量</string>
+    <string name="settings_mode_title">模式</string>
+    <string name="mode_stock_only_title">仅存量</string>
+    <string name="mode_stock_only_desc">仅整理已有照片</string>
+    <string name="mode_incremental_all_title">增量模式 · 全部相册</string>
+    <string name="mode_incremental_all_desc">常规整理已有照片，同时将全部相册新保存照片立即入队</string>
+    <string name="mode_incremental_selected_title">增量模式 · 仅指定相册</string>
+    <string name="mode_incremental_selected_desc">常规整理已有照片，同时仅将增量相册新保存照片立即入队</string>
+    <string name="mode_incremental_only_title">仅增量</string>
+    <string name="mode_incremental_only_desc">不抽取已有照片，仅整理新保存照片</string>
+    <string name="album_incremental_hold_hint">点击勾选要监听的增量相册；长按打书签做增量记号（旗帜为常规记号），再次长按取消。</string>
+    <string name="cd_album_incremental_flagged">已作增量记号</string>
+    <string name="settings_defer_title">延迟处理</string>
+    <string name="settings_defer_prefix">过</string>
+    <string name="settings_defer_suffix">后再处理这张</string>
+    <string name="defer_picker_title">选择延迟时长</string>
+    <string name="defer_group_rounds">按整理轮数</string>
+    <string name="defer_group_days">按天数</string>
+    <string name="defer_group_joke">随缘选项（声明：不保证可靠性）</string>
+    <string name="defer_opt_r1">1 轮</string>
+    <string name="defer_opt_r3">3 轮</string>
+    <string name="defer_opt_r5">5 轮</string>
+    <string name="defer_opt_r7">7 轮</string>
+    <string name="defer_opt_r10">10 轮</string>
+    <string name="defer_opt_r15">15 轮</string>
+    <string name="defer_opt_d1">1 天</string>
+    <string name="defer_opt_d3">3 天</string>
+    <string name="defer_opt_d5">5 天</string>
+    <string name="defer_opt_d7">7 天</string>
+    <string name="defer_opt_d10">10 天</string>
+    <string name="defer_opt_d15">15 天</string>
+    <string name="defer_opt_y1">1 年</string>
+    <string name="defer_opt_y5">5 年</string>
+    <string name="defer_opt_y1_desc">不保证可靠性，一年后也许你已经忘了这张图</string>
+    <string name="defer_opt_y5_desc">不保证可靠性，届时可能已经换了新手机</string>
+    <string name="defer_joke_disclaimer_inline">* 随缘选项纯属娱乐，不保证可靠性，卸载或换机后不生效</string>
+    <string name="float_defer">延迟处理</string>
+    <string name="float_status_deferred">已延迟处理</string>
+    <string name="float_deferred_toast">已延迟 · %1$s后处理</string>
+    <string name="float_no_incremental_photo">暂无新保存的照片待整理</string>
 </resources>

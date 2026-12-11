@@ -19,6 +19,7 @@ import com.changakira.daylit.MainActivity
 import com.changakira.daylit.ui.trigger.TriggerSessionActivity
 import com.changakira.daylit.R
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.data.incremental.IncrementalPhotoTracker
 import com.changakira.daylit.data.session.SessionPreloader
 import kotlinx.coroutines.CoroutineScope
@@ -103,6 +104,7 @@ class BackgroundService : Service() {
     @Volatile private var cachedDndEnabled: Boolean = false
     @Volatile private var cachedDndStart: Int = PreferencesRepository.DEFAULT_DND_START
     @Volatile private var cachedDndEnd: Int = PreferencesRepository.DEFAULT_DND_END
+    @Volatile private var cachedSortingMode: SortingMode = SortingMode.default
 
     override fun onCreate() {
         super.onCreate()
@@ -162,11 +164,18 @@ class BackgroundService : Service() {
             combine(
                 preferencesRepository.enabledAlbums,
                 preferencesRepository.photosPerSession,
-                preferencesRepository.nearbyPhotosCount
-            ) { albums, sessionCount, nearby ->
-                Triple(albums, sessionCount, nearby)
-            }.collect { (albums, sessionCount, nearby) ->
-                SessionPreloader.updateCachedPrefs(albums, sessionCount, nearby)
+                preferencesRepository.nearbyPhotosCount,
+                preferencesRepository.sortingMode
+            ) { albums, sessionCount, nearby, mode ->
+                arrayOf(albums, sessionCount, nearby, mode)
+            }.collect { values ->
+                @Suppress("UNCHECKED_CAST")
+                val albums = values[0] as Set<String>
+                val sessionCount = values[1] as Int
+                val nearby = values[2] as Int
+                val mode = values[3] as SortingMode
+                cachedSortingMode = mode
+                SessionPreloader.updateCachedPrefs(albums, sessionCount, nearby, mode)
                 SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
             }
         }
@@ -450,6 +459,20 @@ class BackgroundService : Service() {
     }
 
     private fun startFloatingWindow() {
+        if (cachedSortingMode == SortingMode.INCREMENTAL_ONLY) {
+            serviceScope.launch(Dispatchers.IO) {
+                val hasWork = runCatching {
+                    SessionPreloader.hasAutoWakeWork(this@BackgroundService)
+                }.getOrDefault(false)
+                if (!hasWork) return@launch
+                try {
+                    startService(Intent(this@BackgroundService, FloatingWindowService::class.java))
+                } catch (e: Exception) {
+                    android.util.Log.e("BackgroundService", "拉起整理界面失败", e)
+                }
+            }
+            return
+        }
         try {
             startService(Intent(this, FloatingWindowService::class.java))
         } catch (e: Exception) {

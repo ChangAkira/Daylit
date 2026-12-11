@@ -139,6 +139,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -604,6 +605,7 @@ private fun GalleryBrowserScreen(
     val preferencesRepository = remember(context) { PreferencesRepository(context) }
     val recentTargets by preferencesRepository.recentMoveTargets.collectAsState(initial = emptyList())
     val flaggedAlbums by preferencesRepository.flaggedAlbums.collectAsState(initial = emptySet())
+    val incrementalFlaggedAlbums by preferencesRepository.incrementalFlaggedAlbums.collectAsState(initial = emptySet())
     val likedPhotoUris by preferencesRepository.likedPhotoUris.collectAsState(initial = emptyList())
     val likedUriSet = remember(likedPhotoUris) { likedPhotoUris.toSet() }
     val albumCoverOverrides by preferencesRepository.albumCoverOverrides.collectAsState(initial = emptyMap())
@@ -1182,15 +1184,7 @@ private fun GalleryBrowserScreen(
                         onSharePhoto = { photo -> sharePhoto(context, photo) },
                         onToggleLike = { photo ->
                             scope.launch {
-                                val liked = preferencesRepository.toggleLike(photo.uri)
-                                Toast.makeText(
-                                    context.applicationContext,
-                                    context.getString(
-                                        if (liked) R.string.gallery_toast_liked
-                                        else R.string.gallery_toast_unliked
-                                    ),
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                preferencesRepository.toggleLike(photo.uri)
                             }
                         },
                         onSetAsWallpaper = { photo -> setPhotoAsWallpaper(context, photo) },
@@ -1243,14 +1237,6 @@ private fun GalleryBrowserScreen(
                             scope.launch {
                                 preferencesRepository.setLiked(selected.map { it.uri }, like)
                                 selectionResetToken++
-                                Toast.makeText(
-                                    context.applicationContext,
-                                    context.getString(
-                                        if (like) R.string.gallery_toast_liked
-                                        else R.string.gallery_toast_unliked
-                                    ),
-                                    Toast.LENGTH_SHORT
-                                ).show()
                             }
                         },
                         onRenameAlbum = { newName ->
@@ -1292,6 +1278,8 @@ private fun GalleryBrowserScreen(
                         hasInitializedLocation = hasInitializedAlbumList,
                         onMarkLocationInitialized = { hasInitializedAlbumList = true },
                         hasOriginAnchor = originPhoto != null,
+                        flaggedAlbums = flaggedAlbums,
+                        incrementalFlaggedAlbums = incrementalFlaggedAlbums,
                         originBucketId = originPhoto?.bucketId ?: -1L,
                         originAlbumName = originPhoto?.albumName.orEmpty(),
                         onSelectSortOrder = { order ->
@@ -1356,6 +1344,7 @@ private fun GalleryBrowserScreen(
                     albums = moveAvailableAlbums,
                     recentRelativePaths = recentTargets,
                     flaggedAlbums = flaggedAlbums,
+                    incrementalFlaggedAlbums = incrementalFlaggedAlbums,
                     isLoading = isMoveAlbumsLoading,
                     onFocusableChange = {},
                     onSelectTarget = { target ->
@@ -2691,6 +2680,8 @@ private fun GalleryAlbumListLayer(
     onSearchQueryChange: (String) -> Unit,
     hasInitializedLocation: Boolean,
     onMarkLocationInitialized: () -> Unit,
+    flaggedAlbums: Set<String>,
+    incrementalFlaggedAlbums: Set<String>,
     hasOriginAnchor: Boolean,
     originBucketId: Long,
     originAlbumName: String,
@@ -3076,14 +3067,42 @@ private fun GalleryAlbumListLayer(
                                             .fillMaxWidth()
                                             .padding(horizontal = 4.dp)
                                     ) {
-                                        Text(
-                                            text = album.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        val showNormalFlag = album.bucketId != PhotoRepository.LIKE_ALBUM_BUCKET_ID &&
+                                            album.name in flaggedAlbums
+                                        val showIncrementalFlag = album.bucketId != PhotoRepository.LIKE_ALBUM_BUCKET_ID &&
+                                            album.name in incrementalFlaggedAlbums
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = album.name,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (showNormalFlag) {
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_flag),
+                                                    contentDescription = stringResource(R.string.cd_album_flagged),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                            if (showIncrementalFlag) {
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_incremental_flag),
+                                                    contentDescription = stringResource(R.string.cd_album_incremental_flagged),
+                                                    tint = MaterialTheme.colorScheme.tertiary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = stringResource(R.string.gallery_photo_count, album.photoCount),
                                             style = MaterialTheme.typography.labelSmall,

@@ -4,7 +4,7 @@
   <p>每次点亮屏幕，让相册里几张吃灰的照片<b>见光</b>一次，顺手决定留、移、删。无网络权限，照片不出设备。</p>
   <p>
     <img alt="platform" src="https://img.shields.io/badge/Android-7.0%2B-green"/>
-    <img alt="release" src="https://img.shields.io/badge/release-v3.0-blue"/>
+    <img alt="release" src="https://img.shields.io/badge/release-v3.1-blue"/>
     <img alt="lang" src="https://img.shields.io/badge/Kotlin-2.0.21-orange"/>
     <img alt="offline" src="https://img.shields.io/badge/联网-不需要-informational"/>
     <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/License-MIT-brightgreen"/></a>
@@ -28,7 +28,7 @@
 
 ## 核心功能
 
-- **增量模式（v3.0 新增）**：可选开启（默认关闭），通过 MediaStore 实时监听新保存照片并立即无数量上限加入整理队列，原定整理队列不受影响；支持「全部相册」与独立配置的「仅指定相册」两种监听范围。
+- **四种整理模式与延迟处理（v3.1 升级）**：设置顶部提供「仅存量 / 增量模式·全部相册 / 增量模式·仅指定相册 / 仅增量」单选并在首页状态栏实时展示；弹窗页新增时钟倒流「延迟处理」按钮与倒流动画，可按轮数（1/3/5/7/10/15 轮）、天数（1/3/5/7/10/15 天）或随缘年限推迟处理。
 - **亮屏即整理 & 随时主动唤起**：除亮屏解锁自动弹出外，还提供**下拉控制中心快捷磁贴**、**长按应用图标/可固定桌面快捷方式**、**常驻通知栏「立刻整理」按钮**，并对外暴露标准公开 Intent Action (`com.changakira.daylit.action.START_SESSION`) 供系统侧边栏、背面轻敲或自动化规则随时调用（手动唤起自动跳过免打扰拦截）。
 - **亮屏即整理**：每次点亮屏幕解锁后弹出底部整理卡片，随机展示设定张数（3 / 5 / 8 / 10 / 15 / 20）的未整理照片，支持左右滑动切图、双指捏合或快速双击放大查看细节，以及顶部与照片顶缘阻尼下拉关闭。
 - **四种快捷决策**：**保留**、**移动**（归类到已有相册或直接新建相册，置顶最多 7 个最近相册并支持按名称搜索）、**附近**（拉入当前照片前后的相邻照片并统一追加到后面顺畅继续筛选）、**删除**（标记待删）。

@@ -12,6 +12,7 @@ import coil.size.Size
 import com.changakira.daylit.data.model.PhotoSelection
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.data.incremental.IncrementalPhotoTracker
 import com.changakira.daylit.data.repository.ReviewRepository
 import kotlinx.coroutines.CoroutineScope
@@ -36,7 +37,9 @@ object SessionPreloader {
         val photosPerSession: Int,
         val allReviewed: Boolean,
         val reviewedTotal: Int,
-        val consumedIncrementalUris: List<String> = emptyList()
+        val consumedIncrementalUris: List<String> = emptyList(),
+        val consumedDeferredUris: List<String> = emptyList(),
+        val sortingMode: SortingMode = SortingMode.default
     )
 
     data class InstantSnapshot(
@@ -67,6 +70,9 @@ object SessionPreloader {
     @Volatile
     private var cachedNearbyCount: Int = PreferencesRepository.DEFAULT_NEARBY_PHOTOS_COUNT
 
+    @Volatile
+    private var cachedSortingMode: SortingMode = SortingMode.default
+
     private var preparedRound: PreparedRound? = null
 
     fun markMediaDirty() {
@@ -85,14 +91,17 @@ object SessionPreloader {
     fun updateCachedPrefs(
         enabledAlbums: Set<String>,
         photosPerSession: Int,
-        nearbyCount: Int
+        nearbyCount: Int,
+        sortingMode: SortingMode = cachedSortingMode
     ) {
         val albumsChanged = cachedEnabledAlbums != enabledAlbums
         val countChanged = cachedPhotosPerSession != photosPerSession
+        val modeChanged = cachedSortingMode != sortingMode
         cachedEnabledAlbums = enabledAlbums
         cachedPhotosPerSession = photosPerSession
         cachedNearbyCount = nearbyCount
-        if (albumsChanged || countChanged) {
+        cachedSortingMode = sortingMode
+        if (albumsChanged || countChanged || modeChanged) {
             invalidatePreparedRound()
         }
     }
@@ -132,9 +141,11 @@ object SessionPreloader {
             }
         }
 
+        val mode = cachedSortingMode
         val ready = synchronized(lock) {
             val candidate = preparedRound
             if (candidate != null &&
+                candidate.sortingMode == mode &&
                 (albums.isEmpty() || candidate.enabledAlbums == albums) &&
                 candidate.photosPerSession == sessionCount
             ) {
@@ -161,10 +172,14 @@ object SessionPreloader {
             if (ready.selections.isNotEmpty()) {
                 val appContext = context.applicationContext
                 SessionStore.startRound(appContext, ready.selections)
-                if (ready.consumedIncrementalUris.isNotEmpty()) {
-                    preloadScope.launch {
-                        PreferencesRepository(appContext)
-                            .removePendingIncrementalUris(ready.consumedIncrementalUris)
+                preloadScope.launch {
+                    val repo = PreferencesRepository(appContext)
+                    repo.incrementSessionRoundSeq()
+                    if (ready.consumedIncrementalUris.isNotEmpty()) {
+                        repo.removePendingIncrementalUris(ready.consumedIncrementalUris)
+                    }
+                    if (ready.consumedDeferredUris.isNotEmpty()) {
+                        repo.removeDeferredUris(ready.consumedDeferredUris)
                     }
                 }
                 return InstantSnapshot(
@@ -212,6 +227,7 @@ object SessionPreloader {
 
                 val sessionCount = prefsRepo.photosPerSession.first()
                 val nearby = prefsRepo.nearbyPhotosCount.first()
+                val sortingMode = prefsRepo.sortingMode.first()
                 val albums = if (forceSync || mediaDirty) {
                     val cleaned = photoRepo.syncStoredAlbums(prefsRepo)
                     SessionStore.syncWithMediaStore(appContext, cleaned)
@@ -221,7 +237,7 @@ object SessionPreloader {
                     SessionStore.restoreIfNeeded(appContext)
                     prefsRepo.enabledAlbums.first()
                 }
-                updateCachedPrefs(albums, sessionCount, nearby)
+                updateCachedPrefs(albums, sessionCount, nearby, sortingMode)
 
                 // 先扫描一次增量新增照片：若已有活跃会话会直接追加到队列；否则写入待合并队列
                 IncrementalPhotoTracker.scanAndEnqueue(appContext)
@@ -232,8 +248,26 @@ object SessionPreloader {
                     return
                 }
 
-                val pendingIncUris = prefsRepo.pendingIncrementalUris.first()
-                if (albums.isEmpty() && pendingIncUris.isEmpty()) {
+                val pendingIncUris = if (sortingMode.isIncrementalEnabled) {
+                    prefsRepo.pendingIncrementalUris.first()
+                } else {
+                    emptyList()
+                }
+                val nextRoundSeq = prefsRepo.sessionRoundSeq.first() + 1L
+                val allDeferred = prefsRepo.deferredPhotos.first()
+                val (dueDeferred, sleepingDeferred) = PreferencesRepository.splitDueDeferred(
+                    records = allDeferred,
+                    currentRound = nextRoundSeq,
+                    nowMillis = System.currentTimeMillis()
+                )
+                val dueDeferredUris = dueDeferred.map { it.uri }
+                val sleepingDeferredUris = sleepingDeferred.map { it.uri }.toSet()
+
+                if (!sortingMode.includesStockPhotos && pendingIncUris.isEmpty() && dueDeferredUris.isEmpty()) {
+                    synchronized(lock) { preparedRound = null }
+                    return
+                }
+                if (albums.isEmpty() && pendingIncUris.isEmpty() && dueDeferredUris.isEmpty()) {
                     synchronized(lock) { preparedRound = null }
                     return
                 }
@@ -241,9 +275,11 @@ object SessionPreloader {
                 val existing = synchronized(lock) { preparedRound }
                 if (!forceSync &&
                     existing != null &&
+                    existing.sortingMode == sortingMode &&
                     existing.enabledAlbums == albums &&
                     existing.photosPerSession == sessionCount &&
                     existing.consumedIncrementalUris == pendingIncUris &&
+                    existing.consumedDeferredUris == dueDeferredUris &&
                     (existing.allReviewed || existing.selections.isNotEmpty())
                 ) {
                     if (existing.selections.isNotEmpty()) {
@@ -257,37 +293,64 @@ object SessionPreloader {
                 } else {
                     emptyList()
                 }
-                val incSelections = incPhotos.map { PhotoSelection(it, fromIncremental = true) }
-                val incUriSet = incPhotos.map { it.uri }.toSet()
-
-                val normalPhotos = if (albums.isNotEmpty()) {
-                    photoRepo.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
+                val dueDeferredPhotos = if (dueDeferredUris.isNotEmpty()) {
+                    photoRepo.getPhotosByUris(dueDeferredUris)
                 } else {
                     emptyList()
                 }
-                val reviewed = reviewRepo.getReviewedUris()
-                val eligible = normalPhotos.filterNot { it.uri in reviewed || it.uri in incUriSet }
+                val dueDeferredByUri = dueDeferred.associateBy { it.uri }
+                // 清理已被外部删除的到期延迟记录
+                val missingDueUris = dueDeferredUris.filterNot { uri ->
+                    dueDeferredPhotos.any { it.uri == uri }
+                }
+                if (missingDueUris.isNotEmpty()) {
+                    prefsRepo.removeDeferredUris(missingDueUris)
+                }
 
-                if (incSelections.isEmpty() && eligible.isEmpty() && normalPhotos.isNotEmpty()) {
-                    synchronized(lock) {
-                        preparedRound = PreparedRound(
-                            selections = emptyList(),
-                            enabledAlbums = albums,
-                            photosPerSession = sessionCount,
-                            allReviewed = true,
-                            reviewedTotal = normalPhotos.size
-                        )
+                val prioritySelections = mutableListOf<PhotoSelection>()
+                val priorityUriSet = HashSet<String>()
+                for (p in incPhotos) {
+                    if (priorityUriSet.add(p.uri)) {
+                        prioritySelections.add(PhotoSelection(p, fromIncremental = true))
                     }
-                    return
+                }
+                for (p in dueDeferredPhotos) {
+                    if (priorityUriSet.add(p.uri)) {
+                        val wasInc = dueDeferredByUri[p.uri]?.fromIncremental == true
+                        prioritySelections.add(PhotoSelection(p, fromIncremental = wasInc))
+                    }
                 }
 
-                val chosenNormal = if (eligible.size < sessionCount) {
-                    eligible
+                val chosenNormal = if (sortingMode.includesStockPhotos && albums.isNotEmpty()) {
+                    val normalPhotos = photoRepo.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
+                    val reviewed = reviewRepo.getReviewedUris()
+                    val eligible = normalPhotos.filterNot {
+                        it.uri in reviewed || it.uri in priorityUriSet || it.uri in sleepingDeferredUris
+                    }
+                    if (prioritySelections.isEmpty() && eligible.isEmpty() && normalPhotos.isNotEmpty()) {
+                        synchronized(lock) {
+                            preparedRound = PreparedRound(
+                                selections = emptyList(),
+                                enabledAlbums = albums,
+                                photosPerSession = sessionCount,
+                                allReviewed = true,
+                                reviewedTotal = normalPhotos.size,
+                                sortingMode = sortingMode
+                            )
+                        }
+                        return
+                    }
+                    if (eligible.size < sessionCount) {
+                        eligible
+                    } else {
+                        eligible.shuffled().take(sessionCount)
+                    }
                 } else {
-                    eligible.shuffled().take(sessionCount)
+                    emptyList()
                 }
-                // 增量新照片置于最前便于快速整理，紧跟原定随机整理队列（不受 sessionCount 上限约束）
-                val selections = incSelections + chosenNormal.map { PhotoSelection(it) }
+
+                // 增量新照片与到期延迟照片置于最前、不受 sessionCount 上限约束，紧跟原定随机整理队列
+                val selections = prioritySelections + chosenNormal.map { PhotoSelection(it) }
                 synchronized(lock) {
                     preparedRound = PreparedRound(
                         selections = selections,
@@ -295,7 +358,9 @@ object SessionPreloader {
                         photosPerSession = sessionCount,
                         allReviewed = false,
                         reviewedTotal = 0,
-                        consumedIncrementalUris = pendingIncUris
+                        consumedIncrementalUris = pendingIncUris,
+                        consumedDeferredUris = dueDeferredUris,
+                        sortingMode = sortingMode
                     )
                 }
                 if (selections.isNotEmpty()) {
@@ -305,6 +370,29 @@ object SessionPreloader {
                 Log.w(TAG, "后台预加载照片队列失败", e)
             }
         }
+    }
+
+    /**
+     * 亮屏自动弹出前检查：在「仅增量」模式下若既无活跃会话、也无新保存照片与到期延迟照片，
+     * 则静默跳过本次自动弹窗，避免每次解锁都弹出空白整理卡。
+     */
+    suspend fun hasAutoWakeWork(context: Context): Boolean {
+        val appContext = context.applicationContext
+        SessionStore.restoreIfNeeded(appContext)
+        if (SessionStore.isActive) return true
+        val prefs = PreferencesRepository(appContext)
+        val mode = prefs.sortingMode.first()
+        if (mode.includesStockPhotos) return true
+        IncrementalPhotoTracker.scanAndEnqueue(appContext)
+        if (SessionStore.isActive) return true
+        if (prefs.pendingIncrementalUris.first().isNotEmpty()) return true
+        val nextRound = prefs.sessionRoundSeq.first() + 1L
+        val (dueDeferred, _) = PreferencesRepository.splitDueDeferred(
+            records = prefs.deferredPhotos.first(),
+            currentRound = nextRound,
+            nowMillis = System.currentTimeMillis()
+        )
+        return dueDeferred.isNotEmpty()
     }
 
     /**

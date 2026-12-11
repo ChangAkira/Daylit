@@ -101,6 +101,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as ComposeSize
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -151,11 +154,14 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.layout.onSizeChanged
+import com.changakira.daylit.data.repository.DeferOption
 import com.changakira.daylit.data.repository.DeleteEffect
+import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.ui.components.LiquidGlass
 import com.changakira.daylit.ui.theme.ThemeState
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -257,6 +263,11 @@ fun FloatingWindowContent(
     var availableAlbums by remember { mutableStateOf<List<AlbumInfo>>(emptyList()) }
     var recentTargets by remember { mutableStateOf<List<String>>(emptyList()) }
     var flaggedAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var incrementalFlaggedAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val sortingMode by preferencesRepository.sortingMode
+        .collectAsState(initial = PreferencesRepository.DEFAULT_SORTING_MODE)
+    val deferOption by preferencesRepository.deferOption
+        .collectAsState(initial = PreferencesRepository.DEFAULT_DEFER_OPTION)
     var isAlbumsLoading by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -354,6 +365,7 @@ fun FloatingWindowContent(
         try {
             val sessionCount = preferencesRepository.photosPerSession.first()
             val nearby = preferencesRepository.nearbyPhotosCount.first()
+            val activeMode = preferencesRepository.sortingMode.first()
             photosPerSession = sessionCount
             nearbyCount = nearby
 
@@ -364,7 +376,7 @@ fun FloatingWindowContent(
                 preferencesRepository.enabledAlbums.first()
             }
             enabledAlbums = albums
-            SessionPreloader.updateCachedPrefs(albums, sessionCount, nearby)
+            SessionPreloader.updateCachedPrefs(albums, sessionCount, nearby, activeMode)
 
             // 优先捕获尚未入队的增量新照片
             val addedInc = IncrementalPhotoTracker.scanAndEnqueue(context)
@@ -391,9 +403,23 @@ fun FloatingWindowContent(
                 return@LaunchedEffect
             }
 
-            val pendingIncUris = preferencesRepository.pendingIncrementalUris.first()
+            val pendingIncUris = if (activeMode.isIncrementalEnabled) {
+                preferencesRepository.pendingIncrementalUris.first()
+            } else {
+                emptyList()
+            }
+            val nextRoundSeq = preferencesRepository.sessionRoundSeq.first() + 1L
+            val (dueDeferred, sleepingDeferred) = PreferencesRepository.splitDueDeferred(
+                records = preferencesRepository.deferredPhotos.first(),
+                currentRound = nextRoundSeq,
+                nowMillis = System.currentTimeMillis()
+            )
+            val dueDeferredUris = dueDeferred.map { it.uri }
+            val sleepingDeferredUris = sleepingDeferred.map { it.uri }.toSet()
 
-            if (reloadTick == 0 && allReviewed && !SessionPreloader.mediaDirty && pendingIncUris.isEmpty()) {
+            if (reloadTick == 0 && allReviewed && !SessionPreloader.mediaDirty &&
+                pendingIncUris.isEmpty() && dueDeferredUris.isEmpty()
+            ) {
                 isLoading = false
                 return@LaunchedEffect
             }
@@ -412,35 +438,66 @@ fun FloatingWindowContent(
             } else {
                 emptyList()
             }
-            val incSelections = incPhotos.map { PhotoSelection(it, fromIncremental = true) }
-            val incUriSet = incPhotos.map { it.uri }.toSet()
+            val dueDeferredPhotos = if (dueDeferredUris.isNotEmpty()) {
+                photoRepository.getPhotosByUris(dueDeferredUris)
+            } else {
+                emptyList()
+            }
+            val dueDeferredByUri = dueDeferred.associateBy { it.uri }
+            val missingDueUris = dueDeferredUris.filterNot { uri ->
+                dueDeferredPhotos.any { it.uri == uri }
+            }
+            if (missingDueUris.isNotEmpty()) {
+                preferencesRepository.removeDeferredUris(missingDueUris)
+            }
 
-            if (albums.isNotEmpty() || incSelections.isNotEmpty()) {
-                val uniquePhotos = if (albums.isNotEmpty()) {
-                    photoRepository.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
+            val prioritySelections = mutableListOf<PhotoSelection>()
+            val priorityUriSet = HashSet<String>()
+            for (p in incPhotos) {
+                if (priorityUriSet.add(p.uri)) {
+                    prioritySelections.add(PhotoSelection(p, fromIncremental = true))
+                }
+            }
+            for (p in dueDeferredPhotos) {
+                if (priorityUriSet.add(p.uri)) {
+                    val wasInc = dueDeferredByUri[p.uri]?.fromIncremental == true
+                    prioritySelections.add(PhotoSelection(p, fromIncremental = wasInc))
+                }
+            }
+
+            val canUseStock = activeMode.includesStockPhotos && albums.isNotEmpty()
+            if (canUseStock || prioritySelections.isNotEmpty()) {
+                val normalToUse = if (canUseStock) {
+                    val uniquePhotos = photoRepository.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
+                    val reviewed = reviewRepository.getReviewedUris()
+                    val eligible = uniquePhotos.filterNot {
+                        it.uri in reviewed || it.uri in priorityUriSet || it.uri in sleepingDeferredUris
+                    }
+                    if (prioritySelections.isEmpty() && eligible.isEmpty() && uniquePhotos.isNotEmpty()) {
+                        photos = emptyList()
+                        allReviewed = true
+                        reviewedTotal = uniquePhotos.size
+                        isLoading = false
+                        return@LaunchedEffect
+                    }
+                    if (eligible.size < sessionCount) {
+                        eligible
+                    } else {
+                        eligible.shuffled().take(sessionCount)
+                    }
                 } else {
                     emptyList()
                 }
-                val reviewed = reviewRepository.getReviewedUris()
-                val eligible = uniquePhotos.filterNot { it.uri in reviewed || it.uri in incUriSet }
-                if (incSelections.isEmpty() && eligible.isEmpty() && uniquePhotos.isNotEmpty()) {
-                    photos = emptyList()
-                    allReviewed = true
-                    reviewedTotal = uniquePhotos.size
-                    isLoading = false
-                    return@LaunchedEffect
-                }
-                val normalToUse = if (eligible.size < sessionCount) {
-                    eligible
-                } else {
-                    eligible.shuffled().take(sessionCount)
-                }
-                // 增量新照片置于最前、不受每次张数限制，原定随机整理队列保持完整不变
-                val selections = incSelections + normalToUse.map { PhotoSelection(it) }
+                // 增量新照片与到期延迟照片置于最前、不受每次张数限制，原定随机整理队列保持完整不变
+                val selections = prioritySelections + normalToUse.map { PhotoSelection(it) }
                 if (selections.isNotEmpty()) {
                     SessionStore.startRound(context, selections)
+                    preferencesRepository.incrementSessionRoundSeq()
                     if (pendingIncUris.isNotEmpty()) {
                         preferencesRepository.removePendingIncrementalUris(pendingIncUris)
+                    }
+                    if (dueDeferredUris.isNotEmpty()) {
+                        preferencesRepository.removeDeferredUris(dueDeferredUris)
                     }
                     photos = SessionStore.queue
                     currentIndex = 0
@@ -716,7 +773,13 @@ fun FloatingWindowContent(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = stringResource(R.string.float_no_photo),
+                                            text = stringResource(
+                                                if (sortingMode == SortingMode.INCREMENTAL_ONLY) {
+                                                    R.string.float_no_incremental_photo
+                                                } else {
+                                                    R.string.float_no_photo
+                                                }
+                                            ),
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -735,6 +798,7 @@ fun FloatingWindowContent(
                                     deleteEffect = deleteEffect,
                                     liquidGlassEnabled = liquidGlassEnabled,
                                     hideTopActions = showMovePicker,
+                                    deferLabel = stringResource(deferShortLabelRes(deferOption)),
                                     likedUris = likedUriSet,
                                     onToggleLike = { uri ->
                                         scope.launch { preferencesRepository.toggleLike(uri) }
@@ -802,6 +866,21 @@ fun FloatingWindowContent(
                                             PhotoAction.KEEP, PhotoAction.MARK_DELETE -> {
                                                 SessionStore.setAction(context, position, action)
                                                 reviewRepository.markReviewedAsync(activePhoto.photoInfo.uri)
+                                                scope.launch {
+                                                    preferencesRepository.removeDeferredUris(listOf(activePhoto.photoInfo.uri))
+                                                }
+                                                finishOrAdvance(position)
+                                            }
+                                            PhotoAction.DEFER -> {
+                                                SessionStore.setAction(context, position, PhotoAction.DEFER)
+                                                scope.launch {
+                                                    preferencesRepository.deferPhoto(
+                                                        uri = activePhoto.photoInfo.uri,
+                                                        fromIncremental = activePhoto.fromIncremental,
+                                                        option = deferOption
+                                                    )
+                                                    SessionPreloader.invalidatePreparedRound()
+                                                }
                                                 finishOrAdvance(position)
                                             }
                                             PhotoAction.MARK_MOVE -> {
@@ -814,8 +893,10 @@ fun FloatingWindowContent(
                                                         val all = PhotoRepository.mergeCreatedMoveAlbums(deviceAlbums, createdPaths)
                                                         val recents = preferencesRepository.recentMoveTargets.first()
                                                         val flagged = preferencesRepository.flaggedAlbums.first()
+                                                        val incFlagged = preferencesRepository.incrementalFlaggedAlbums.first()
                                                         recentTargets = recents
                                                         flaggedAlbums = flagged
+                                                        incrementalFlaggedAlbums = incFlagged
                                                         availableAlbums = PhotoRepository.sortAlbumsForMove(
                                                             albums = all,
                                                             currentBucketId = activePhoto.photoInfo.bucketId,
@@ -896,6 +977,7 @@ fun FloatingWindowContent(
                             albums = availableAlbums,
                             recentRelativePaths = recentTargets,
                             flaggedAlbums = flaggedAlbums,
+                            incrementalFlaggedAlbums = incrementalFlaggedAlbums,
                             isLoading = isAlbumsLoading,
                             embeddedInSheet = true,
                             onFocusableChange = onFocusableChange,
@@ -906,6 +988,9 @@ fun FloatingWindowContent(
                                 SessionStore.setMove(context, position, target)
                                 if (photoUri != null) {
                                     reviewRepository.markReviewedAsync(photoUri)
+                                    scope.launch {
+                                        preferencesRepository.removeDeferredUris(listOf(photoUri))
+                                    }
                                 }
                                 scope.launch {
                                     preferencesRepository.recordRecentMoveTarget(target.relativePath)
@@ -930,6 +1015,7 @@ internal fun MoveAlbumPickerOverlay(
     albums: List<AlbumInfo>,
     recentRelativePaths: List<String>,
     flaggedAlbums: Set<String>,
+    incrementalFlaggedAlbums: Set<String> = emptySet(),
     isLoading: Boolean,
     embeddedInSheet: Boolean = false,
     onFocusableChange: (Boolean) -> Unit,
@@ -1265,6 +1351,7 @@ internal fun MoveAlbumPickerOverlay(
                                     .lowercase() in recentSet
                                 val showPath = album.name in duplicateNames
                                 val isFlagged = album.name in flaggedAlbums
+                                val isIncrementalFlagged = album.name in incrementalFlaggedAlbums
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1302,6 +1389,15 @@ internal fun MoveAlbumPickerOverlay(
                                                         painter = painterResource(R.drawable.ic_flag),
                                                         contentDescription = stringResource(R.string.cd_album_flagged),
                                                         tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                                if (isIncrementalFlagged) {
+                                                    Spacer(modifier = Modifier.width(5.dp))
+                                                    Icon(
+                                                        painter = painterResource(R.drawable.ic_incremental_flag),
+                                                        contentDescription = stringResource(R.string.cd_album_incremental_flagged),
+                                                        tint = MaterialTheme.colorScheme.tertiary,
                                                         modifier = Modifier.size(16.dp)
                                                     )
                                                 }
@@ -1460,6 +1556,7 @@ fun PhotoViewerContent(
     deleteEffect: DeleteEffect = PreferencesRepository.DEFAULT_DELETE_EFFECT,
     liquidGlassEnabled: Boolean = PreferencesRepository.DEFAULT_LIQUID_GLASS_ENABLED,
     hideTopActions: Boolean = false,
+    deferLabel: String = "",
     likedUris: Set<String> = emptySet(),
     onToggleLike: (String) -> Unit = {},
     onSharePhoto: (PhotoSelection) -> Unit = {},
@@ -1532,6 +1629,7 @@ fun PhotoViewerContent(
             stringResource(R.string.float_status_move_to, it.albumName)
         }
         PhotoAction.MARK_DELETE -> stringResource(R.string.float_status_marked_delete)
+        PhotoAction.DEFER -> stringResource(R.string.float_status_deferred)
         else -> null
     }
     val isDeleteStatus = photoSelection.action == PhotoAction.MARK_DELETE
@@ -1735,6 +1833,38 @@ fun PhotoViewerContent(
                 } finally {
                     deletingUri = null
                     deleteAnimProgress.snapTo(0f)
+                }
+            }
+        }
+
+        // 延迟处理时钟倒流动画状态（严格无震动）
+        var deferringUri by remember { mutableStateOf<String?>(null) }
+        val deferAnimProgress = remember { Animatable(0f) }
+
+        fun runDeferRewindThenAction() {
+            val idx = safeIndex.coerceIn(0, photos.lastIndex)
+            val targetSelection = photos.getOrNull(idx) ?: return
+            if (deletingUri != null || deferringUri != null) return
+            val targetUri = targetSelection.photoInfo.uri
+            deferringUri = targetUri
+            viewerScope.launch {
+                try {
+                    deferAnimProgress.snapTo(0f)
+                    deferAnimProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+                    )
+                    onAction(PhotoAction.DEFER)
+                    if (idx < photos.lastIndex) {
+                        withTimeoutOrNull(200L) {
+                            snapshotFlow { pagerState.currentPage }.first { it != idx }
+                        }
+                    } else {
+                        delay(110L)
+                    }
+                } finally {
+                    deferringUri = null
+                    deferAnimProgress.snapTo(0f)
                 }
             }
         }
@@ -2460,12 +2590,67 @@ fun PhotoViewerContent(
                 }
             }
 
-            Box(
+            // 点击「延迟处理」后压在图片上方的时钟倒流动画层
+            val deferP = deferAnimProgress.value
+            if (deferringUri == currentPhotoUri && deferP > 0.001f) {
+                DeferRewindOverlay(
+                    progress = deferP,
+                    deferLabel = deferLabel,
+                    modifier = Modifier.matchParentSize()
+                )
+            }
+
+            val floatingBtnBg = if (isSystemInDarkTheme()) {
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f)
+            } else {
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+            }
+
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 12.dp, bottom = 12.dp),
-                contentAlignment = Alignment.BottomCenter
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // 延迟处理按钮（时钟倒流图标，位于喜欢按钮正上方）
+                val isCurrentDeferred = photoSelection.action == PhotoAction.DEFER
+                Surface(
+                    onClick = { runDeferRewindThenAction() },
+                    shape = CircleShape,
+                    color = if (isCurrentDeferred) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f)
+                    } else {
+                        floatingBtnBg
+                    },
+                    border = BorderStroke(
+                        width = 0.6.dp,
+                        color = if (isCurrentDeferred) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                        }
+                    ),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_defer_rewind),
+                            contentDescription = stringResource(R.string.float_defer),
+                            tint = if (isCurrentDeferred) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Box(
+                    contentAlignment = Alignment.BottomCenter
+                ) {
                 // 上浮隐现的柔和爱心短特效（3 颗大小错落的爱心自按钮轻盈上浮并淡出）
                 val burstP = likeBurstProgress.value
                 if (burstP > 0.001f && burstP < 0.999f) {
@@ -2561,6 +2746,7 @@ fun PhotoViewerContent(
                             modifier = Modifier.size(20.dp)
                         )
                     }
+                }
                 }
             }
         }
@@ -2863,4 +3049,195 @@ internal fun shouldDismissFromImagePull(
 ): Boolean {
     return dampedOffsetPx >= dismissDistancePx ||
         (velocityYPx >= flickVelocityPx && dampedOffsetPx >= minFlickDistancePx)
+}
+
+private fun deferShortLabelRes(option: DeferOption): Int = when (option) {
+    DeferOption.ROUNDS_1 -> R.string.defer_opt_r1
+    DeferOption.ROUNDS_3 -> R.string.defer_opt_r3
+    DeferOption.ROUNDS_5 -> R.string.defer_opt_r5
+    DeferOption.ROUNDS_7 -> R.string.defer_opt_r7
+    DeferOption.ROUNDS_10 -> R.string.defer_opt_r10
+    DeferOption.ROUNDS_15 -> R.string.defer_opt_r15
+    DeferOption.DAYS_1 -> R.string.defer_opt_d1
+    DeferOption.DAYS_3 -> R.string.defer_opt_d3
+    DeferOption.DAYS_5 -> R.string.defer_opt_d5
+    DeferOption.DAYS_7 -> R.string.defer_opt_d7
+    DeferOption.DAYS_10 -> R.string.defer_opt_d10
+    DeferOption.DAYS_15 -> R.string.defer_opt_d15
+    DeferOption.YEAR_1 -> R.string.defer_opt_y1
+    DeferOption.YEARS_5 -> R.string.defer_opt_y5
+}
+
+/**
+ * 覆盖在照片上方的「时钟倒流」动画：
+ * 逆时针旋转的弧线箭头 + 逆时针快速回拨的时针与分针 + 柔和涟漪，严格无震动。
+ */
+@Composable
+private fun DeferRewindOverlay(
+    progress: Float,
+    deferLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val p = progress.coerceIn(0f, 1f)
+    val fadeInP = (p / 0.18f).coerceIn(0f, 1f)
+    val fadeOutP = if (p > 0.78f) ((1f - p) / 0.22f).coerceIn(0f, 1f) else 1f
+    val overlayAlpha = fadeInP * fadeOutP
+    val dialScale = 0.84f + 0.16f * fadeInP + 0.04f * sin(p * PI).toFloat()
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val dialBg = if (isSystemInDarkTheme()) {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+    }
+
+    Box(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.26f * overlayAlpha)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.graphicsLayer {
+                alpha = overlayAlpha
+                scaleX = dialScale
+                scaleY = dialScale
+            }
+        ) {
+            Box(
+                modifier = Modifier.size(96.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val baseR = size.minDimension * 0.42f
+
+                    // 外圈扩散涟漪
+                    val rippleR = baseR * (1.0f + 0.28f * p)
+                    drawCircle(
+                        color = primaryColor.copy(alpha = (1f - p) * 0.32f),
+                        radius = rippleR,
+                        center = center,
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+
+                    // 表盘底圆
+                    drawCircle(
+                        color = dialBg,
+                        radius = baseR,
+                        center = center
+                    )
+
+                    // 12 个细腻表盘刻度
+                    val tickOuter = baseR * 0.82f
+                    val tickInner = baseR * 0.72f
+                    for (i in 0 until 12) {
+                        val rad = Math.toRadians((i * 30.0) - 90.0)
+                        val sx = center.x + (cos(rad) * tickInner).toFloat()
+                        val sy = center.y + (sin(rad) * tickInner).toFloat()
+                        val ex = center.x + (cos(rad) * tickOuter).toFloat()
+                        val ey = center.y + (sin(rad) * tickOuter).toFloat()
+                        drawLine(
+                            color = onSurfaceColor.copy(alpha = if (i % 3 == 0) 0.42f else 0.20f),
+                            start = Offset(sx, sy),
+                            end = Offset(ex, ey),
+                            strokeWidth = if (i % 3 == 0) 2.dp.toPx() else 1.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+
+                    // 逆时针倒流弧线与旋转箭头
+                    val arcR = baseR * 0.96f
+                    val arcTopLeft = Offset(center.x - arcR, center.y - arcR)
+                    val arcSize = ComposeSize(arcR * 2f, arcR * 2f)
+                    val headAngleDeg = -90f - 360f * p
+                    val sweepDeg = 250f * (0.35f + 0.65f * fadeInP)
+                    drawArc(
+                        color = primaryColor,
+                        startAngle = headAngleDeg,
+                        sweepAngle = sweepDeg,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
+                    )
+
+                    // 弧线前端逆时针三角形箭头
+                    val headRad = Math.toRadians(headAngleDeg.toDouble())
+                    val tipX = center.x + (cos(headRad) * arcR).toFloat()
+                    val tipY = center.y + (sin(headRad) * arcR).toFloat()
+                    // 逆时针切线方向 = headAngle - 90°
+                    val ccwRad = headRad - PI / 2.0
+                    val arrowLen = 7.dp.toPx()
+                    val arrowHalf = 4.2.dp.toPx()
+                    val backX = tipX - (cos(ccwRad) * arrowLen).toFloat()
+                    val backY = tipY - (sin(ccwRad) * arrowLen).toFloat()
+                    val normX = (cos(headRad) * arrowHalf).toFloat()
+                    val normY = (sin(headRad) * arrowHalf).toFloat()
+                    val arrowPath = Path().apply {
+                        moveTo(tipX, tipY)
+                        lineTo(backX + normX, backY + normY)
+                        lineTo(backX - normX, backY - normY)
+                        close()
+                    }
+                    drawPath(path = arrowPath, color = primaryColor)
+
+                    // 时针（逆时针回拨 -120°）
+                    val hourDeg = -45f - 120f * p
+                    val hourRad = Math.toRadians(hourDeg.toDouble())
+                    val hourLen = baseR * 0.42f
+                    drawLine(
+                        color = onSurfaceColor.copy(alpha = 0.88f),
+                        start = center,
+                        end = Offset(
+                            center.x + (cos(hourRad) * hourLen).toFloat(),
+                            center.y + (sin(hourRad) * hourLen).toFloat()
+                        ),
+                        strokeWidth = 3.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+
+                    // 分针（逆时针快速回拨 -540°）
+                    val minDeg = -90f - 540f * p
+                    val minRad = Math.toRadians(minDeg.toDouble())
+                    val minLen = baseR * 0.62f
+                    drawLine(
+                        color = primaryColor,
+                        start = center,
+                        end = Offset(
+                            center.x + (cos(minRad) * minLen).toFloat(),
+                            center.y + (sin(minRad) * minLen).toFloat()
+                        ),
+                        strokeWidth = 2.4.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+
+                    // 中心轴点
+                    drawCircle(
+                        color = primaryColor,
+                        radius = 3.2.dp.toPx(),
+                        center = center
+                    )
+                }
+            }
+
+            if (deferLabel.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = dialBg,
+                    shadowElevation = 2.dp
+                ) {
+                    Text(
+                        text = stringResource(R.string.float_deferred_toast, deferLabel),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = onSurfaceColor
+                    )
+                }
+            }
+        }
+    }
 }

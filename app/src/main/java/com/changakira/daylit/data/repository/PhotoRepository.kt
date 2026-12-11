@@ -457,6 +457,16 @@ class PhotoRepository(private val context: Context) {
         if (cleanedFlagged != currentFlagged) {
             preferencesRepository.setFlaggedAlbums(cleanedFlagged)
         }
+        val currentIncFlagged = preferencesRepository.incrementalFlaggedAlbums.first()
+        val cleanedIncFlagged = pruneMissingAlbums(currentIncFlagged, existing)
+        if (cleanedIncFlagged != currentIncFlagged) {
+            preferencesRepository.setIncrementalFlaggedAlbums(cleanedIncFlagged)
+        }
+        val currentIncAlbums = preferencesRepository.incrementalAlbums.first()
+        val cleanedIncAlbums = pruneMissingAlbums(currentIncAlbums, existing)
+        if (cleanedIncAlbums != currentIncAlbums) {
+            preferencesRepository.setIncrementalAlbums(cleanedIncAlbums)
+        }
         return cleanedEnabled
     }
 

@@ -128,6 +128,7 @@ fun AlbumPickerScreen(
     val incrementalAlbums by preferencesRepository.incrementalAlbums.collectAsState(initial = emptySet())
     val activeSelectedAlbums = if (isIncrementalMode) incrementalAlbums else enabledAlbums
     val flaggedAlbums by preferencesRepository.flaggedAlbums.collectAsState(initial = emptySet())
+    val incrementalFlaggedAlbums by preferencesRepository.incrementalFlaggedAlbums.collectAsState(initial = emptySet())
 
     suspend fun refreshAlbumsAndSync() {
         try {
@@ -196,8 +197,17 @@ fun AlbumPickerScreen(
     }
 
     fun toggleFlag(album: String) {
-        val next = if (flaggedAlbums.contains(album)) flaggedAlbums - album else flaggedAlbums + album
-        scope.launch { preferencesRepository.setFlaggedAlbums(next) }
+        if (isIncrementalMode) {
+            val next = if (incrementalFlaggedAlbums.contains(album)) {
+                incrementalFlaggedAlbums - album
+            } else {
+                incrementalFlaggedAlbums + album
+            }
+            scope.launch { preferencesRepository.setIncrementalFlaggedAlbums(next) }
+        } else {
+            val next = if (flaggedAlbums.contains(album)) flaggedAlbums - album else flaggedAlbums + album
+            scope.launch { preferencesRepository.setFlaggedAlbums(next) }
+        }
         detentTick(context)
     }
 
@@ -260,26 +270,28 @@ fun AlbumPickerScreen(
                             .fillMaxWidth()
                             .weight(1f)
                     ) {
-                        if (!isIncrementalMode) {
-                            item(key = "album_hold_hint") {
-                                Text(
-                                    text = stringResource(R.string.album_hold_hint),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                )
-                            }
+                        item(key = "album_hold_hint") {
+                            Text(
+                                text = stringResource(
+                                    if (isIncrementalMode) R.string.album_incremental_hold_hint
+                                    else R.string.album_hold_hint
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
                         }
                         items(items = filteredAlbums, key = { it }) { album ->
                             AlbumRow(
                                 album = album,
                                 checked = activeSelectedAlbums.contains(album),
-                                flagged = !isIncrementalMode && flaggedAlbums.contains(album),
+                                flagged = flaggedAlbums.contains(album),
+                                incrementalFlagged = incrementalFlaggedAlbums.contains(album),
                                 onToggleCheck = { toggle(album) },
                                 onToggleFlag = { toggleFlag(album) },
                                 modifier = Modifier.animateItem()
@@ -302,6 +314,7 @@ private fun AlbumRow(
     album: String,
     checked: Boolean,
     flagged: Boolean,
+    incrementalFlagged: Boolean,
     onToggleCheck: () -> Unit,
     onToggleFlag: () -> Unit,
     modifier: Modifier = Modifier
@@ -368,6 +381,25 @@ private fun AlbumRow(
                         .padding(end = 6.dp)
                         .size(18.dp),
                     tint = MaterialTheme.colorScheme.primary
+                )
+            }
+            AnimatedVisibility(
+                visible = incrementalFlagged,
+                enter = scaleIn(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                ) + fadeIn(tween(150)),
+                exit = scaleOut(tween(120)) + fadeOut(tween(120))
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_incremental_flag),
+                    contentDescription = stringResource(R.string.cd_album_incremental_flagged),
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(18.dp),
+                    tint = MaterialTheme.colorScheme.tertiary
                 )
             }
             Checkbox(

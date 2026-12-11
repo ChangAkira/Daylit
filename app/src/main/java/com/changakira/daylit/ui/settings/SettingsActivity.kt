@@ -34,15 +34,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -54,6 +56,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -92,9 +95,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.changakira.daylit.R
 import com.changakira.daylit.data.repository.DeleteEffect
+import com.changakira.daylit.data.repository.DeferOption
 import com.changakira.daylit.data.repository.IncrementalScope
+import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.data.session.SessionPreloader
 import com.changakira.daylit.data.session.SessionStore
 import com.changakira.daylit.ui.about.AboutActivity
 import com.changakira.daylit.ui.components.PaletteCard
@@ -117,6 +123,40 @@ private fun deleteEffectNameRes(effect: DeleteEffect): Int = when (effect) {
     DeleteEffect.DUST -> R.string.delete_effect_dust
     DeleteEffect.FADE -> R.string.delete_effect_fade
     DeleteEffect.FOLD -> R.string.delete_effect_fold
+}
+
+@StringRes
+private fun sortingModeTitleRes(mode: SortingMode): Int = when (mode) {
+    SortingMode.STOCK_ONLY -> R.string.mode_stock_only_title
+    SortingMode.INCREMENTAL_ALL -> R.string.mode_incremental_all_title
+    SortingMode.INCREMENTAL_SELECTED -> R.string.mode_incremental_selected_title
+    SortingMode.INCREMENTAL_ONLY -> R.string.mode_incremental_only_title
+}
+
+@StringRes
+private fun sortingModeDescRes(mode: SortingMode): Int = when (mode) {
+    SortingMode.STOCK_ONLY -> R.string.mode_stock_only_desc
+    SortingMode.INCREMENTAL_ALL -> R.string.mode_incremental_all_desc
+    SortingMode.INCREMENTAL_SELECTED -> R.string.mode_incremental_selected_desc
+    SortingMode.INCREMENTAL_ONLY -> R.string.mode_incremental_only_desc
+}
+
+@StringRes
+private fun deferOptionLabelRes(option: DeferOption): Int = when (option) {
+    DeferOption.ROUNDS_1 -> R.string.defer_opt_r1
+    DeferOption.ROUNDS_3 -> R.string.defer_opt_r3
+    DeferOption.ROUNDS_5 -> R.string.defer_opt_r5
+    DeferOption.ROUNDS_7 -> R.string.defer_opt_r7
+    DeferOption.ROUNDS_10 -> R.string.defer_opt_r10
+    DeferOption.ROUNDS_15 -> R.string.defer_opt_r15
+    DeferOption.DAYS_1 -> R.string.defer_opt_d1
+    DeferOption.DAYS_3 -> R.string.defer_opt_d3
+    DeferOption.DAYS_5 -> R.string.defer_opt_d5
+    DeferOption.DAYS_7 -> R.string.defer_opt_d7
+    DeferOption.DAYS_10 -> R.string.defer_opt_d10
+    DeferOption.DAYS_15 -> R.string.defer_opt_d15
+    DeferOption.YEAR_1 -> R.string.defer_opt_y1
+    DeferOption.YEARS_5 -> R.string.defer_opt_y5
 }
 
 @StringRes
@@ -235,18 +275,21 @@ fun SettingsScreen(
         .collectAsState(initial = PreferencesRepository.DEFAULT_DND_END)
     val enabledAlbums by preferencesRepository.enabledAlbums
         .collectAsState(initial = emptySet())
-    val incrementalEnabled by preferencesRepository.incrementalEnabled
-        .collectAsState(initial = PreferencesRepository.DEFAULT_INCREMENTAL_ENABLED)
-    val incrementalScope by preferencesRepository.incrementalScope
+    val sortingMode by preferencesRepository.sortingMode
+        .collectAsState(initial = PreferencesRepository.DEFAULT_SORTING_MODE)
+    val incrementalOnlyScope by preferencesRepository.incrementalOnlyScope
         .collectAsState(initial = PreferencesRepository.DEFAULT_INCREMENTAL_SCOPE)
     val incrementalAlbums by preferencesRepository.incrementalAlbums
         .collectAsState(initial = emptySet())
+    val deferOption by preferencesRepository.deferOption
+        .collectAsState(initial = PreferencesRepository.DEFAULT_DEFER_OPTION)
     val liquidGlassEnabled by preferencesRepository.liquidGlassEnabled
         .collectAsState(initial = ThemeState.liquidGlassEnabled)
     val deleteEffect by preferencesRepository.deleteEffect
         .collectAsState(initial = PreferencesRepository.DEFAULT_DELETE_EFFECT)
 
     var activeDndPicker by remember { mutableStateOf<DndPickerTarget?>(null) }
+    var showDeferPicker by remember { mutableStateOf(false) }
     var themeExpanded by remember { mutableStateOf(false) }
     var deleteEffectExpanded by remember { mutableStateOf(false) }
 
@@ -314,7 +357,107 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // ① 两个旋钮并排
+            // ① 模式：单选列表放在最开始（两个旋钮上方）
+            item {
+                PaletteCard(contentPadding = PaddingValues(vertical = 8.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_mode_title),
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    SortingMode.ordered.forEachIndexed { idx, mode ->
+                        if (idx > 0) {
+                            SectionDivider()
+                        }
+                        val selected = mode == sortingMode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    scope.launch {
+                                        preferencesRepository.setSortingMode(mode)
+                                        SessionPreloader.invalidatePreparedRound()
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = {
+                                    scope.launch {
+                                        preferencesRepository.setSortingMode(mode)
+                                        SessionPreloader.invalidatePreparedRound()
+                                    }
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(sortingModeTitleRes(mode)),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(sortingModeDescRes(mode)),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (mode == SortingMode.INCREMENTAL_ONLY) {
+                            AnimatedVisibility(
+                                visible = sortingMode == SortingMode.INCREMENTAL_ONLY,
+                                enter = expandVertically(
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                ) + fadeIn(tween(180)),
+                                exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 54.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    IncrementalScopeChip(
+                                        label = stringResource(R.string.settings_incremental_scope_all),
+                                        selected = incrementalOnlyScope == IncrementalScope.ALL_ALBUMS,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            scope.launch {
+                                                preferencesRepository.setIncrementalOnlyScope(IncrementalScope.ALL_ALBUMS)
+                                                SessionPreloader.invalidatePreparedRound()
+                                            }
+                                        }
+                                    )
+                                    IncrementalScopeChip(
+                                        label = stringResource(R.string.settings_incremental_scope_selected),
+                                        selected = incrementalOnlyScope == IncrementalScope.SELECTED_ALBUMS,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            scope.launch {
+                                                preferencesRepository.setIncrementalOnlyScope(IncrementalScope.SELECTED_ALBUMS)
+                                                SessionPreloader.invalidatePreparedRound()
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ② 两个旋钮并排
             item {
                 PaletteCard(contentPadding = PaddingValues(horizontal = 2.dp, vertical = 14.dp)) {
                     Row(
@@ -345,7 +488,75 @@ fun SettingsScreen(
                 }
             }
 
-            // ② 权限组：权限授予（上方）+ 无感删除（下方），样式完全对齐
+            // ③ 延迟处理（放在两个旋钮下方）：过 [选择框] 后再处理这张
+            item {
+                PaletteCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = stringResource(R.string.settings_defer_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_defer_prefix),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val selectorShape = RoundedCornerShape(10.dp)
+                            Surface(
+                                modifier = Modifier
+                                    .clip(selectorShape)
+                                    .clickable { showDeferPicker = true },
+                                shape = selectorShape,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(deferOptionLabelRes(deferOption)),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.settings_defer_suffix),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (deferOption.isJokeOption) {
+                            Text(
+                                text = stringResource(R.string.defer_joke_disclaimer_inline),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ④ 权限组：权限授予（上方）+ 无感删除（下方），样式完全对齐
             item {
                 var showCostDialog by remember { mutableStateOf(false) }
                 PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
@@ -398,7 +609,91 @@ fun SettingsScreen(
                 }
             }
 
-            // ③ 外观与动效组：液态玻璃开关 + 主题颜色（折叠展开）+ 删除时（折叠展开）
+            // ⑤ 相册选择与增量相册选择（放在权限部分下方，合并在一组）
+            item {
+                PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
+                    SettingRow(
+                        label = stringResource(R.string.settings_album),
+                        value = if (enabledAlbums.isEmpty()) stringResource(R.string.settings_album_none)
+                        else stringResource(R.string.settings_album_count, enabledAlbums.size),
+                        onClick = {
+                            context.startActivity(Intent(context, AlbumPickerActivity::class.java))
+                        }
+                    )
+                    SectionDivider()
+                    SettingRow(
+                        label = stringResource(R.string.settings_incremental_albums),
+                        value = if (incrementalAlbums.isEmpty()) stringResource(R.string.settings_album_none)
+                        else stringResource(R.string.settings_album_count, incrementalAlbums.size),
+                        onClick = {
+                            context.startActivity(AlbumPickerActivity.createIncrementalIntent(context))
+                        }
+                    )
+                }
+            }
+
+            // ⑥ 免打扰时段（移到主题上方）
+            item {
+                PaletteCard {
+                    SettingRow(
+                        label = stringResource(R.string.dnd_title),
+                        trailing = {
+                            Switch(
+                                checked = dndEnabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch { preferencesRepository.setDndEnabled(enabled) }
+                                }
+                            )
+                        }
+                    )
+                    Text(
+                        text = stringResource(R.string.dnd_system_follow_note),
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    AnimatedVisibility(
+                        visible = dndEnabled,
+                        enter = expandVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) + fadeIn(tween(200)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                        Column {
+                            SectionDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                DndTimeField(
+                                    captionRes = R.string.dnd_start,
+                                    minute = dndStart,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { activeDndPicker = DndPickerTarget.START }
+                                )
+                                Text(
+                                    text = "—",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.outline
+                                )
+                                DndTimeField(
+                                    captionRes = R.string.dnd_end,
+                                    minute = dndEnd,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { activeDndPicker = DndPickerTarget.END }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ⑦ 外观与动效组：液态玻璃开关 + 主题颜色（折叠展开）+ 删除时（折叠展开）
             item {
                 val activePalette = ThemeState.palette
                 val isDark = isSystemInDarkTheme()
@@ -542,171 +837,9 @@ fun SettingsScreen(
                 }
             }
 
-            // ④ 免打扰时段
-            item {
-                PaletteCard {
-                    SettingRow(
-                        label = stringResource(R.string.dnd_title),
-                        trailing = {
-                            Switch(
-                                checked = dndEnabled,
-                                onCheckedChange = { enabled ->
-                                    scope.launch { preferencesRepository.setDndEnabled(enabled) }
-                                }
-                            )
-                        }
-                    )
-                    Text(
-                        text = stringResource(R.string.dnd_system_follow_note),
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    AnimatedVisibility(
-                        visible = dndEnabled,
-                        enter = expandVertically(
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                        ) + fadeIn(tween(200)),
-                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
-                    ) {
-                        Column {
-                            SectionDivider()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                DndTimeField(
-                                    captionRes = R.string.dnd_start,
-                                    minute = dndStart,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { activeDndPicker = DndPickerTarget.START }
-                                )
-                                Text(
-                                    text = "—",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.outline
-                                )
-                                DndTimeField(
-                                    captionRes = R.string.dnd_end,
-                                    minute = dndEnd,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { activeDndPicker = DndPickerTarget.END }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ⑤ 增量模式：新保存的照片自动加入整理队列（不受每次张数限制，默认关闭）
-            item {
-                PaletteCard {
-                    SettingRow(
-                        label = stringResource(R.string.settings_incremental_title),
-                        trailing = {
-                            Switch(
-                                checked = incrementalEnabled,
-                                onCheckedChange = { enabled ->
-                                    scope.launch {
-                                        preferencesRepository.setIncrementalEnabled(enabled)
-                                    }
-                                }
-                            )
-                        }
-                    )
-                    Text(
-                        text = stringResource(R.string.settings_incremental_desc),
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    AnimatedVisibility(
-                        visible = incrementalEnabled,
-                        enter = expandVertically(
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                        ) + fadeIn(tween(200)),
-                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
-                    ) {
-                        Column {
-                            SectionDivider()
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                DeleteEffectOptionRow(
-                                    title = stringResource(R.string.settings_incremental_scope_all),
-                                    description = stringResource(R.string.settings_incremental_scope_all_desc),
-                                    selected = incrementalScope == IncrementalScope.ALL_ALBUMS,
-                                    onClick = {
-                                        scope.launch {
-                                            preferencesRepository.setIncrementalScope(IncrementalScope.ALL_ALBUMS)
-                                        }
-                                    }
-                                )
-                                DeleteEffectOptionRow(
-                                    title = stringResource(R.string.settings_incremental_scope_selected),
-                                    description = stringResource(R.string.settings_incremental_scope_selected_desc),
-                                    selected = incrementalScope == IncrementalScope.SELECTED_ALBUMS,
-                                    onClick = {
-                                        scope.launch {
-                                            preferencesRepository.setIncrementalScope(IncrementalScope.SELECTED_ALBUMS)
-                                        }
-                                    }
-                                )
-                            }
-                            AnimatedVisibility(
-                                visible = incrementalScope == IncrementalScope.SELECTED_ALBUMS,
-                                enter = expandVertically(
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                ) + fadeIn(tween(180)),
-                                exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
-                            ) {
-                                Column {
-                                    SectionDivider()
-                                    SettingRow(
-                                        label = stringResource(R.string.settings_incremental_albums),
-                                        value = if (incrementalAlbums.isEmpty()) {
-                                            stringResource(R.string.settings_album_none)
-                                        } else {
-                                            stringResource(R.string.settings_album_count, incrementalAlbums.size)
-                                        },
-                                        onClick = {
-                                            context.startActivity(
-                                                AlbumPickerActivity.createIncrementalIntent(context)
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ⑥ 相册与其他次级入口
+            // ⑧ 其他次级入口
             item {
                 PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
-                    SettingRow(
-                        label = stringResource(R.string.settings_album),
-                        value = if (enabledAlbums.isEmpty()) stringResource(R.string.settings_album_none)
-                        else stringResource(R.string.settings_album_count, enabledAlbums.size),
-                        onClick = {
-                            context.startActivity(Intent(context, AlbumPickerActivity::class.java))
-                        }
-                    )
                     SettingRow(
                         label = stringResource(R.string.main_open_guide),
                         onClick = {
@@ -716,6 +849,7 @@ fun SettingsScreen(
                             )
                         }
                     )
+                    SectionDivider()
                     SettingRow(
                         label = stringResource(R.string.settings_about),
                         onClick = {
@@ -725,6 +859,19 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showDeferPicker) {
+        DeferOptionPickerDialog(
+            selected = deferOption,
+            onDismiss = { showDeferPicker = false },
+            onSelect = { chosen ->
+                showDeferPicker = false
+                scope.launch {
+                    preferencesRepository.setDeferOption(chosen)
+                }
+            }
+        )
     }
 
     // 随当前应用配色动态着色的 Material 3 时间选择框
@@ -990,3 +1137,208 @@ private fun DndTimeField(
 
 private fun formatMinute(minute: Int): String =
     String.format(Locale.US, "%02d:%02d", minute / 60, minute % 60)
+
+@Composable
+private fun IncrementalScopeChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Surface(
+        modifier = modifier
+            .clip(shape)
+            .clickable(onClick = onClick),
+        shape = shape,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        },
+        border = BorderStroke(
+            width = if (selected) 1.dp else 0.6.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            }
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeferOptionPickerDialog(
+    selected: DeferOption,
+    onDismiss: () -> Unit,
+    onSelect: (DeferOption) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .fillMaxWidth()
+                .heightIn(max = 560.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = colors.background,
+            tonalElevation = 2.dp,
+            shadowElevation = 8.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.defer_picker_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface
+                )
+
+                // 分组 1：按整理轮数
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.defer_group_rounds),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant
+                    )
+                    DeferOption.roundOptions.chunked(3).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { opt ->
+                                DeferOptionChip(
+                                    label = stringResource(deferOptionLabelRes(opt)),
+                                    selected = opt == selected,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onSelect(opt) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 分组 2：按天数
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.defer_group_days),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant
+                    )
+                    DeferOption.dayOptions.chunked(3).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { opt ->
+                                DeferOptionChip(
+                                    label = stringResource(deferOptionLabelRes(opt)),
+                                    selected = opt == selected,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onSelect(opt) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 分组 3：随缘搞笑选项（声明不保证可靠性）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.defer_group_joke),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant
+                    )
+                    DeferOption.jokeOptions.forEach { opt ->
+                        val descRes = if (opt == DeferOption.YEAR_1) {
+                            R.string.defer_opt_y1_desc
+                        } else {
+                            R.string.defer_opt_y5_desc
+                        }
+                        DeleteEffectOptionRow(
+                            title = stringResource(deferOptionLabelRes(opt)),
+                            description = stringResource(descRes),
+                            selected = opt == selected,
+                            onClick = { onSelect(opt) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeferOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        modifier = modifier
+            .clip(shape)
+            .clickable(onClick = onClick),
+        shape = shape,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.80f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        },
+        border = BorderStroke(
+            width = if (selected) 1.2.dp else 0.6.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            }
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
+        }
+    }
+}

@@ -40,10 +40,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.lifecycleScope
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.service.BackgroundService
 import com.changakira.daylit.service.FloatingWindowService
 import com.changakira.daylit.ui.components.LiquidGlass
@@ -363,6 +365,8 @@ fun MainScreen(
     val isServiceEnabled by preferencesRepository.isServiceEnabled.collectAsState(initial = false)
     val photosPerSession by preferencesRepository.photosPerSession
         .collectAsState(initial = PreferencesRepository.DEFAULT_PHOTOS_PER_SESSION)
+    val sortingMode by preferencesRepository.sortingMode
+        .collectAsState(initial = PreferencesRepository.DEFAULT_SORTING_MODE)
     val lastSeenVersion by preferencesRepository.lastSeenChangelogVersion.collectAsState(initial = null)
     val appVersion = remember(context) {
         runCatching {
@@ -378,10 +382,20 @@ fun MainScreen(
         hasAllCorePermissions = hasAllPermissions
     )
     val effectiveRunning = serviceStatus == HomeServiceStatus.RUNNING
+    val modeShortLabel = when (sortingMode) {
+        SortingMode.STOCK_ONLY -> stringResource(R.string.mode_short_stock_only)
+        SortingMode.INCREMENTAL_ALL -> stringResource(R.string.mode_short_incremental_all)
+        SortingMode.INCREMENTAL_SELECTED -> stringResource(R.string.mode_short_incremental_selected)
+        SortingMode.INCREMENTAL_ONLY -> stringResource(R.string.mode_short_incremental_only)
+    }
     val statusText = when (serviceStatus) {
-        HomeServiceStatus.RUNNING -> stringResource(R.string.main_running, photosPerSession)
+        HomeServiceStatus.RUNNING -> if (sortingMode == SortingMode.INCREMENTAL_ONLY) {
+            stringResource(R.string.main_running_mode_only, modeShortLabel)
+        } else {
+            stringResource(R.string.main_running_with_mode, modeShortLabel, photosPerSession)
+        }
         HomeServiceStatus.MISSING_PERMISSIONS -> stringResource(R.string.main_need_permissions)
-        HomeServiceStatus.STOPPED -> stringResource(R.string.main_stopped)
+        HomeServiceStatus.STOPPED -> stringResource(R.string.main_stopped_with_mode, modeShortLabel)
     }
 
     val scroll = rememberScrollState()
@@ -652,9 +666,14 @@ private fun ServiceStatusToggleBar(
         ) {
             Text(
                 text = text,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Medium,
-                color = contentColor
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Switch(
                 checked = isRunning,
