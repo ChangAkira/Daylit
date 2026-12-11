@@ -132,6 +132,7 @@ import com.changakira.daylit.data.model.MoveTarget
 import com.changakira.daylit.data.model.PendingMove
 import com.changakira.daylit.data.model.PhotoAction
 import com.changakira.daylit.data.model.PhotoSelection
+import com.changakira.daylit.data.incremental.IncrementalPhotoTracker
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.ReviewRepository
@@ -365,7 +366,14 @@ fun FloatingWindowContent(
             enabledAlbums = albums
             SessionPreloader.updateCachedPrefs(albums, sessionCount, nearby)
 
+            // 优先捕获尚未入队的增量新照片
+            val addedInc = IncrementalPhotoTracker.scanAndEnqueue(context)
+
             if (hadInstantPhotos) {
+                if (addedInc > 0 && SessionStore.isActive) {
+                    photos = SessionStore.queue
+                    currentIndex = SessionStore.currentIndex
+                }
                 SessionPreloader.prefetchAround(context, photos, currentIndex)
                 if (SessionPreloader.mediaDirty) {
                     val changed = SessionStore.syncWithMediaStore(context, albums)
@@ -383,7 +391,9 @@ fun FloatingWindowContent(
                 return@LaunchedEffect
             }
 
-            if (reloadTick == 0 && allReviewed && !SessionPreloader.mediaDirty) {
+            val pendingIncUris = preferencesRepository.pendingIncrementalUris.first()
+
+            if (reloadTick == 0 && allReviewed && !SessionPreloader.mediaDirty && pendingIncUris.isEmpty()) {
                 isLoading = false
                 return@LaunchedEffect
             }
@@ -397,28 +407,45 @@ fun FloatingWindowContent(
                 return@LaunchedEffect
             }
 
-            if (albums.isNotEmpty()) {
-                val allPhotos = photoRepository.getAllPhotosFromAlbums(albums)
-                val uniquePhotos = allPhotos.distinctBy { it.uri }
+            val incPhotos = if (pendingIncUris.isNotEmpty()) {
+                photoRepository.getPhotosByUris(pendingIncUris)
+            } else {
+                emptyList()
+            }
+            val incSelections = incPhotos.map { PhotoSelection(it, fromIncremental = true) }
+            val incUriSet = incPhotos.map { it.uri }.toSet()
+
+            if (albums.isNotEmpty() || incSelections.isNotEmpty()) {
+                val uniquePhotos = if (albums.isNotEmpty()) {
+                    photoRepository.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
+                } else {
+                    emptyList()
+                }
                 val reviewed = reviewRepository.getReviewedUris()
-                val eligible = uniquePhotos.filterNot { it.uri in reviewed }
-                if (eligible.isEmpty() && uniquePhotos.isNotEmpty()) {
+                val eligible = uniquePhotos.filterNot { it.uri in reviewed || it.uri in incUriSet }
+                if (incSelections.isEmpty() && eligible.isEmpty() && uniquePhotos.isNotEmpty()) {
                     photos = emptyList()
                     allReviewed = true
                     reviewedTotal = uniquePhotos.size
                     isLoading = false
                     return@LaunchedEffect
                 }
-                val photosToUse = if (eligible.size < sessionCount) {
+                val normalToUse = if (eligible.size < sessionCount) {
                     eligible
                 } else {
                     eligible.shuffled().take(sessionCount)
                 }
-                val selections = photosToUse.map { PhotoSelection(it) }
-                SessionStore.startRound(context, selections)
-                photos = SessionStore.queue
-                currentIndex = 0
-                SessionPreloader.prefetchAround(context, photos, 0)
+                // 增量新照片置于最前、不受每次张数限制，原定随机整理队列保持完整不变
+                val selections = incSelections + normalToUse.map { PhotoSelection(it) }
+                if (selections.isNotEmpty()) {
+                    SessionStore.startRound(context, selections)
+                    if (pendingIncUris.isNotEmpty()) {
+                        preferencesRepository.removePendingIncrementalUris(pendingIncUris)
+                    }
+                    photos = SessionStore.queue
+                    currentIndex = 0
+                    SessionPreloader.prefetchAround(context, photos, 0)
+                }
                 isLoading = false
             } else {
                 isLoading = false
@@ -442,8 +469,9 @@ fun FloatingWindowContent(
                     try {
                         val cleanedAlbums = photoRepository.syncStoredAlbums(preferencesRepository)
                         enabledAlbums = cleanedAlbums
+                        val addedInc = IncrementalPhotoTracker.scanAndEnqueue(context)
                         val changed = SessionStore.syncWithMediaStore(context, cleanedAlbums)
-                        if (changed) {
+                        if (changed || addedInc > 0) {
                             if (SessionStore.isActive) {
                                 photos = SessionStore.queue
                                 currentIndex = SessionStore.currentIndex
@@ -609,15 +637,8 @@ fun FloatingWindowContent(
                                 )
                         )
                     }
-                    val mainContentAlpha by animateFloatAsState(
-                        targetValue = if (showMovePicker) 0f else 1f,
-                        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
-                        label = "mainSheetContentAlpha"
-                    )
                     Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = mainContentAlpha }
+                        modifier = Modifier.fillMaxSize()
                     ) {
                         // 顶部拖拽把手条：支持向下拖动关闭浮窗，未达阈值时弹性回位
                         Box(
@@ -713,6 +734,7 @@ fun FloatingWindowContent(
                                     currentIndex = safeIndex,
                                     deleteEffect = deleteEffect,
                                     liquidGlassEnabled = liquidGlassEnabled,
+                                    hideTopActions = showMovePicker,
                                     likedUris = likedUriSet,
                                     onToggleLike = { uri ->
                                         scope.launch { preferencesRepository.toggleLike(uri) }
@@ -787,7 +809,9 @@ fun FloatingWindowContent(
                                                 scope.launch {
                                                     isAlbumsLoading = true
                                                     try {
-                                                        val all = photoRepository.getAllAlbums()
+                                                        val deviceAlbums = photoRepository.getAllAlbums()
+                                                        val createdPaths = preferencesRepository.createdAlbums.first()
+                                                        val all = PhotoRepository.mergeCreatedMoveAlbums(deviceAlbums, createdPaths)
                                                         val recents = preferencesRepository.recentMoveTargets.first()
                                                         val flagged = preferencesRepository.flaggedAlbums.first()
                                                         recentTargets = recents
@@ -1016,7 +1040,16 @@ internal fun MoveAlbumPickerOverlay(
             },
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         color = if (embeddedInSheet) {
-            Color.Transparent
+            val baseSurface = if (pickerGlassEnabled) {
+                lerp(
+                    MaterialTheme.colorScheme.surface,
+                    MaterialTheme.colorScheme.primaryContainer,
+                    if (pickerIsDark) 0.14f else 0.18f
+                )
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+            baseSurface.copy(alpha = if (pickerIsDark) 0.80f else 0.78f)
         } else {
             LiquidGlass.sheetContainerColor(
                 background = MaterialTheme.colorScheme.background,
@@ -1426,6 +1459,7 @@ fun PhotoViewerContent(
     currentIndex: Int,
     deleteEffect: DeleteEffect = PreferencesRepository.DEFAULT_DELETE_EFFECT,
     liquidGlassEnabled: Boolean = PreferencesRepository.DEFAULT_LIQUID_GLASS_ENABLED,
+    hideTopActions: Boolean = false,
     likedUris: Set<String> = emptySet(),
     onToggleLike: (String) -> Unit = {},
     onSharePhoto: (PhotoSelection) -> Unit = {},
@@ -1529,15 +1563,43 @@ fun PhotoViewerContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.float_album_from, albumName),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            val headerTextAlpha by animateFloatAsState(
+                targetValue = if (hideTopActions) 0f else 1f,
+                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+                label = "viewerHeaderAlpha"
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .graphicsLayer { alpha = headerTextAlpha }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.float_album_from, albumName),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (photoSelection.fromIncremental) {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = stringResource(R.string.float_incremental_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 AnimatedVisibility(
                     visible = statusHint != null,
                     enter = expandVertically(tween(180)) + fadeIn(tween(180)),
@@ -1579,8 +1641,14 @@ fun PhotoViewerContent(
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onSharePhoto(photoSelection) }) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.graphicsLayer { alpha = headerTextAlpha }
+            ) {
+                IconButton(
+                    enabled = !hideTopActions,
+                    onClick = { onSharePhoto(photoSelection) }
+                ) {
                     Icon(
                         imageVector = Icons.Default.Share,
                         contentDescription = stringResource(R.string.gallery_share),
@@ -1588,7 +1656,10 @@ fun PhotoViewerContent(
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    enabled = !hideTopActions,
+                    onClick = onDismiss
+                ) {
                     Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_close))
                 }
             }

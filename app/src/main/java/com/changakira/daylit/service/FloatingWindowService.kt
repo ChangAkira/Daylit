@@ -34,8 +34,10 @@ class FloatingWindowService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        // 当任务被移除时，收起界面
-        floatingWindowManager?.dismiss()
+        // 不在此处关闭悬浮窗：
+        // TriggerSessionActivity（磁贴/快捷方式/通知栏主动唤起）使用独立 excludeFromRecents 任务，
+        // 其 finish() 后系统会立刻触发 onTaskRemoved；若在此调用 dismiss() 会导致主动唤起的弹窗闪现即消失。
+        // 悬浮窗生命周期由用户关闭/完成操作、返回键与息屏广播统一管理。
     }
 
     override fun onDestroy() {

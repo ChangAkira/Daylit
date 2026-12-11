@@ -141,6 +141,70 @@ class PhotoRepository(private val context: Context) {
             return normalizeRelativePath("Pictures/$clean")
         }
 
+        /**
+         * 将用户新建的空相册合并进全部相册列表；若 MediaStore 已有同路径相册则自动去重，不产生重复项。
+         */
+        fun mergeCreatedAlbums(
+            deviceAlbums: List<GalleryAlbumSummary>,
+            createdRelativePaths: List<String>
+        ): List<GalleryAlbumSummary> {
+            if (createdRelativePaths.isEmpty()) return deviceAlbums
+            val existingPaths = deviceAlbums
+                .map { normalizeRelativePath(it.relativePath).lowercase() }
+                .toHashSet()
+            val extra = mutableListOf<GalleryAlbumSummary>()
+            createdRelativePaths.forEachIndexed { idx, rawPath ->
+                val norm = normalizeRelativePath(rawPath)
+                if (norm.isBlank()) return@forEachIndexed
+                if (norm.lowercase() in existingPaths) return@forEachIndexed
+                val name = norm.trimEnd('/').substringAfterLast('/').ifBlank { return@forEachIndexed }
+                existingPaths.add(norm.lowercase())
+                val syntheticBucket = -((norm.lowercase().hashCode().toLong() and 0x7fffffffL) + 10_000L)
+                extra.add(
+                    GalleryAlbumSummary(
+                        bucketId = syntheticBucket,
+                        name = name,
+                        relativePath = norm,
+                        coverUri = null,
+                        photoCount = 0,
+                        latestDateAdded = Long.MAX_VALUE - 10L - idx
+                    )
+                )
+            }
+            return extra + deviceAlbums
+        }
+
+        /**
+         * 将用户新建的空相册合并进「移动到」目标相册列表，方便立即向新相册移入照片。
+         */
+        fun mergeCreatedMoveAlbums(
+            deviceAlbums: List<AlbumInfo>,
+            createdRelativePaths: List<String>
+        ): List<AlbumInfo> {
+            if (createdRelativePaths.isEmpty()) return deviceAlbums
+            val existingPaths = deviceAlbums
+                .map { normalizeRelativePath(it.relativePath).lowercase() }
+                .toHashSet()
+            val extra = mutableListOf<AlbumInfo>()
+            createdRelativePaths.forEach { rawPath ->
+                val norm = normalizeRelativePath(rawPath)
+                if (norm.isBlank() || norm.lowercase() in existingPaths) return@forEach
+                val name = norm.trimEnd('/').substringAfterLast('/').ifBlank { return@forEach }
+                existingPaths.add(norm.lowercase())
+                val syntheticBucket = -((norm.lowercase().hashCode().toLong() and 0x7fffffffL) + 10_000L)
+                extra.add(
+                    AlbumInfo(
+                        bucketId = syntheticBucket,
+                        name = name,
+                        relativePath = norm,
+                        directoryPath = null,
+                        photoCount = 0
+                    )
+                )
+            }
+            return extra + deviceAlbums
+        }
+
         fun normalizeRelativePath(raw: String): String {
             val normalized = raw
                 .replace('\\', '/')
@@ -609,6 +673,49 @@ class PhotoRepository(private val context: Context) {
         emptyList()
     }
 
+
+    /**
+     * 新增空相册：规范化名称，尽力在公共 Pictures 目录下创建对应文件夹，并返回目标描述。
+     * 在分区存储严格受限的机型上即使目录暂未落盘，后续首次移入照片时 MediaStore 也会按 relativePath 自动建目录。
+     */
+    suspend fun createAlbumFolder(albumName: String): MoveTarget? = withContext(Dispatchers.IO) {
+        val cleanName = sanitizeAlbumName(albumName) ?: return@withContext null
+        val relPath = buildNewAlbumRelativePath(cleanName)
+        runCatching {
+            val picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            val targetDir = File(picturesDir, cleanName)
+            if (!targetDir.exists()) {
+                targetDir.mkdirs()
+            }
+        }
+        MoveTarget(
+            albumName = cleanName,
+            relativePath = relPath
+        )
+    }
+
+    /**
+     * 查询自指定秒级水位线之后新增且已落盘完成的图片（Android 10+ 自动过滤 IS_PENDING = 1 的半写入文件），
+     * 供增量模式使用。按 DATE_ADDED 升序返回，保证连续保存的多张图片维持自然先后顺序。
+     */
+    suspend fun getPhotosAddedSince(watermarkSec: Long): List<PhotoInfo> = withContext(Dispatchers.IO) {
+        if (!PermissionHelper.hasStoragePermission(context)) return@withContext emptyList()
+        val safeWatermark = watermarkSec.coerceAtLeast(0L)
+        val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "${MediaStore.Images.Media.DATE_ADDED} >= ? AND ${MediaStore.Images.Media.IS_PENDING} = 0 AND ${MediaStore.Images.Media.SIZE} > 0"
+        } else {
+            "${MediaStore.Images.Media.DATE_ADDED} >= ? AND ${MediaStore.Images.Media.SIZE} > 0"
+        }
+        try {
+            queryPhotos(
+                selection = selection,
+                selectionArgs = arrayOf(safeWatermark.toString())
+            ).sortedBy { it.dateAdded }
+        } catch (e: Exception) {
+            android.util.Log.w("PhotoRepository", "查询增量新增照片失败", e)
+            emptyList()
+        }
+    }
 
     /**
      * 按给定 URI 列表批量查询仍然存在的照片，并严格保持传入顺序（供特殊「喜欢」相册使用）。

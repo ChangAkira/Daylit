@@ -9,7 +9,7 @@ on:
       tag_name:
         description: 'Release tag name (e.g. v1.14)'
         required: true
-        default: 'v2.5'
+        default: 'v3.0'
 
 permissions:
   contents: write
@@ -90,7 +90,7 @@ jobs:
         run: |
           TAG="${{ steps.apk.outputs.tag }}"
           APK_OUT="${{ steps.apk.outputs.apk_path }}"
-          TITLE="${TAG} 喜欢置顶相册、相册管理与细节体验升级"
+          TITLE="${TAG} 增量模式、新增相册与立即整理修复"
           NOTES_FILE="docs/RELEASE_NOTES.md"
           if [ ! -f "$NOTES_FILE" ]; then
             echo "Daylit ${TAG}" > /tmp/release_notes.md

@@ -25,9 +25,9 @@
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
-        <item>1. 新增特殊「喜欢」置顶相册、弹窗爱心动效与快捷分享</item>
-        <item>2. 支持相册重命名、自定义封面、相册排序与设为壁纸</item>
-        <item>3. 修复长按单选退出与弹窗重影，优化逐列加载与删除速度</item>
+        <item>新增增量模式（默认关闭）：支持「全部相册」或单独「仅指定相册」，新保存照片立即不限量加入整理队列，原定队列不受影响</item>
+        <item>全部相册右上角新增「新增相册」并移除左上角叉号，新建相册可直接在「移动到」中使用</item>
+        <item>修复磁贴、快捷方式与通知栏立即整理弹窗闪退消失，恢复弹窗「移动到」半透明背景并消除双叉号重影</item>
     </string-array>
 
     <string name="settings_title">设置</string>
@@ -230,4 +230,19 @@
     <string name="gallery_sort_move_up">上移</string>
     <string name="gallery_sort_move_down">下移</string>
     <string name="gallery_sort_save">保存</string>
+    <string name="float_incremental_badge">新增</string>
+    <string name="gallery_create_album">新增相册</string>
+    <string name="gallery_create_album_hint">输入新相册名称</string>
+    <string name="gallery_create_album_duplicate">已存在同名相册</string>
+    <string name="gallery_create_album_confirm">创建</string>
+    <string name="gallery_create_album_success">已新建相册「%1$s」</string>
+    <string name="gallery_create_album_invalid">相册名称不合法</string>
+    <string name="settings_incremental_title">增量模式</string>
+    <string name="settings_incremental_desc">新保存的照片立即加入整理队列，不受每次张数限制</string>
+    <string name="settings_incremental_scope_all">全部相册</string>
+    <string name="settings_incremental_scope_all_desc">监听设备上所有相册新保存的照片</string>
+    <string name="settings_incremental_scope_selected">仅指定相册</string>
+    <string name="settings_incremental_scope_selected_desc">仅监听单独指定的相册，与整理相册互不影响</string>
+    <string name="settings_incremental_albums">增量相册</string>
+    <string name="settings_incremental_albums_title">选择增量相册</string>
 </resources>

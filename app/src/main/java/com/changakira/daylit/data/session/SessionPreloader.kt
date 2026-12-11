@@ -12,6 +12,7 @@ import coil.size.Size
 import com.changakira.daylit.data.model.PhotoSelection
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.data.incremental.IncrementalPhotoTracker
 import com.changakira.daylit.data.repository.ReviewRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,8 @@ object SessionPreloader {
         val enabledAlbums: Set<String>,
         val photosPerSession: Int,
         val allReviewed: Boolean,
-        val reviewedTotal: Int
+        val reviewedTotal: Int,
+        val consumedIncrementalUris: List<String> = emptyList()
     )
 
     data class InstantSnapshot(
@@ -157,7 +159,14 @@ object SessionPreloader {
                 )
             }
             if (ready.selections.isNotEmpty()) {
-                SessionStore.startRound(context.applicationContext, ready.selections)
+                val appContext = context.applicationContext
+                SessionStore.startRound(appContext, ready.selections)
+                if (ready.consumedIncrementalUris.isNotEmpty()) {
+                    preloadScope.launch {
+                        PreferencesRepository(appContext)
+                            .removePendingIncrementalUris(ready.consumedIncrementalUris)
+                    }
+                }
                 return InstantSnapshot(
                     photos = SessionStore.queue,
                     index = 0,
@@ -214,13 +223,17 @@ object SessionPreloader {
                 }
                 updateCachedPrefs(albums, sessionCount, nearby)
 
+                // 先扫描一次增量新增照片：若已有活跃会话会直接追加到队列；否则写入待合并队列
+                IncrementalPhotoTracker.scanAndEnqueue(appContext)
+
                 if (SessionStore.isActive) {
                     synchronized(lock) { preparedRound = null }
                     prefetchAround(appContext, SessionStore.queue, SessionStore.currentIndex)
                     return
                 }
 
-                if (albums.isEmpty()) {
+                val pendingIncUris = prefsRepo.pendingIncrementalUris.first()
+                if (albums.isEmpty() && pendingIncUris.isEmpty()) {
                     synchronized(lock) { preparedRound = null }
                     return
                 }
@@ -230,6 +243,7 @@ object SessionPreloader {
                     existing != null &&
                     existing.enabledAlbums == albums &&
                     existing.photosPerSession == sessionCount &&
+                    existing.consumedIncrementalUris == pendingIncUris &&
                     (existing.allReviewed || existing.selections.isNotEmpty())
                 ) {
                     if (existing.selections.isNotEmpty()) {
@@ -238,37 +252,50 @@ object SessionPreloader {
                     return
                 }
 
-                val allPhotos = photoRepo.getAllPhotosFromAlbums(albums)
-                val uniquePhotos = allPhotos.distinctBy { it.uri }
-                val reviewed = reviewRepo.getReviewedUris()
-                val eligible = uniquePhotos.filterNot { it.uri in reviewed }
+                val incPhotos = if (pendingIncUris.isNotEmpty()) {
+                    photoRepo.getPhotosByUris(pendingIncUris)
+                } else {
+                    emptyList()
+                }
+                val incSelections = incPhotos.map { PhotoSelection(it, fromIncremental = true) }
+                val incUriSet = incPhotos.map { it.uri }.toSet()
 
-                if (eligible.isEmpty() && uniquePhotos.isNotEmpty()) {
+                val normalPhotos = if (albums.isNotEmpty()) {
+                    photoRepo.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
+                } else {
+                    emptyList()
+                }
+                val reviewed = reviewRepo.getReviewedUris()
+                val eligible = normalPhotos.filterNot { it.uri in reviewed || it.uri in incUriSet }
+
+                if (incSelections.isEmpty() && eligible.isEmpty() && normalPhotos.isNotEmpty()) {
                     synchronized(lock) {
                         preparedRound = PreparedRound(
                             selections = emptyList(),
                             enabledAlbums = albums,
                             photosPerSession = sessionCount,
                             allReviewed = true,
-                            reviewedTotal = uniquePhotos.size
+                            reviewedTotal = normalPhotos.size
                         )
                     }
                     return
                 }
 
-                val chosen = if (eligible.size < sessionCount) {
+                val chosenNormal = if (eligible.size < sessionCount) {
                     eligible
                 } else {
                     eligible.shuffled().take(sessionCount)
                 }
-                val selections = chosen.map { PhotoSelection(it) }
+                // 增量新照片置于最前便于快速整理，紧跟原定随机整理队列（不受 sessionCount 上限约束）
+                val selections = incSelections + chosenNormal.map { PhotoSelection(it) }
                 synchronized(lock) {
                     preparedRound = PreparedRound(
                         selections = selections,
                         enabledAlbums = albums,
                         photosPerSession = sessionCount,
                         allReviewed = false,
-                        reviewedTotal = 0
+                        reviewedTotal = 0,
+                        consumedIncrementalUris = pendingIncUris
                     )
                 }
                 if (selections.isNotEmpty()) {

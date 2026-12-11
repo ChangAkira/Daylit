@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -54,6 +55,26 @@ enum class AlbumSortOrder(val id: String) {
     }
 }
 
+/**
+ * 增量模式监听范围：
+ * - ALL_ALBUMS：监听设备上所有相册的新保存照片
+ * - SELECTED_ALBUMS：仅监听用户单独指定的增量相册（与常规整理相册完全独立）
+ */
+enum class IncrementalScope(val id: String) {
+    ALL_ALBUMS("all"),
+    SELECTED_ALBUMS("selected");
+
+    companion object {
+        val ordered: List<IncrementalScope> = listOf(ALL_ALBUMS, SELECTED_ALBUMS)
+        val default: IncrementalScope = ALL_ALBUMS
+
+        fun fromId(id: String?): IncrementalScope {
+            if (id.isNullOrBlank()) return default
+            return ordered.firstOrNull { it.id == id } ?: default
+        }
+    }
+}
+
 class PreferencesRepository(private val context: Context) {
     companion object {
         private val KEY_PHOTOS_PER_SESSION = intPreferencesKey("photos_per_session")
@@ -76,6 +97,13 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_ALBUM_COVER_OVERRIDES = stringPreferencesKey("album_cover_overrides")
         private val KEY_ALBUM_SORT_ORDER = stringPreferencesKey("album_sort_order")
         private val KEY_CUSTOM_ALBUM_ORDER = stringPreferencesKey("custom_album_order")
+        private val KEY_CREATED_ALBUMS = stringPreferencesKey("created_album_paths")
+        private val KEY_INCREMENTAL_ENABLED = booleanPreferencesKey("incremental_enabled")
+        private val KEY_INCREMENTAL_SCOPE = stringPreferencesKey("incremental_scope")
+        private val KEY_INCREMENTAL_ALBUMS = stringSetPreferencesKey("incremental_albums")
+        private val KEY_INCREMENTAL_WATERMARK_SEC = longPreferencesKey("incremental_watermark_sec")
+        private val KEY_INCREMENTAL_SEEN_IDS = stringPreferencesKey("incremental_seen_ids")
+        private val KEY_PENDING_INCREMENTAL_URIS = stringPreferencesKey("pending_incremental_uris")
 
         const val DEFAULT_PHOTOS_PER_SESSION = 5
         const val DEFAULT_NEARBY_PHOTOS_COUNT = 10
@@ -86,6 +114,9 @@ class PreferencesRepository(private val context: Context) {
         val DEFAULT_DELETE_EFFECT = DeleteEffect.default
         const val DELETED_MILESTONE_STEP = 50
         const val MAX_RECENT_MOVE_TARGETS = 7
+        const val DEFAULT_INCREMENTAL_ENABLED = false
+        val DEFAULT_INCREMENTAL_SCOPE = IncrementalScope.ALL_ALBUMS
+        const val MAX_INCREMENTAL_SEEN_IDS = 500
         private const val RECENT_MOVE_DELIMITER = "\n"
         private const val LINE_DELIMITER = "\n"
         private const val KV_DELIMITER = "\t"
@@ -125,6 +156,28 @@ class PreferencesRepository(private val context: Context) {
                 }
             }
             return result
+        }
+
+        fun normalizeCreatedAlbumPaths(paths: Collection<String>): List<String> =
+            paths.map { PhotoRepository.normalizeRelativePath(it) }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+
+        fun parseSeenIds(raw: String?): List<Long> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.split(",").mapNotNull { it.trim().toLongOrNull() }
+        }
+
+        fun mergeSeenIds(
+            existing: List<Long>,
+            newlySeen: Collection<Long>,
+            maxSize: Int = MAX_INCREMENTAL_SEEN_IDS
+        ): List<Long> {
+            val combined = LinkedHashSet<Long>(existing.size + newlySeen.size)
+            combined.addAll(existing)
+            combined.addAll(newlySeen)
+            val list = combined.toList()
+            return if (list.size > maxSize) list.takeLast(maxSize) else list
         }
 
         fun encodeCoverOverrides(map: Map<String, String>): String =
@@ -467,7 +520,120 @@ class PreferencesRepository(private val context: Context) {
                     preferences[KEY_CUSTOM_ALBUM_ORDER] = migrated.joinToString(LINE_DELIMITER)
                 }
             }
+            val incAlbums = preferences[KEY_INCREMENTAL_ALBUMS] ?: emptySet()
+            if (oldName in incAlbums) {
+                preferences[KEY_INCREMENTAL_ALBUMS] = (incAlbums - oldName) + newName
+            }
         }
     }
 
+    val createdAlbums: Flow<List<String>> = context.dataStore.data.map { preferences ->
+        val raw = preferences[KEY_CREATED_ALBUMS].orEmpty()
+        if (raw.isBlank()) emptyList()
+        else normalizeCreatedAlbumPaths(raw.split(LINE_DELIMITER))
+    }
+
+    suspend fun addCreatedAlbum(relativePath: String) {
+        val norm = PhotoRepository.normalizeRelativePath(relativePath)
+        if (norm.isBlank()) return
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_CREATED_ALBUMS].orEmpty()
+                .split(LINE_DELIMITER)
+                .filter { it.isNotBlank() }
+            val updated = normalizeCreatedAlbumPaths(listOf(norm) + current)
+            preferences[KEY_CREATED_ALBUMS] = updated.joinToString(LINE_DELIMITER)
+        }
+    }
+
+    val incrementalEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_INCREMENTAL_ENABLED] ?: DEFAULT_INCREMENTAL_ENABLED
+    }
+
+    val incrementalScope: Flow<IncrementalScope> = context.dataStore.data.map { preferences ->
+        IncrementalScope.fromId(preferences[KEY_INCREMENTAL_SCOPE])
+    }
+
+    val incrementalAlbums: Flow<Set<String>> = context.dataStore.data.map { preferences ->
+        preferences[KEY_INCREMENTAL_ALBUMS] ?: emptySet()
+    }
+
+    val incrementalWatermarkSec: Flow<Long> = context.dataStore.data.map { preferences ->
+        preferences[KEY_INCREMENTAL_WATERMARK_SEC] ?: 0L
+    }
+
+    val incrementalSeenIds: Flow<List<Long>> = context.dataStore.data.map { preferences ->
+        parseSeenIds(preferences[KEY_INCREMENTAL_SEEN_IDS])
+    }
+
+    val pendingIncrementalUris: Flow<List<String>> = context.dataStore.data.map { preferences ->
+        val raw = preferences[KEY_PENDING_INCREMENTAL_URIS].orEmpty()
+        if (raw.isBlank()) emptyList()
+        else raw.split(LINE_DELIMITER).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+
+    suspend fun setIncrementalEnabled(enabled: Boolean, nowSec: Long = System.currentTimeMillis() / 1000L) {
+        context.dataStore.edit { preferences ->
+            val wasEnabled = preferences[KEY_INCREMENTAL_ENABLED] ?: DEFAULT_INCREMENTAL_ENABLED
+            preferences[KEY_INCREMENTAL_ENABLED] = enabled
+            if (enabled && !wasEnabled) {
+                // 开启瞬间将水位线置为当前时刻，避免把历史照片当成新保存图片涌入队列
+                preferences[KEY_INCREMENTAL_WATERMARK_SEC] = nowSec
+                preferences.remove(KEY_INCREMENTAL_SEEN_IDS)
+            }
+        }
+    }
+
+    suspend fun setIncrementalScope(scope: IncrementalScope) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_INCREMENTAL_SCOPE] = scope.id
+        }
+    }
+
+    suspend fun setIncrementalAlbums(albums: Set<String>) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_INCREMENTAL_ALBUMS] = albums
+        }
+    }
+
+    suspend fun updateIncrementalCheckpoint(watermarkSec: Long, newlySeenIds: Collection<Long>) {
+        context.dataStore.edit { preferences ->
+            val prevMark = preferences[KEY_INCREMENTAL_WATERMARK_SEC] ?: 0L
+            if (watermarkSec > prevMark) {
+                preferences[KEY_INCREMENTAL_WATERMARK_SEC] = watermarkSec
+            }
+            if (newlySeenIds.isNotEmpty()) {
+                val existing = parseSeenIds(preferences[KEY_INCREMENTAL_SEEN_IDS])
+                val merged = mergeSeenIds(existing, newlySeenIds)
+                preferences[KEY_INCREMENTAL_SEEN_IDS] = merged.joinToString(",")
+            }
+        }
+    }
+
+    suspend fun addPendingIncrementalUris(uris: List<String>) {
+        val cleaned = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleaned.isEmpty()) return
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_PENDING_INCREMENTAL_URIS].orEmpty()
+                .split(LINE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val merged = (current + cleaned).distinct()
+            preferences[KEY_PENDING_INCREMENTAL_URIS] = merged.joinToString(LINE_DELIMITER)
+        }
+    }
+
+    suspend fun removePendingIncrementalUris(uris: Collection<String>) {
+        if (uris.isEmpty()) return
+        val removeSet = uris.toSet()
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_PENDING_INCREMENTAL_URIS].orEmpty()
+                .split(LINE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val remaining = current.filterNot { it in removeSet }
+            if (remaining.size != current.size) {
+                preferences[KEY_PENDING_INCREMENTAL_URIS] = remaining.joinToString(LINE_DELIMITER)
+            }
+        }
+    }
 }

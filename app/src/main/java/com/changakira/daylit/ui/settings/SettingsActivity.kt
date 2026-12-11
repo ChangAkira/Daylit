@@ -92,6 +92,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.changakira.daylit.R
 import com.changakira.daylit.data.repository.DeleteEffect
+import com.changakira.daylit.data.repository.IncrementalScope
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.session.SessionStore
@@ -233,6 +234,12 @@ fun SettingsScreen(
     val dndEnd by preferencesRepository.dndEndMinute
         .collectAsState(initial = PreferencesRepository.DEFAULT_DND_END)
     val enabledAlbums by preferencesRepository.enabledAlbums
+        .collectAsState(initial = emptySet())
+    val incrementalEnabled by preferencesRepository.incrementalEnabled
+        .collectAsState(initial = PreferencesRepository.DEFAULT_INCREMENTAL_ENABLED)
+    val incrementalScope by preferencesRepository.incrementalScope
+        .collectAsState(initial = PreferencesRepository.DEFAULT_INCREMENTAL_SCOPE)
+    val incrementalAlbums by preferencesRepository.incrementalAlbums
         .collectAsState(initial = emptySet())
     val liquidGlassEnabled by preferencesRepository.liquidGlassEnabled
         .collectAsState(initial = ThemeState.liquidGlassEnabled)
@@ -596,7 +603,100 @@ fun SettingsScreen(
                 }
             }
 
-            // ⑤ 相册与其他次级入口
+            // ⑤ 增量模式：新保存的照片自动加入整理队列（不受每次张数限制，默认关闭）
+            item {
+                PaletteCard {
+                    SettingRow(
+                        label = stringResource(R.string.settings_incremental_title),
+                        trailing = {
+                            Switch(
+                                checked = incrementalEnabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch {
+                                        preferencesRepository.setIncrementalEnabled(enabled)
+                                    }
+                                }
+                            )
+                        }
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_incremental_desc),
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    AnimatedVisibility(
+                        visible = incrementalEnabled,
+                        enter = expandVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) + fadeIn(tween(200)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                        Column {
+                            SectionDivider()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                DeleteEffectOptionRow(
+                                    title = stringResource(R.string.settings_incremental_scope_all),
+                                    description = stringResource(R.string.settings_incremental_scope_all_desc),
+                                    selected = incrementalScope == IncrementalScope.ALL_ALBUMS,
+                                    onClick = {
+                                        scope.launch {
+                                            preferencesRepository.setIncrementalScope(IncrementalScope.ALL_ALBUMS)
+                                        }
+                                    }
+                                )
+                                DeleteEffectOptionRow(
+                                    title = stringResource(R.string.settings_incremental_scope_selected),
+                                    description = stringResource(R.string.settings_incremental_scope_selected_desc),
+                                    selected = incrementalScope == IncrementalScope.SELECTED_ALBUMS,
+                                    onClick = {
+                                        scope.launch {
+                                            preferencesRepository.setIncrementalScope(IncrementalScope.SELECTED_ALBUMS)
+                                        }
+                                    }
+                                )
+                            }
+                            AnimatedVisibility(
+                                visible = incrementalScope == IncrementalScope.SELECTED_ALBUMS,
+                                enter = expandVertically(
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                ) + fadeIn(tween(180)),
+                                exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                            ) {
+                                Column {
+                                    SectionDivider()
+                                    SettingRow(
+                                        label = stringResource(R.string.settings_incremental_albums),
+                                        value = if (incrementalAlbums.isEmpty()) {
+                                            stringResource(R.string.settings_album_none)
+                                        } else {
+                                            stringResource(R.string.settings_album_count, incrementalAlbums.size)
+                                        },
+                                        onClick = {
+                                            context.startActivity(
+                                                AlbumPickerActivity.createIncrementalIntent(context)
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ⑥ 相册与其他次级入口
             item {
                 PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
                     SettingRow(

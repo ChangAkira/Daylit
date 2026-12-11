@@ -1,5 +1,7 @@
 package com.changakira.daylit.ui.settings
 
+import android.content.Context
+import android.content.Intent
 import android.database.ContentObserver
 import android.os.Build
 import android.os.Bundle
@@ -84,11 +86,24 @@ import kotlinx.coroutines.launch
  * 相册选择从设置主页收进来的一级页面。
  */
 class AlbumPickerActivity : ComponentActivity() {
+    companion object {
+        private const val EXTRA_INCREMENTAL_MODE = "extra_incremental_mode"
+
+        fun createIncrementalIntent(context: Context): Intent =
+            Intent(context, AlbumPickerActivity::class.java).apply {
+                putExtra(EXTRA_INCREMENTAL_MODE, true)
+            }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val isIncrementalMode = intent?.getBooleanExtra(EXTRA_INCREMENTAL_MODE, false) == true
         setContent {
             PHOTOSMANAGERTheme {
-                AlbumPickerScreen(onBack = { finish() })
+                AlbumPickerScreen(
+                    isIncrementalMode = isIncrementalMode,
+                    onBack = { finish() }
+                )
             }
         }
     }
@@ -96,7 +111,10 @@ class AlbumPickerActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AlbumPickerScreen(onBack: () -> Unit) {
+fun AlbumPickerScreen(
+    isIncrementalMode: Boolean = false,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val photoRepository = remember { PhotoRepository(context) }
     val preferencesRepository = remember { PreferencesRepository(context) }
@@ -107,14 +125,18 @@ fun AlbumPickerScreen(onBack: () -> Unit) {
         PhotoRepository.filterAlbumNames(allAlbums, searchQuery)
     }
     val enabledAlbums by preferencesRepository.enabledAlbums.collectAsState(initial = emptySet())
+    val incrementalAlbums by preferencesRepository.incrementalAlbums.collectAsState(initial = emptySet())
+    val activeSelectedAlbums = if (isIncrementalMode) incrementalAlbums else enabledAlbums
     val flaggedAlbums by preferencesRepository.flaggedAlbums.collectAsState(initial = emptySet())
 
     suspend fun refreshAlbumsAndSync() {
         try {
             val latestAlbums = photoRepository.getAllAlbumNames()
             allAlbums = latestAlbums
-            val cleanedEnabled = photoRepository.syncStoredAlbums(preferencesRepository)
-            SessionStore.syncWithMediaStore(context, cleanedEnabled)
+            if (!isIncrementalMode) {
+                val cleanedEnabled = photoRepository.syncStoredAlbums(preferencesRepository)
+                SessionStore.syncWithMediaStore(context, cleanedEnabled)
+            }
         } catch (e: Exception) {
             android.util.Log.e("AlbumPickerActivity", "读取相册失败", e)
         }
@@ -159,10 +181,17 @@ fun AlbumPickerScreen(onBack: () -> Unit) {
     }
 
     fun toggle(album: String) {
-        val next = if (enabledAlbums.contains(album)) enabledAlbums - album else enabledAlbums + album
-        scope.launch {
-            preferencesRepository.setEnabledAlbums(next)
-            SessionStore.syncWithMediaStore(context, next)
+        if (isIncrementalMode) {
+            val next = if (incrementalAlbums.contains(album)) incrementalAlbums - album else incrementalAlbums + album
+            scope.launch {
+                preferencesRepository.setIncrementalAlbums(next)
+            }
+        } else {
+            val next = if (enabledAlbums.contains(album)) enabledAlbums - album else enabledAlbums + album
+            scope.launch {
+                preferencesRepository.setEnabledAlbums(next)
+                SessionStore.syncWithMediaStore(context, next)
+            }
         }
     }
 
@@ -175,7 +204,14 @@ fun AlbumPickerScreen(onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.album_title)) },
+                title = {
+                    Text(
+                        stringResource(
+                            if (isIncrementalMode) R.string.settings_incremental_albums_title
+                            else R.string.album_title
+                        )
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
@@ -224,24 +260,26 @@ fun AlbumPickerScreen(onBack: () -> Unit) {
                             .fillMaxWidth()
                             .weight(1f)
                     ) {
-                        item(key = "album_hold_hint") {
-                            Text(
-                                text = stringResource(R.string.album_hold_hint),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                            )
+                        if (!isIncrementalMode) {
+                            item(key = "album_hold_hint") {
+                                Text(
+                                    text = stringResource(R.string.album_hold_hint),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                            }
                         }
                         items(items = filteredAlbums, key = { it }) { album ->
                             AlbumRow(
                                 album = album,
-                                checked = enabledAlbums.contains(album),
-                                flagged = flaggedAlbums.contains(album),
+                                checked = activeSelectedAlbums.contains(album),
+                                flagged = !isIncrementalMode && flaggedAlbums.contains(album),
                                 onToggleCheck = { toggle(album) },
                                 onToggleFlag = { toggleFlag(album) },
                                 modifier = Modifier.animateItem()

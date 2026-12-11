@@ -19,6 +19,7 @@ import com.changakira.daylit.MainActivity
 import com.changakira.daylit.ui.trigger.TriggerSessionActivity
 import com.changakira.daylit.R
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.data.incremental.IncrementalPhotoTracker
 import com.changakira.daylit.data.session.SessionPreloader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -416,8 +417,9 @@ class BackgroundService : Service() {
                 SessionPreloader.markMediaDirty()
                 mediaSyncJob?.cancel()
                 mediaSyncJob = serviceScope.launch(Dispatchers.IO) {
-                    delay(900L)
+                    delay(550L)
                     try {
+                        IncrementalPhotoTracker.scanAndEnqueue(this@BackgroundService)
                         SessionPreloader.prepareInBackground(this@BackgroundService, forceSync = true)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e

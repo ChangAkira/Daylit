@@ -159,8 +159,9 @@ object SessionStore {
                         (oldInfo.bucketId > 0L && liveInfo.bucketId > 0L && liveInfo.bucketId != oldInfo.bucketId) ||
                             liveInfo.albumName != oldInfo.albumName
 
-                    // 用户将照片移出了当前勾选的相册范围，或该相册已被取消勾选/删除
-                    val outOfScope = enabledAlbums.isEmpty() || liveInfo.albumName !in enabledAlbums
+                    // 增量模式捕获的新照片不因不在常规整理相册范围而被踢出队列
+                    val outOfScope = !selection.fromIncremental &&
+                        (enabledAlbums.isEmpty() || liveInfo.albumName !in enabledAlbums)
                     if (outOfScope) {
                         changed = true
                         continue
@@ -302,6 +303,28 @@ object SessionStore {
         return newIndex
     }
 
+    /**
+     * 增量模式专用：在不影响原定整理队列与当前进度的前提下，将新保存照片直接追加到队列末尾（自动去重、不限张数）。
+     */
+    fun appendIncremental(context: Context, extra: List<PhotoSelection>): Int {
+        if (extra.isEmpty()) return 0
+        val appContext = context.applicationContext
+        var addedCount = 0
+        val json = synchronized(lock) {
+            if (photos.isEmpty()) return 0
+            val existingUris = photos.map { it.photoInfo.uri }.toHashSet()
+            val toAdd = extra.filter { existingUris.add(it.photoInfo.uri) }
+                .map { it.copy(fromIncremental = true) }
+            if (toAdd.isEmpty()) return 0
+            photos.addAll(toAdd)
+            addedCount = toAdd.size
+            generation++
+            snapshot()
+        }
+        write(appContext, json)
+        return addedCount
+    }
+
     fun finish(context: Context) {
         val appContext = context.applicationContext
         synchronized(lock) {
@@ -331,6 +354,7 @@ object SessionStore {
                 .put("bucketId", info.bucketId)
                 .put("action", selection.action.name)
                 .put("fromNearby", selection.fromNearby)
+                .put("fromIncremental", selection.fromIncremental)
             selection.moveTarget?.let { target ->
                 obj.put("moveTargetAlbumName", target.albumName)
                 obj.put("moveTargetRelativePath", target.relativePath)
@@ -405,7 +429,8 @@ object SessionStore {
                         photoInfo = info,
                         action = action,
                         fromNearby = item.optBoolean("fromNearby", false),
-                        moveTarget = if (action == PhotoAction.MARK_MOVE) moveTarget else null
+                        moveTarget = if (action == PhotoAction.MARK_MOVE) moveTarget else null,
+                        fromIncremental = item.optBoolean("fromIncremental", false)
                     )
                 )
             }

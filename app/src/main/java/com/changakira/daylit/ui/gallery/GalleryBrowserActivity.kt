@@ -79,6 +79,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import android.app.WallpaperManager
@@ -608,6 +609,7 @@ private fun GalleryBrowserScreen(
     val albumCoverOverrides by preferencesRepository.albumCoverOverrides.collectAsState(initial = emptyMap())
     val albumSortOrder by preferencesRepository.albumSortOrder.collectAsState(initial = AlbumSortOrder.RECENT_DESC)
     val customAlbumOrder by preferencesRepository.customAlbumOrder.collectAsState(initial = emptyList())
+    val createdAlbums by preferencesRepository.createdAlbums.collectAsState(initial = emptyList())
     val likeAlbumTitle = stringResource(R.string.gallery_like_album_name)
 
     var destination by remember {
@@ -633,9 +635,10 @@ private fun GalleryBrowserScreen(
     var rawAlbums by remember { mutableStateOf<List<PhotoRepository.GalleryAlbumSummary>>(emptyList()) }
     var isAlbumsLoaded by remember { mutableStateOf(false) }
 
-    // 组合特殊「喜欢」相册（永置最顶，不参与任何用户排序）+ 自定义封面覆盖 + 用户排序
+    // 组合特殊「喜欢」相册（永置最顶，不参与任何用户排序）+ 新建空相册 + 自定义封面覆盖 + 用户排序
     val displayAlbums = remember(
         rawAlbums,
+        createdAlbums,
         likedPhotoUris,
         albumCoverOverrides,
         albumSortOrder,
@@ -653,7 +656,8 @@ private fun GalleryBrowserScreen(
             photoCount = likedPhotoUris.size,
             latestDateAdded = Long.MAX_VALUE
         )
-        val overriddenDeviceAlbums = rawAlbums.map { album ->
+        val mergedDeviceAlbums = PhotoRepository.mergeCreatedAlbums(rawAlbums, createdAlbums)
+        val overriddenDeviceAlbums = mergedDeviceAlbums.map { album ->
             val stableKey = PhotoRepository.galleryAlbumStableKey(
                 album.bucketId,
                 album.relativePath,
@@ -893,7 +897,8 @@ private fun GalleryBrowserScreen(
         isMoveAlbumsLoading = true
         scope.launch {
             try {
-                val all = photoRepository.getAllAlbums()
+                val deviceAll = photoRepository.getAllAlbums()
+                val all = PhotoRepository.mergeCreatedMoveAlbums(deviceAll, createdAlbums)
                 moveAvailableAlbums = PhotoRepository.sortAlbumsForMove(
                     albums = all,
                     currentBucketId = first.bucketId,
@@ -1296,6 +1301,25 @@ private fun GalleryBrowserScreen(
                             scope.launch {
                                 preferencesRepository.setCustomAlbumOrder(orderedKeys)
                                 preferencesRepository.setAlbumSortOrder(AlbumSortOrder.CUSTOM)
+                            }
+                        },
+                        onCreateAlbum = { rawName ->
+                            scope.launch {
+                                val created = photoRepository.createAlbumFolder(rawName)
+                                if (created != null) {
+                                    preferencesRepository.addCreatedAlbum(created.relativePath)
+                                    Toast.makeText(
+                                        context.applicationContext,
+                                        context.getString(R.string.gallery_create_album_success, created.albumName),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    Toast.makeText(
+                                        context.applicationContext,
+                                        context.getString(R.string.gallery_create_album_invalid),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
                         },
                         onAlbumClick = { album ->
@@ -2672,8 +2696,9 @@ private fun GalleryAlbumListLayer(
     originAlbumName: String,
     onSelectSortOrder: (AlbumSortOrder) -> Unit,
     onSaveCustomOrder: (List<String>) -> Unit,
+    onCreateAlbum: (String) -> Unit,
     onAlbumClick: (PhotoRepository.GalleryAlbumSummary) -> Unit,
-    onCloseExit: () -> Unit
+    @Suppress("UNUSED_PARAMETER") onCloseExit: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2704,6 +2729,7 @@ private fun GalleryAlbumListLayer(
     var originPulseTrigger by remember { mutableIntStateOf(0) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showCustomOrderDialog by remember { mutableStateOf(false) }
+    var showCreateAlbumDialog by remember { mutableStateOf(false) }
 
     // 仅在首次从长按定位退回「全部相册」时自动滚到原相册并跳动提示；此后从单个相册返回时记忆上次滚动位置
     LaunchedEffect(albums.size, hasInitializedLocation) {
@@ -2726,16 +2752,9 @@ private fun GalleryAlbumListLayer(
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
                     .statusBarsPadding()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 全部相册页已是顶层：左上角使用叉号关闭按钮，移除右上角冗余关闭按钮
-                IconButton(onClick = onCloseExit) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.cd_close)
-                    )
-                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.gallery_all_albums),
@@ -2782,6 +2801,14 @@ private fun GalleryAlbumListLayer(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                         }
+                    )
+                }
+                // 全部相册页右上角新增相册按钮
+                IconButton(onClick = { showCreateAlbumDialog = true }) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = stringResource(R.string.gallery_create_album),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 // 全部相册页右上角三点按钮：排列相册顺序（「喜欢」相册始终置顶，不参与排序）
@@ -2994,6 +3021,18 @@ private fun GalleryAlbumListLayer(
                                                     modifier = Modifier.size(38.dp)
                                                 )
                                             }
+                                        } else if (coverUri == null) {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = MoveFolderIcon,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                                    modifier = Modifier.size(36.dp)
+                                                )
+                                            }
                                         }
                                         if (isLikeAlbumCard) {
                                             Surface(
@@ -3085,6 +3124,71 @@ private fun GalleryAlbumListLayer(
             }
         )
     }
+
+    if (showCreateAlbumDialog) {
+        CreateAlbumDialog(
+            existingAlbumNames = remember(albums) {
+                albums.map { it.name.lowercase() }.toSet()
+            },
+            onDismiss = { showCreateAlbumDialog = false },
+            onConfirm = { newName ->
+                showCreateAlbumDialog = false
+                onCreateAlbum(newName)
+            }
+        )
+    }
+}
+
+@Composable
+private fun CreateAlbumDialog(
+    existingAlbumNames: Set<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var input by remember { mutableStateOf("") }
+    val cleanCandidate = PhotoRepository.sanitizeAlbumName(input)
+    val isDuplicate = cleanCandidate != null && cleanCandidate.lowercase() in existingAlbumNames
+    val canCreate = cleanCandidate != null && !isDuplicate
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.gallery_create_album)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    singleLine = true,
+                    isError = isDuplicate,
+                    placeholder = { Text(stringResource(R.string.gallery_create_album_hint)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (isDuplicate) {
+                    Text(
+                        text = stringResource(R.string.gallery_create_album_duplicate),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = canCreate,
+                onClick = { cleanCandidate?.let(onConfirm) }
+            ) {
+                Text(
+                    text = stringResource(R.string.gallery_create_album_confirm),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.confirm_cancel))
+            }
+        }
+    )
 }
 
 @Composable
