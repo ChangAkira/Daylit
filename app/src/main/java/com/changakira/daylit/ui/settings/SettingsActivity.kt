@@ -142,6 +142,14 @@ private fun sortingModeDescRes(mode: SortingMode): Int = when (mode) {
 }
 
 @StringRes
+private fun sortingModeShortRes(mode: SortingMode): Int = when (mode) {
+    SortingMode.STOCK_ONLY -> R.string.mode_short_stock_only
+    SortingMode.INCREMENTAL_ALL -> R.string.mode_short_incremental_all
+    SortingMode.INCREMENTAL_SELECTED -> R.string.mode_short_incremental_selected
+    SortingMode.INCREMENTAL_ONLY -> R.string.mode_short_incremental_only
+}
+
+@StringRes
 private fun deferOptionLabelRes(option: DeferOption): Int = when (option) {
     DeferOption.ROUNDS_1 -> R.string.defer_opt_r1
     DeferOption.ROUNDS_3 -> R.string.defer_opt_r3
@@ -290,6 +298,7 @@ fun SettingsScreen(
 
     var activeDndPicker by remember { mutableStateOf<DndPickerTarget?>(null) }
     var showDeferPicker by remember { mutableStateOf(false) }
+    var modeExpanded by remember { mutableStateOf(false) }
     var themeExpanded by remember { mutableStateOf(false) }
     var deleteEffectExpanded by remember { mutableStateOf(false) }
 
@@ -357,99 +366,114 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // ① 模式：单选列表放在最开始（两个旋钮上方）
+            // ① 模式：可折叠单选列表放在最开始（两个旋钮上方）
             item {
-                PaletteCard(contentPadding = PaddingValues(vertical = 8.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_mode_title),
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                val modeArrowRotation by animateFloatAsState(
+                    targetValue = if (modeExpanded) 180f else 0f,
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    label = "modeChevron"
+                )
+                PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
+                    ExpandableSettingRow(
+                        label = stringResource(R.string.settings_mode_title),
+                        value = stringResource(sortingModeShortRes(sortingMode)),
+                        arrowRotation = modeArrowRotation,
+                        onClick = { modeExpanded = !modeExpanded }
                     )
-                    SortingMode.ordered.forEachIndexed { idx, mode ->
-                        if (idx > 0) {
-                            SectionDivider()
-                        }
-                        val selected = mode == sortingMode
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    scope.launch {
-                                        preferencesRepository.setSortingMode(mode)
-                                        SessionPreloader.invalidatePreparedRound()
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = selected,
-                                onClick = {
-                                    scope.launch {
-                                        preferencesRepository.setSortingMode(mode)
-                                        SessionPreloader.invalidatePreparedRound()
-                                    }
-                                }
+                    AnimatedVisibility(
+                        visible = modeExpanded,
+                        enter = expandVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(sortingModeTitleRes(mode)),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = stringResource(sortingModeDescRes(mode)),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        if (mode == SortingMode.INCREMENTAL_ONLY) {
-                            AnimatedVisibility(
-                                visible = sortingMode == SortingMode.INCREMENTAL_ONLY,
-                                enter = expandVertically(
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                ) + fadeIn(tween(180)),
-                                exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
-                            ) {
+                        ) + fadeIn(tween(200)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                        Column {
+                            SortingMode.ordered.forEach { mode ->
+                                SectionDivider()
+                                val selected = mode == sortingMode
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 54.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        .clickable {
+                                            scope.launch {
+                                                preferencesRepository.setSortingMode(mode)
+                                                SessionPreloader.invalidatePreparedRound()
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    IncrementalScopeChip(
-                                        label = stringResource(R.string.settings_incremental_scope_all),
-                                        selected = incrementalOnlyScope == IncrementalScope.ALL_ALBUMS,
-                                        modifier = Modifier.weight(1f),
+                                    RadioButton(
+                                        selected = selected,
                                         onClick = {
                                             scope.launch {
-                                                preferencesRepository.setIncrementalOnlyScope(IncrementalScope.ALL_ALBUMS)
+                                                preferencesRepository.setSortingMode(mode)
                                                 SessionPreloader.invalidatePreparedRound()
                                             }
                                         }
                                     )
-                                    IncrementalScopeChip(
-                                        label = stringResource(R.string.settings_incremental_scope_selected),
-                                        selected = incrementalOnlyScope == IncrementalScope.SELECTED_ALBUMS,
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Column(
                                         modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            scope.launch {
-                                                preferencesRepository.setIncrementalOnlyScope(IncrementalScope.SELECTED_ALBUMS)
-                                                SessionPreloader.invalidatePreparedRound()
-                                            }
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(sortingModeTitleRes(mode)),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = stringResource(sortingModeDescRes(mode)),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                if (mode == SortingMode.INCREMENTAL_ONLY) {
+                                    AnimatedVisibility(
+                                        visible = sortingMode == SortingMode.INCREMENTAL_ONLY,
+                                        enter = expandVertically(
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        ) + fadeIn(tween(180)),
+                                        exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 54.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            IncrementalScopeChip(
+                                                label = stringResource(R.string.settings_incremental_scope_all),
+                                                selected = incrementalOnlyScope == IncrementalScope.ALL_ALBUMS,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    scope.launch {
+                                                        preferencesRepository.setIncrementalOnlyScope(IncrementalScope.ALL_ALBUMS)
+                                                        SessionPreloader.invalidatePreparedRound()
+                                                    }
+                                                }
+                                            )
+                                            IncrementalScopeChip(
+                                                label = stringResource(R.string.settings_incremental_scope_selected),
+                                                selected = incrementalOnlyScope == IncrementalScope.SELECTED_ALBUMS,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    scope.launch {
+                                                        preferencesRepository.setIncrementalOnlyScope(IncrementalScope.SELECTED_ALBUMS)
+                                                        SessionPreloader.invalidatePreparedRound()
+                                                    }
+                                                }
+                                            )
                                         }
-                                    )
+                                    }
                                 }
                             }
                         }
@@ -621,10 +645,16 @@ fun SettingsScreen(
                         }
                     )
                     SectionDivider()
+                    val usingAllIncrementalAlbums = sortingMode == SortingMode.INCREMENTAL_ALL ||
+                        (sortingMode == SortingMode.INCREMENTAL_ONLY &&
+                            incrementalOnlyScope == IncrementalScope.ALL_ALBUMS)
                     SettingRow(
                         label = stringResource(R.string.settings_incremental_albums),
-                        value = if (incrementalAlbums.isEmpty()) stringResource(R.string.settings_album_none)
-                        else stringResource(R.string.settings_album_count, incrementalAlbums.size),
+                        value = when {
+                            usingAllIncrementalAlbums -> stringResource(R.string.settings_incremental_albums_all_mode)
+                            incrementalAlbums.isEmpty() -> stringResource(R.string.settings_album_none)
+                            else -> stringResource(R.string.settings_album_count, incrementalAlbums.size)
+                        },
                         onClick = {
                             context.startActivity(AlbumPickerActivity.createIncrementalIntent(context))
                         }

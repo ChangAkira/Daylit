@@ -171,6 +171,7 @@ import com.changakira.daylit.ui.settings.detentTick
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import com.changakira.daylit.util.NotificationHelper
 import com.changakira.daylit.util.PermissionHelper
+import com.changakira.daylit.util.AlbumSearchMatcher
 import com.changakira.daylit.util.PhotoLocator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -2697,7 +2698,7 @@ private fun GalleryAlbumListLayer(
     val filteredAlbums = remember(albums, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) albums
-        else albums.filter { it.name.contains(q, ignoreCase = true) }
+        else albums.filter { AlbumSearchMatcher.matches(it.name, q) }
     }
 
     val originIndexInAll = remember(albums, hasOriginAnchor, originBucketId, originAlbumName) {

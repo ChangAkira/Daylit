@@ -25,9 +25,9 @@
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
-        <item>新增「延迟处理」：弹窗喜欢按钮上方新增时钟倒流按钮与倒流动画，设置中可按轮数、天数或随缘年限自由指定</item>
-        <item>设置顶部新增「模式」单选（仅存量 / 增量全部 / 增量指定 / 仅增量），首页运行状态同步显示当前模式</item>
-        <item>整理相册与增量相册均支持长按标记且全端区分展示，移除了喜欢/取消喜欢时的 Toast 提示，并优化了设置页排布</item>
+        <item>弹窗页新增「长按极速连翻」：长按保留或删除键即可高速连续翻页批量标记，轻松应对数百张增量照片</item>
+        <item>全端相册搜索新增拼音/英文首字母匹配；重做延迟处理简洁逆时针旋转动效，并将「加入附近」默认调整为 4 张</item>
+        <item>修复荣耀等系统下拉控制中心磁贴卡顿很久才弹窗的问题，并将设置「模式」改为折叠项、首页自启动提示等宽对齐</item>
     </string-array>
 
     <string name="settings_title">设置</string>
@@ -291,4 +291,7 @@
     <string name="float_status_deferred">已延迟处理</string>
     <string name="float_deferred_toast">已延迟 · %1$s后处理</string>
     <string name="float_no_incremental_photo">暂无新保存的照片待整理</string>
+    <string name="settings_incremental_albums_all_mode">当前使用全量模式</string>
+    <string name="float_rapid_keep_count">连按保留 · 已标记 %1$d 张</string>
+    <string name="float_rapid_delete_count">连按删除 · 已标记 %1$d 张</string>
 </resources>

@@ -16,6 +16,7 @@ import com.changakira.daylit.data.database.AppDatabase
 import com.changakira.daylit.data.model.AlbumInfo
 import com.changakira.daylit.data.model.MoveTarget
 import com.changakira.daylit.data.model.PhotoInfo
+import com.changakira.daylit.util.AlbumSearchMatcher
 import com.changakira.daylit.util.PermissionHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -320,7 +321,7 @@ class PhotoRepository(private val context: Context) {
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return albums
             return albums.filter { album ->
-                album.name.contains(trimmed, ignoreCase = true) ||
+                AlbumSearchMatcher.matches(album.name, trimmed) ||
                     album.relativePath.contains(trimmed, ignoreCase = true)
             }
         }
@@ -328,7 +329,7 @@ class PhotoRepository(private val context: Context) {
         fun filterAlbumNames(albumNames: List<String>, query: String): List<String> {
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return albumNames
-            return albumNames.filter { it.contains(trimmed, ignoreCase = true) }
+            return albumNames.filter { AlbumSearchMatcher.matches(it, trimmed) }
         }
     }
 

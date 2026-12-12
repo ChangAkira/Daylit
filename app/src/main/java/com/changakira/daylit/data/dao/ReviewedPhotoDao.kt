@@ -10,6 +10,9 @@ interface ReviewedPhotoDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(record: com.changakira.daylit.data.model.ReviewedPhoto)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(records: List<com.changakira.daylit.data.model.ReviewedPhoto>)
+
     @Query("SELECT uri FROM reviewed_photos")
     suspend fun getReviewedUris(): List<String>
 

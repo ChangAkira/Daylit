@@ -42,6 +42,19 @@ class ReviewRepository(context: Context) {
         }
     }
 
+    /** 批量标记已判断（用于长按快速连翻，单次事务写入避免频繁磁盘 IO） */
+    fun markReviewedBatchAsync(uris: Collection<String>) {
+        val unique = uris.distinct()
+        if (unique.isEmpty()) return
+        ioScope.launch {
+            try {
+                dao.insertAll(unique.map { ReviewedPhoto(uri = it) })
+            } catch (e: Exception) {
+                Log.e("ReviewRepository", "批量写入已判断记录失败(${unique.size}张)", e)
+            }
+        }
+    }
+
     /** 照片实际上没被删掉（用户取消勾选、拒绝授权或删除失败），退回池子 */
     suspend fun release(uris: List<String>) {
         if (uris.isEmpty()) return

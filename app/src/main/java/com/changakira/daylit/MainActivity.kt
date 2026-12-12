@@ -520,9 +520,12 @@ fun MainScreen(
             ) + fadeIn(tween(220)),
             exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
         ) {
-            Column {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Spacer(modifier = Modifier.height(16.dp))
-                PaletteCard(contentPadding = PaddingValues(0.dp)) {
+                PaletteCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(0.dp)
+                ) {
                     WarningCardBody(
                         title = stringResource(R.string.home_battery_title),
                         body = stringResource(R.string.home_battery_body),
@@ -535,9 +538,14 @@ fun MainScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        PaletteCard(contentPadding = PaddingValues(0.dp)) {
+        PaletteCard(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(0.dp)
+        ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(

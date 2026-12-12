@@ -259,6 +259,33 @@ object SessionStore {
         write(appContext, json)
     }
 
+    /**
+     * 仅更新内存中的操作标记与当前索引（不立刻落盘），专供长按连翻数百张照片时零卡顿使用；
+     * 松手或到达末尾后调用 [flush] 一次性持久化。
+     */
+    fun setActionInMemory(position: Int, action: PhotoAction, nextIndex: Int) {
+        synchronized(lock) {
+            val target = photos.getOrNull(position) ?: return
+            target.action = action
+            if (action != PhotoAction.MARK_MOVE) {
+                target.moveTarget = null
+            }
+            if (photos.isNotEmpty()) {
+                index = nextIndex.coerceIn(0, photos.lastIndex)
+            }
+        }
+    }
+
+    /** 将内存队列快照一次性写入磁盘 */
+    fun flush(context: Context) {
+        val appContext = context.applicationContext
+        val json = synchronized(lock) {
+            if (photos.isEmpty()) return
+            snapshot()
+        }
+        write(appContext, json)
+    }
+
     fun setMove(context: Context, position: Int, moveTarget: MoveTarget) {
         val appContext = context.applicationContext
         val json = synchronized(lock) {

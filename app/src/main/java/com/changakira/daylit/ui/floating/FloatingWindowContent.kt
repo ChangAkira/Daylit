@@ -31,6 +31,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
@@ -147,6 +148,7 @@ import com.changakira.daylit.ui.settings.detentTick
 import com.changakira.daylit.util.PhotoLocator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import androidx.compose.animation.core.CubicBezierEasing
@@ -154,7 +156,6 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.layout.onSizeChanged
-import com.changakira.daylit.data.repository.DeferOption
 import com.changakira.daylit.data.repository.DeleteEffect
 import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.ui.components.LiquidGlass
@@ -798,7 +799,6 @@ fun FloatingWindowContent(
                                     deleteEffect = deleteEffect,
                                     liquidGlassEnabled = liquidGlassEnabled,
                                     hideTopActions = showMovePicker,
-                                    deferLabel = stringResource(deferShortLabelRes(deferOption)),
                                     likedUris = likedUriSet,
                                     onToggleLike = { uri ->
                                         scope.launch { preferencesRepository.toggleLike(uri) }
@@ -939,6 +939,24 @@ fun FloatingWindowContent(
                                             currentIndex = newPage
                                             SessionStore.setIndex(context, newPage)
                                             SessionPreloader.prefetchAround(context, photos, newPage)
+                                        }
+                                    },
+                                    onRapidPageStep = { newPage ->
+                                        if (newPage in photos.indices) {
+                                            currentIndex = newPage
+                                        }
+                                    },
+                                    onRapidBatchCommit = { markedUris, reachedEnd, finalIndex ->
+                                        SessionStore.flush(context)
+                                        reviewRepository.markReviewedBatchAsync(markedUris)
+                                        scope.launch {
+                                            preferencesRepository.removeDeferredUris(markedUris)
+                                        }
+                                        if (reachedEnd) {
+                                            finishOrAdvance(finalIndex)
+                                        } else if (finalIndex in photos.indices) {
+                                            currentIndex = finalIndex
+                                            SessionPreloader.prefetchAround(context, photos, finalIndex)
                                         }
                                     },
                                     onLocatePhoto = { targetSelection ->
@@ -1556,7 +1574,6 @@ fun PhotoViewerContent(
     deleteEffect: DeleteEffect = PreferencesRepository.DEFAULT_DELETE_EFFECT,
     liquidGlassEnabled: Boolean = PreferencesRepository.DEFAULT_LIQUID_GLASS_ENABLED,
     hideTopActions: Boolean = false,
-    deferLabel: String = "",
     likedUris: Set<String> = emptySet(),
     onToggleLike: (String) -> Unit = {},
     onSharePhoto: (PhotoSelection) -> Unit = {},
@@ -1567,6 +1584,8 @@ fun PhotoViewerContent(
     onAction: (PhotoAction) -> Unit,
     onDismiss: () -> Unit,
     onPageChanged: (Int) -> Unit,
+    onRapidPageStep: (Int) -> Unit = {},
+    onRapidBatchCommit: (markedUris: List<String>, reachedEnd: Boolean, finalIndex: Int) -> Unit = { _, _, _ -> },
     onLocatePhoto: (PhotoSelection) -> Unit
 ) {
     val context = LocalContext.current
@@ -1852,7 +1871,7 @@ fun PhotoViewerContent(
                     deferAnimProgress.snapTo(0f)
                     deferAnimProgress.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
                     )
                     onAction(PhotoAction.DEFER)
                     if (idx < photos.lastIndex) {
@@ -1865,6 +1884,50 @@ fun PhotoViewerContent(
                 } finally {
                     deferringUri = null
                     deferAnimProgress.snapTo(0f)
+                }
+            }
+        }
+
+        // 长按「保留 / 删除」极速连翻批处理状态（适配增量模式下数百张连拍/工作图片场景，无震动）
+        var rapidHoldAction by remember { mutableStateOf<PhotoAction?>(null) }
+        var rapidMarkedCount by remember { mutableIntStateOf(0) }
+        val latestPhotos by rememberUpdatedState(photos)
+        val latestOnRapidPageStep by rememberUpdatedState(onRapidPageStep)
+        val latestOnRapidBatchCommit by rememberUpdatedState(onRapidBatchCommit)
+
+        LaunchedEffect(rapidHoldAction) {
+            val action = rapidHoldAction ?: return@LaunchedEffect
+            val queue = latestPhotos
+            if (queue.isEmpty()) {
+                rapidHoldAction = null
+                return@LaunchedEffect
+            }
+            var idx = latestCurrentIndex.coerceIn(0, queue.lastIndex)
+            val markedUris = ArrayList<String>(64)
+            var step = 0
+            var reachedEnd = false
+            try {
+                while (isActive && idx in queue.indices) {
+                    val isLast = idx >= queue.lastIndex
+                    val nextIdx = if (isLast) idx else idx + 1
+                    SessionStore.setActionInMemory(idx, action, nextIdx)
+                    markedUris.add(queue[idx].photoInfo.uri)
+                    rapidMarkedCount = markedUris.size
+                    if (isLast) {
+                        reachedEnd = true
+                        break
+                    }
+                    idx = nextIdx
+                    pagerState.scrollToPage(idx)
+                    latestOnRapidPageStep(idx)
+                    delay(rapidFireDelayMs(step))
+                    step++
+                }
+            } finally {
+                rapidHoldAction = null
+                rapidMarkedCount = 0
+                if (markedUris.isNotEmpty()) {
+                    latestOnRapidBatchCommit(markedUris, reachedEnd, idx)
                 }
             }
         }
@@ -2590,14 +2653,47 @@ fun PhotoViewerContent(
                 }
             }
 
-            // 点击「延迟处理」后压在图片上方的时钟倒流动画层
+            // 点击「延迟处理」后压在图片上方的简洁时钟倒流动画层（3点逆时针旋至9点，无文字）
             val deferP = deferAnimProgress.value
             if (deferringUri == currentPhotoUri && deferP > 0.001f) {
                 DeferRewindOverlay(
                     progress = deferP,
-                    deferLabel = deferLabel,
                     modifier = Modifier.matchParentSize()
                 )
+            }
+
+            // 长按「保留 / 删除」极速连翻时的实时计数浮标
+            val activeRapid = rapidHoldAction
+            if (activeRapid != null && rapidMarkedCount > 0) {
+                val isRapidDelete = activeRapid == PhotoAction.MARK_DELETE
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isRapidDelete) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
+                    },
+                    shadowElevation = 4.dp
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (isRapidDelete) R.string.float_rapid_delete_count
+                            else R.string.float_rapid_keep_count,
+                            rapidMarkedCount
+                        ),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isRapidDelete) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        }
+                    )
+                }
             }
 
             val floatingBtnBg = if (isSystemInDarkTheme()) {
@@ -2804,37 +2900,38 @@ fun PhotoViewerContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val keepInteraction = remember { MutableInteractionSource() }
-            Button(
-                onClick = { onAction(PhotoAction.KEEP) },
+            val keepBorder = if (liquidGlassEnabled) {
+                LiquidGlass.rimBorder(
+                    primary = MaterialTheme.colorScheme.primary,
+                    outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+                    isDark = isSystemInDarkTheme(),
+                    enabled = true,
+                    width = 0.75.dp
+                )
+            } else null
+            RapidHoldActionButton(
+                text = stringResource(R.string.float_keep),
+                enabled = deletingUri == null && deferringUri == null &&
+                    (rapidHoldAction == null || rapidHoldAction == PhotoAction.KEEP),
+                containerColor = if (liquidGlassEnabled) keepBg.copy(alpha = 0.88f) else keepBg,
+                contentColor = keepFg,
+                shape = actionShape,
+                border = keepBorder,
+                onTap = { onAction(PhotoAction.KEEP) },
+                onHoldStart = {
+                    if (deletingUri == null && deferringUri == null) {
+                        rapidHoldAction = PhotoAction.KEEP
+                    }
+                },
+                onHoldEnd = {
+                    if (rapidHoldAction == PhotoAction.KEEP) {
+                        rapidHoldAction = null
+                    }
+                },
                 modifier = Modifier
                     .weight(1f)
                     .height(44.dp)
-                    .pressScale(keepInteraction),
-                interactionSource = keepInteraction,
-                shape = actionShape,
-                border = if (liquidGlassEnabled) {
-                    LiquidGlass.rimBorder(
-                        primary = MaterialTheme.colorScheme.primary,
-                        outlineVariant = MaterialTheme.colorScheme.outlineVariant,
-                        isDark = isSystemInDarkTheme(),
-                        enabled = true,
-                        width = 0.75.dp
-                    )
-                } else null,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (liquidGlassEnabled) keepBg.copy(alpha = 0.88f) else keepBg,
-                    contentColor = keepFg
-                ),
-                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                contentPadding = compactPadding
-            ) {
-                Text(
-                    text = stringResource(R.string.float_keep),
-                    maxLines = 1,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+            )
 
             val moveInteraction = remember { MutableInteractionSource() }
             Button(
@@ -2895,7 +2992,6 @@ fun PhotoViewerContent(
                 )
             }
 
-            val deleteInteraction = remember { MutableInteractionSource() }
             val actionGlassBorder = if (liquidGlassEnabled) {
                 LiquidGlass.rimBorder(
                     primary = MaterialTheme.colorScheme.primary,
@@ -2907,29 +3003,29 @@ fun PhotoViewerContent(
             } else {
                 null
             }
-            Button(
-                onClick = { runDeleteEffectThenAction() },
-                enabled = deletingUri == null,
+            RapidHoldActionButton(
+                text = stringResource(R.string.float_delete),
+                enabled = deletingUri == null && deferringUri == null &&
+                    (rapidHoldAction == null || rapidHoldAction == PhotoAction.MARK_DELETE),
+                containerColor = if (liquidGlassEnabled) deleteBg.copy(alpha = 0.88f) else deleteBg,
+                contentColor = deleteFg,
+                shape = actionShape,
+                border = actionGlassBorder,
+                onTap = { runDeleteEffectThenAction() },
+                onHoldStart = {
+                    if (deletingUri == null && deferringUri == null) {
+                        rapidHoldAction = PhotoAction.MARK_DELETE
+                    }
+                },
+                onHoldEnd = {
+                    if (rapidHoldAction == PhotoAction.MARK_DELETE) {
+                        rapidHoldAction = null
+                    }
+                },
                 modifier = Modifier
                     .weight(1f)
                     .height(44.dp)
-                    .pressScale(deleteInteraction),
-                interactionSource = deleteInteraction,
-                shape = actionShape,
-                border = actionGlassBorder,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (liquidGlassEnabled) deleteBg.copy(alpha = 0.88f) else deleteBg,
-                    contentColor = deleteFg
-                ),
-                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                contentPadding = compactPadding
-            ) {
-                Text(
-                    text = stringResource(R.string.float_delete),
-                    maxLines = 1,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+            )
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -3051,193 +3147,217 @@ internal fun shouldDismissFromImagePull(
         (velocityYPx >= flickVelocityPx && dampedOffsetPx >= minFlickDistancePx)
 }
 
-private fun deferShortLabelRes(option: DeferOption): Int = when (option) {
-    DeferOption.ROUNDS_1 -> R.string.defer_opt_r1
-    DeferOption.ROUNDS_3 -> R.string.defer_opt_r3
-    DeferOption.ROUNDS_5 -> R.string.defer_opt_r5
-    DeferOption.ROUNDS_7 -> R.string.defer_opt_r7
-    DeferOption.ROUNDS_10 -> R.string.defer_opt_r10
-    DeferOption.ROUNDS_15 -> R.string.defer_opt_r15
-    DeferOption.DAYS_1 -> R.string.defer_opt_d1
-    DeferOption.DAYS_3 -> R.string.defer_opt_d3
-    DeferOption.DAYS_5 -> R.string.defer_opt_d5
-    DeferOption.DAYS_7 -> R.string.defer_opt_d7
-    DeferOption.DAYS_10 -> R.string.defer_opt_d10
-    DeferOption.DAYS_15 -> R.string.defer_opt_d15
-    DeferOption.YEAR_1 -> R.string.defer_opt_y1
-    DeferOption.YEARS_5 -> R.string.defer_opt_y5
+/**
+ * 长按「保留 / 删除」连翻节拍曲线：前几张留出视觉确认感，随后极速提速至 ~55 张/秒，
+ * 可在约 11 秒内无卡顿连翻处理 600 张照片。
+ */
+internal fun rapidFireDelayMs(stepIndex: Int): Long = when {
+    stepIndex < 5 -> 105L
+    stepIndex < 15 -> 60L
+    stepIndex < 35 -> 32L
+    else -> 18L
+}
+
+@Composable
+private fun RapidHoldActionButton(
+    text: String,
+    enabled: Boolean,
+    containerColor: Color,
+    contentColor: Color,
+    shape: androidx.compose.ui.graphics.Shape,
+    border: BorderStroke?,
+    onTap: () -> Unit,
+    onHoldStart: () -> Unit,
+    onHoldEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var pressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = tween(90),
+        label = "rapidBtnScale"
+    )
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestOnTap by rememberUpdatedState(onTap)
+    val latestOnHoldStart by rememberUpdatedState(onHoldStart)
+    val latestOnHoldEnd by rememberUpdatedState(onHoldEnd)
+
+    Surface(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.55f
+            }
+            .clip(shape)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!latestEnabled) return@awaitEachGesture
+                    down.consume()
+                    pressed = true
+                    var holdStarted = false
+                    try {
+                        val upBeforeHold = withTimeoutOrNull(300L) {
+                            waitForUpOrCancellation()
+                        }
+                        if (upBeforeHold != null) {
+                            latestOnTap()
+                        } else if (latestEnabled) {
+                            holdStarted = true
+                            latestOnHoldStart()
+                            waitForUpOrCancellation()
+                        }
+                    } finally {
+                        pressed = false
+                        if (holdStarted) {
+                            latestOnHoldEnd()
+                        }
+                    }
+                }
+            },
+        shape = shape,
+        color = containerColor,
+        contentColor = contentColor,
+        border = border
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = text,
+                maxLines = 1,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = contentColor
+            )
+        }
+    }
 }
 
 /**
- * 覆盖在照片上方的「时钟倒流」动画：
- * 逆时针旋转的弧线箭头 + 逆时针快速回拨的时针与分针 + 柔和涟漪，严格无震动。
+ * 压在照片上方的极简「时钟倒流」大图标动画：
+ * 与延迟按钮同款的简洁线条图案，无底座圆盘、无说明文字；
+ * 内部指针完全静止，最外圈逆时针圆弧箭头从 3 点钟方向 (0°) 快速逆时针旋转至 9 点钟方向 (-180°)，无震动。
  */
 @Composable
 private fun DeferRewindOverlay(
     progress: Float,
-    deferLabel: String,
     modifier: Modifier = Modifier
 ) {
     val p = progress.coerceIn(0f, 1f)
-    val fadeInP = (p / 0.18f).coerceIn(0f, 1f)
-    val fadeOutP = if (p > 0.78f) ((1f - p) / 0.22f).coerceIn(0f, 1f) else 1f
+    val fadeInP = (p / 0.16f).coerceIn(0f, 1f)
+    val fadeOutP = if (p > 0.76f) ((1f - p) / 0.24f).coerceIn(0f, 1f) else 1f
     val overlayAlpha = fadeInP * fadeOutP
-    val dialScale = 0.84f + 0.16f * fadeInP + 0.04f * sin(p * PI).toFloat()
+    val iconScale = 0.90f + 0.10f * fadeInP
 
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
-    val dialBg = if (isSystemInDarkTheme()) {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
-    } else {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
-    }
+    val iconColor = Color.White
+    val shadowColor = Color.Black.copy(alpha = 0.36f)
 
     Box(
         modifier = modifier
-            .background(Color.Black.copy(alpha = 0.26f * overlayAlpha)),
+            .background(Color.Black.copy(alpha = 0.20f * overlayAlpha)),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.graphicsLayer {
-                alpha = overlayAlpha
-                scaleX = dialScale
-                scaleY = dialScale
-            }
+        Canvas(
+            modifier = Modifier
+                .size(152.dp)
+                .graphicsLayer {
+                    alpha = overlayAlpha
+                    scaleX = iconScale
+                    scaleY = iconScale
+                }
         ) {
-            Box(
-                modifier = Modifier.size(96.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val baseR = size.minDimension * 0.42f
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val arcR = size.minDimension * 0.37f
+            val strokePx = 9.dp.toPx()
+            val shadowStrokePx = 12.dp.toPx()
 
-                    // 外圈扩散涟漪
-                    val rippleR = baseR * (1.0f + 0.28f * p)
-                    drawCircle(
-                        color = primaryColor.copy(alpha = (1f - p) * 0.32f),
-                        radius = rippleR,
-                        center = center,
-                        style = Stroke(width = 2.dp.toPx())
-                    )
+            // 最外圈逆时针箭头：从 3 点 (0°) 逆时针旋转至 9 点 (-180°)
+            val headAngleDeg = 0f - 180f * p
+            val sweepDeg = 272f
+            val arcTopLeft = Offset(center.x - arcR, center.y - arcR)
+            val arcSize = ComposeSize(arcR * 2f, arcR * 2f)
 
-                    // 表盘底圆
-                    drawCircle(
-                        color = dialBg,
-                        radius = baseR,
-                        center = center
-                    )
-
-                    // 12 个细腻表盘刻度
-                    val tickOuter = baseR * 0.82f
-                    val tickInner = baseR * 0.72f
-                    for (i in 0 until 12) {
-                        val rad = Math.toRadians((i * 30.0) - 90.0)
-                        val sx = center.x + (cos(rad) * tickInner).toFloat()
-                        val sy = center.y + (sin(rad) * tickInner).toFloat()
-                        val ex = center.x + (cos(rad) * tickOuter).toFloat()
-                        val ey = center.y + (sin(rad) * tickOuter).toFloat()
-                        drawLine(
-                            color = onSurfaceColor.copy(alpha = if (i % 3 == 0) 0.42f else 0.20f),
-                            start = Offset(sx, sy),
-                            end = Offset(ex, ey),
-                            strokeWidth = if (i % 3 == 0) 2.dp.toPx() else 1.2.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
-
-                    // 逆时针倒流弧线与旋转箭头
-                    val arcR = baseR * 0.96f
-                    val arcTopLeft = Offset(center.x - arcR, center.y - arcR)
-                    val arcSize = ComposeSize(arcR * 2f, arcR * 2f)
-                    val headAngleDeg = -90f - 360f * p
-                    val sweepDeg = 250f * (0.35f + 0.65f * fadeInP)
-                    drawArc(
-                        color = primaryColor,
-                        startAngle = headAngleDeg,
-                        sweepAngle = sweepDeg,
-                        useCenter = false,
-                        topLeft = arcTopLeft,
-                        size = arcSize,
-                        style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
-                    )
-
-                    // 弧线前端逆时针三角形箭头
-                    val headRad = Math.toRadians(headAngleDeg.toDouble())
-                    val tipX = center.x + (cos(headRad) * arcR).toFloat()
-                    val tipY = center.y + (sin(headRad) * arcR).toFloat()
-                    // 逆时针切线方向 = headAngle - 90°
-                    val ccwRad = headRad - PI / 2.0
-                    val arrowLen = 7.dp.toPx()
-                    val arrowHalf = 4.2.dp.toPx()
-                    val backX = tipX - (cos(ccwRad) * arrowLen).toFloat()
-                    val backY = tipY - (sin(ccwRad) * arrowLen).toFloat()
-                    val normX = (cos(headRad) * arrowHalf).toFloat()
-                    val normY = (sin(headRad) * arrowHalf).toFloat()
-                    val arrowPath = Path().apply {
-                        moveTo(tipX, tipY)
-                        lineTo(backX + normX, backY + normY)
-                        lineTo(backX - normX, backY - normY)
-                        close()
-                    }
-                    drawPath(path = arrowPath, color = primaryColor)
-
-                    // 时针（逆时针回拨 -120°）
-                    val hourDeg = -45f - 120f * p
-                    val hourRad = Math.toRadians(hourDeg.toDouble())
-                    val hourLen = baseR * 0.42f
-                    drawLine(
-                        color = onSurfaceColor.copy(alpha = 0.88f),
-                        start = center,
-                        end = Offset(
-                            center.x + (cos(hourRad) * hourLen).toFloat(),
-                            center.y + (sin(hourRad) * hourLen).toFloat()
-                        ),
-                        strokeWidth = 3.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-
-                    // 分针（逆时针快速回拨 -540°）
-                    val minDeg = -90f - 540f * p
-                    val minRad = Math.toRadians(minDeg.toDouble())
-                    val minLen = baseR * 0.62f
-                    drawLine(
-                        color = primaryColor,
-                        start = center,
-                        end = Offset(
-                            center.x + (cos(minRad) * minLen).toFloat(),
-                            center.y + (sin(minRad) * minLen).toFloat()
-                        ),
-                        strokeWidth = 2.4.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-
-                    // 中心轴点
-                    drawCircle(
-                        color = primaryColor,
-                        radius = 3.2.dp.toPx(),
-                        center = center
-                    )
-                }
+            // 逆时针箭头三角形几何
+            val headRad = Math.toRadians(headAngleDeg.toDouble())
+            val tipX = center.x + (cos(headRad) * arcR).toFloat()
+            val tipY = center.y + (sin(headRad) * arcR).toFloat()
+            val ccwRad = headRad - PI / 2.0
+            val arrowLen = 20.dp.toPx()
+            val arrowHalf = 13.dp.toPx()
+            val tipAdvance = 5.dp.toPx()
+            val tipExtX = tipX + (cos(ccwRad) * tipAdvance).toFloat()
+            val tipExtY = tipY + (sin(ccwRad) * tipAdvance).toFloat()
+            val backX = tipExtX - (cos(ccwRad) * arrowLen).toFloat()
+            val backY = tipExtY - (sin(ccwRad) * arrowLen).toFloat()
+            val normX = (cos(headRad) * arrowHalf).toFloat()
+            val normY = (sin(headRad) * arrowHalf).toFloat()
+            val arrowPath = Path().apply {
+                moveTo(tipExtX, tipExtY)
+                lineTo(backX + normX, backY + normY)
+                lineTo(backX - normX, backY - normY)
+                close()
             }
 
-            if (deferLabel.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = dialBg,
-                    shadowElevation = 2.dp
-                ) {
-                    Text(
-                        text = stringResource(R.string.float_deferred_toast, deferLabel),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = onSurfaceColor
-                    )
-                }
-            }
+            // 内部静止指针（与 ic_defer_rewind 一致：12 点至中心 + 指向 4 点半方向，完全不动）
+            val handTop = Offset(center.x, center.y - arcR * 0.48f)
+            val handEnd = Offset(center.x + arcR * 0.40f, center.y + arcR * 0.24f)
+
+            // 底层柔和阴影描边：确保压在纯白/高光照片上同样清晰锐利
+            drawArc(
+                color = shadowColor,
+                startAngle = headAngleDeg,
+                sweepAngle = sweepDeg,
+                useCenter = false,
+                topLeft = arcTopLeft,
+                size = arcSize,
+                style = Stroke(width = shadowStrokePx, cap = StrokeCap.Round)
+            )
+            drawPath(path = arrowPath, color = shadowColor)
+            drawLine(
+                color = shadowColor,
+                start = handTop,
+                end = center,
+                strokeWidth = shadowStrokePx,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = shadowColor,
+                start = center,
+                end = handEnd,
+                strokeWidth = shadowStrokePx,
+                cap = StrokeCap.Round
+            )
+
+            // 主体纯白简洁图案
+            drawArc(
+                color = iconColor,
+                startAngle = headAngleDeg,
+                sweepAngle = sweepDeg,
+                useCenter = false,
+                topLeft = arcTopLeft,
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+            drawPath(path = arrowPath, color = iconColor)
+            drawLine(
+                color = iconColor,
+                start = handTop,
+                end = center,
+                strokeWidth = strokePx,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = iconColor,
+                start = center,
+                end = handEnd,
+                strokeWidth = strokePx,
+                cap = StrokeCap.Round
+            )
         }
     }
 }

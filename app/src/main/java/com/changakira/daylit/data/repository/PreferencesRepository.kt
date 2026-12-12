@@ -237,7 +237,7 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_DEFERRED_PHOTOS = stringPreferencesKey("deferred_photos_json")
 
         const val DEFAULT_PHOTOS_PER_SESSION = 5
-        const val DEFAULT_NEARBY_PHOTOS_COUNT = 10
+        const val DEFAULT_NEARBY_PHOTOS_COUNT = 4
         const val DEFAULT_DND_START = 22 * 60
         const val DEFAULT_DND_END = 7 * 60
         const val DEFAULT_THEME_PALETTE = "waterlily"
