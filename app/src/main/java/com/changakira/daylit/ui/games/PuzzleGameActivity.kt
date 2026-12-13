@@ -150,6 +150,8 @@ object SwapPuzzleEngine {
  */
 object SlidingPuzzleEngine {
 
+    fun solvedBoard(gridSize: Int): List<Int> = List(gridSize * gridSize) { it }
+
     fun isSolved(board: List<Int>): Boolean {
         if (board.isEmpty()) return false
         for (i in board.indices) {
