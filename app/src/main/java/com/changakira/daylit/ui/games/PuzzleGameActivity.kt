@@ -68,7 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.exifinterface.media.ExifInterface
+import android.media.ExifInterface
 import com.changakira.daylit.R
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.repository.PhotoRepository
