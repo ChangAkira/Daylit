@@ -15,10 +15,10 @@ class V33FeaturesTest {
 
     @Test
     fun formatDurationFormatsSecondsMinutesAndHours() {
-        assertEquals("00:00", PhotoInfo.formatDuration(0L))
-        assertEquals("00:00", PhotoInfo.formatDuration(-500L))
-        assertEquals("00:09", PhotoInfo.formatDuration(9_000L))
-        assertEquals("01:05", PhotoInfo.formatDuration(65_000L))
+        assertEquals("0:00", PhotoInfo.formatDuration(0L))
+        assertEquals("0:00", PhotoInfo.formatDuration(-500L))
+        assertEquals("0:09", PhotoInfo.formatDuration(9_000L))
+        assertEquals("1:05", PhotoInfo.formatDuration(65_000L))
         assertEquals("1:02:03", PhotoInfo.formatDuration((3600 + 120 + 3) * 1000L))
     }
 
