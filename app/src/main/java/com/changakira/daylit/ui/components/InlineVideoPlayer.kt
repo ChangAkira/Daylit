@@ -158,6 +158,7 @@ fun InlineVideoPlayer(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 TextureView(ctx).apply {
+                    val textureView = this
                     isOpaque = false
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
@@ -172,7 +173,7 @@ fun InlineVideoPlayer(
                                     setOnVideoSizeChangedListener { _, vw, vh ->
                                         videoWidth = vw
                                         videoHeight = vh
-                                        post { applyFitCenterTransform(this@apply, vw, vh) }
+                                        post { applyFitCenterTransform(textureView, vw, vh) }
                                     }
                                     setOnPreparedListener { readyPlayer ->
                                         isPrepared = true
@@ -183,7 +184,7 @@ fun InlineVideoPlayer(
                                         if (vw > 0 && vh > 0) {
                                             videoWidth = vw
                                             videoHeight = vh
-                                            post { applyFitCenterTransform(this@apply, vw, vh) }
+                                            post { applyFitCenterTransform(textureView, vw, vh) }
                                         }
                                         if (autoPlay && isActive) {
                                             readyPlayer.start()

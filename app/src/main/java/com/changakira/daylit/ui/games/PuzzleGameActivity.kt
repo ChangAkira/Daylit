@@ -74,7 +74,6 @@ import com.changakira.daylit.R
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
-import com.changakira.daylit.ui.components.DaylitBackdrop
 import com.changakira.daylit.ui.components.PaletteCard
 import com.changakira.daylit.ui.gallery.GalleryBrowserActivity
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
@@ -208,7 +207,10 @@ class PuzzleGameActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             PHOTOSMANAGERTheme {
-                DaylitBackdrop {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
                     PuzzleGameScreen(onBack = { finish() })
                 }
             }
@@ -354,8 +356,7 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
                         Button(
                             onClick = {
                                 context.startActivity(
-                                    Intent(context, GalleryBrowserActivity::class.java)
-                                        .putExtra(GalleryBrowserActivity.EXTRA_OPEN_ALBUM_LIST, true)
+                                    GalleryBrowserActivity.createAlbumListIntent(context)
                                 )
                             },
                             shape = RoundedCornerShape(12.dp)

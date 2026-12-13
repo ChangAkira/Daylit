@@ -44,7 +44,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.changakira.daylit.R
-import com.changakira.daylit.ui.components.DaylitBackdrop
 import com.changakira.daylit.ui.components.PaletteCard
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import com.changakira.daylit.ui.trigger.TriggerSessionActivity
@@ -56,7 +55,10 @@ class ShortcutGuideActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             PHOTOSMANAGERTheme {
-                DaylitBackdrop {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
                     ShortcutGuideScreen(onBack = { finish() })
                 }
             }

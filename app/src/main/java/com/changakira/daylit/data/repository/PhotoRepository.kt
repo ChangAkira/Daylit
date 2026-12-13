@@ -844,7 +844,7 @@ class PhotoRepository(private val context: Context) {
             val relativePath: String,
             var coverUri: String?,
             var count: Int = 0,
-            val latestDateAdded: Long = 0L
+            var latestDateAdded: Long = 0L
         )
 
         val albumsByKey = linkedMapOf<String, MutableSummary>()

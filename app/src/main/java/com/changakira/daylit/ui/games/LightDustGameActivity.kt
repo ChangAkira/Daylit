@@ -59,7 +59,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.changakira.daylit.R
 import com.changakira.daylit.data.repository.PreferencesRepository
-import com.changakira.daylit.ui.components.DaylitBackdrop
 import com.changakira.daylit.ui.components.PaletteCard
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import com.changakira.daylit.ui.theme.ThemeState
@@ -97,7 +96,10 @@ class LightDustGameActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             PHOTOSMANAGERTheme {
-                DaylitBackdrop {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
                     LightDustGameScreen(onBack = { finish() })
                 }
             }

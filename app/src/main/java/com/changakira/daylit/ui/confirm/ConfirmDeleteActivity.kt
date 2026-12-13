@@ -647,7 +647,7 @@ fun PhotoMoveItem(
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
-                if (move.uri.contains("/video/")) {
+                if (pendingMove.uri.contains("/video/")) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -762,7 +762,7 @@ fun PhotoDeleteItem(
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
-                if (photoUri.contains("/video/")) {
+                if (uri.contains("/video/")) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
