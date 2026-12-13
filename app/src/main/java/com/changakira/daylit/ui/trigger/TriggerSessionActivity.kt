@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import com.changakira.daylit.MainActivity
 import com.changakira.daylit.R
@@ -16,12 +18,13 @@ import com.changakira.daylit.util.PermissionHelper
  * ① 下拉控制中心快捷磁贴 ② 长按应用图标快捷方式 / 桌面固定图标 ③ 常驻通知栏「立刻整理」按钮
  * ④ 对外暴露的标准公开 Action (`com.changakira.daylit.action.START_SESSION`)，供系统侧边栏、轻敲背面或自动化规则调用。
  *
- * 在 onCreate() 中同步拉起悬浮窗服务后立即 finish()，避免进入 onResume / 窗口转场状态机，
- * 从而彻底规避荣耀 MagicOS 控制中心收起转场苦等透明页造成的长卡顿（FloatingWindowService 已忽略 onTaskRemoved，不会闪退）。
+ * 在 onCreate() 中立刻拉起悬浮窗服务，并延迟到下一帧（decorView.post）执行 finish()，
+ * 既避免在 onCreate 同步 finish() 触发荣耀 MagicOS 的 Abnormal Finish 警告，又保持毫秒级无感收尾。
  */
 class TriggerSessionActivity : Activity() {
 
     companion object {
+        private const val TAG = "TriggerSessionActivity"
         const val ACTION_START_SESSION = "com.changakira.daylit.action.START_SESSION"
 
         fun createIntent(context: Context): Intent =
@@ -32,18 +35,34 @@ class TriggerSessionActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        Log.i(TAG, "onCreate t=${SystemClock.elapsedRealtime()}ms")
         super.onCreate(savedInstanceState)
-        handleTrigger()
-        finish()
         applyNoTransition()
+        handleTrigger()
+        finishGracefully()
     }
 
     override fun onNewIntent(intent: Intent) {
+        Log.i(TAG, "onNewIntent t=${SystemClock.elapsedRealtime()}ms")
         super.onNewIntent(intent)
         setIntent(intent)
         handleTrigger()
-        finish()
-        applyNoTransition()
+        finishGracefully()
+    }
+
+    private fun finishGracefully() {
+        val finishBlock = Runnable {
+            if (!isFinishing && !isDestroyed) {
+                finish()
+                applyNoTransition()
+            }
+        }
+        val decor = window?.decorView
+        if (decor != null) {
+            decor.post(finishBlock)
+        } else {
+            finishBlock.run()
+        }
     }
 
     private fun applyNoTransition() {
@@ -70,8 +89,9 @@ class TriggerSessionActivity : Activity() {
         }
         runCatching {
             applicationContext.startService(Intent(applicationContext, FloatingWindowService::class.java))
+            Log.i(TAG, "FloatingWindowService requested t=${SystemClock.elapsedRealtime()}ms")
         }.onFailure { e ->
-            android.util.Log.e("TriggerSessionActivity", "主动唤起整理弹窗失败", e)
+            Log.e(TAG, "主动唤起整理弹窗失败", e)
             Toast.makeText(this, getString(R.string.trigger_need_perms), Toast.LENGTH_SHORT).show()
         }
     }

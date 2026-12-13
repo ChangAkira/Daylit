@@ -47,6 +47,7 @@ import androidx.lifecycle.lifecycleScope
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.service.BackgroundService
+import com.changakira.daylit.service.QuickSortTileService
 import com.changakira.daylit.service.FloatingWindowService
 import com.changakira.daylit.ui.components.LiquidGlass
 import com.changakira.daylit.ui.components.PaletteCard
@@ -148,6 +149,7 @@ class MainActivity : ComponentActivity() {
     ) {
         completePendingServiceEnableIfReady()
         syncPermissionAndServiceState()
+        QuickSortTileService.requestSync(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -630,13 +632,13 @@ fun MainScreen(
             text = {
                 val changelogReleases = remember(context) {
                     listOf(
-                        "v3.3" to context.resources.getStringArray(R.array.home_whats_new_items),
+                        "v3.4" to context.resources.getStringArray(R.array.home_whats_new_items),
+                        "v3.3" to context.resources.getStringArray(R.array.changelog_v33_items),
                         "v3.2" to context.resources.getStringArray(R.array.changelog_v32_items),
                         "v3.1" to context.resources.getStringArray(R.array.changelog_v31_items),
                         "v3.0" to context.resources.getStringArray(R.array.changelog_v30_items),
                         "v2.5" to context.resources.getStringArray(R.array.changelog_v25_items),
-                        "v2.4" to context.resources.getStringArray(R.array.changelog_v24_items),
-                        "v2.3" to context.resources.getStringArray(R.array.changelog_v23_items)
+                        "v2.4" to context.resources.getStringArray(R.array.changelog_v24_items)
                     )
                 }
                 Column(

@@ -1,11 +1,9 @@
 package com.changakira.daylit.ui.games
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -34,7 +32,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -70,6 +67,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.exifinterface.media.ExifInterface
 import com.changakira.daylit.R
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.repository.PhotoRepository
@@ -89,27 +88,79 @@ import kotlin.math.min
 import kotlin.random.Random
 
 /**
- * 纯函数华容道滑块拼图引擎（保证 100% 可解且初始不处于已完成状态）。
- * 约定：0..N-2 表示对应切片，N-1 表示空格。
+ * 拼图玩法：
+ * - [SWAP] 普通拼图（无空格，点选任意两块直接互换位置，轻松休闲）
+ * - [SLIDING] 华容道滑块（右下角留空，点选相邻拼块滑入空位，更具挑战）
  */
-object SlidingPuzzleEngine {
+enum class PuzzleMode {
+    SWAP,
+    SLIDING
+}
 
-    fun solvedBoard(gridSize: Int): List<Int> {
-        require(gridSize >= 2) { "gridSize must be >= 2" }
-        return List(gridSize * gridSize) { it }
-    }
+/**
+ * 普通拼图（自由互换）纯引擎：完整显示全部拼块，任意两块互换，保证初始未完成。
+ */
+object SwapPuzzleEngine {
 
     fun isSolved(board: List<Int>): Boolean {
+        if (board.isEmpty()) return false
         for (i in board.indices) {
             if (board[i] != i) return false
         }
-        return board.isNotEmpty()
+        return true
+    }
+
+    fun swapTiles(board: List<Int>, firstIndex: Int, secondIndex: Int): List<Int>? {
+        if (firstIndex !in board.indices || secondIndex !in board.indices) return null
+        if (firstIndex == secondIndex) return null
+        val next = board.toMutableList()
+        val tmp = next[firstIndex]
+        next[firstIndex] = next[secondIndex]
+        next[secondIndex] = tmp
+        return next
+    }
+
+    fun createShuffledBoard(gridSize: Int, random: Random = Random.Default): List<Int> {
+        val total = gridSize * gridSize
+        if (total <= 1) return List(total.coerceAtLeast(0)) { it }
+        val board = MutableList(total) { it }
+        for (attempt in 0 until 8) {
+            for (i in total - 1 downTo 1) {
+                val j = random.nextInt(i + 1)
+                val tmp = board[i]
+                board[i] = board[j]
+                board[j] = tmp
+            }
+            val misplaced = board.indices.count { board[it] != it }
+            if (!isSolved(board) && misplaced >= (total + 1) / 2) {
+                return board.toList()
+            }
+        }
+        if (isSolved(board)) {
+            val tmp = board[0]
+            board[0] = board[total - 1]
+            board[total - 1] = tmp
+        }
+        return board.toList()
+    }
+}
+
+/**
+ * 华容道滑块拼图纯引擎（无 Android 依赖，便于单元测试验证可解性不变量）。
+ */
+object SlidingPuzzleEngine {
+
+    fun isSolved(board: List<Int>): Boolean {
+        if (board.isEmpty()) return false
+        for (i in board.indices) {
+            if (board[i] != i) return false
+        }
+        return true
     }
 
     fun canMove(board: List<Int>, gridSize: Int, index: Int): Boolean {
-        val total = gridSize * gridSize
-        if (board.size != total || index !in 0 until total) return false
-        val blankValue = total - 1
+        if (index !in board.indices) return false
+        val blankValue = gridSize * gridSize - 1
         val blankIndex = board.indexOf(blankValue)
         if (blankIndex < 0 || blankIndex == index) return false
         val r1 = index / gridSize
@@ -139,7 +190,6 @@ object SlidingPuzzleEngine {
         var blankIndex = blankValue
         var lastBlankIndex = -1
         val steps = if (gridSize <= 3) 96 else 180
-
         repeat(steps) {
             val r = blankIndex / gridSize
             val c = blankIndex % gridSize
@@ -156,9 +206,7 @@ object SlidingPuzzleEngine {
             lastBlankIndex = blankIndex
             blankIndex = pick
         }
-
         if (isSolved(board)) {
-            // 极低概率回到完成态时，做两步合法移动保证未完成
             val swap1 = blankIndex - 1
             if (swap1 >= 0 && swap1 / gridSize == blankIndex / gridSize) {
                 board[blankIndex] = board[swap1]
@@ -188,7 +236,6 @@ object SlidingPuzzleEngine {
         } else {
             val blankIndex = board.indexOf(blankValue)
             val blankRowFromBottom = gridSize - (blankIndex / gridSize)
-            // 完成态空格在最后一行（fromBottom = 1, 奇数），逆序数 = 0（偶数）-> (inversions + blankRowFromBottom) 为奇数
             (inversions + blankRowFromBottom) % 2 == 1
         }
     }
@@ -201,7 +248,6 @@ private data class PuzzleArtwork(
 )
 
 class PuzzleGameActivity : ComponentActivity() {
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -228,17 +274,24 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
     var likedPhotos by remember { mutableStateOf<List<PhotoInfo>>(emptyList()) }
     var isLoadingLikes by remember { mutableStateOf(true) }
     var currentPhotoIndex by remember { mutableIntStateOf(0) }
+    var puzzleMode by remember { mutableStateOf(PuzzleMode.SWAP) }
     var gridSize by remember { mutableIntStateOf(3) }
     var roundToken by remember { mutableIntStateOf(0) }
 
     var artwork by remember { mutableStateOf<PuzzleArtwork?>(null) }
     var isDecodingArtwork by remember { mutableStateOf(false) }
     var board by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var selectedSwapIndex by remember { mutableStateOf<Int?>(null) }
     var moves by remember { mutableIntStateOf(0) }
     var elapsedSec by remember { mutableIntStateOf(0) }
     var showPreview by remember { mutableStateOf(false) }
 
-    val isSolved = remember(board) { board.isNotEmpty() && SlidingPuzzleEngine.isSolved(board) }
+    val isSolved = remember(board, puzzleMode) {
+        board.isNotEmpty() && when (puzzleMode) {
+            PuzzleMode.SWAP -> SwapPuzzleEngine.isSolved(board)
+            PuzzleMode.SLIDING -> SlidingPuzzleEngine.isSolved(board)
+        }
+    }
 
     // 仅从「喜欢」相册读取图片（自动过滤视频）
     LaunchedEffect(Unit) {
@@ -255,25 +308,34 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
 
     val activePhoto = likedPhotos.getOrNull(currentPhotoIndex)
 
-    LaunchedEffect(activePhoto?.uri, gridSize, roundToken) {
+    LaunchedEffect(activePhoto?.uri, gridSize, puzzleMode, roundToken) {
         val photo = activePhoto ?: run {
             artwork = null
             board = emptyList()
+            selectedSwapIndex = null
             return@LaunchedEffect
         }
         isDecodingArtwork = true
         showPreview = false
+        selectedSwapIndex = null
         val decoded = withContext(Dispatchers.IO) {
             decodeAndSlicePhoto(context, photo, gridSize)
         }
         artwork = decoded
-        board = if (decoded != null) SlidingPuzzleEngine.createSolvableBoard(gridSize) else emptyList()
+        board = if (decoded != null) {
+            when (puzzleMode) {
+                PuzzleMode.SWAP -> SwapPuzzleEngine.createShuffledBoard(gridSize)
+                PuzzleMode.SLIDING -> SlidingPuzzleEngine.createSolvableBoard(gridSize)
+            }
+        } else {
+            emptyList()
+        }
         moves = 0
         elapsedSec = 0
         isDecodingArtwork = false
     }
 
-    LaunchedEffect(artwork, isSolved, roundToken) {
+    LaunchedEffect(artwork, isSolved, roundToken, puzzleMode, gridSize) {
         if (artwork == null || isSolved) return@LaunchedEffect
         while (!isSolved) {
             delay(1000L)
@@ -317,7 +379,7 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (isLoadingLikes) {
                 Box(
@@ -338,7 +400,7 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.game_puzzle_empty_title),
@@ -350,7 +412,8 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
                             text = stringResource(R.string.game_puzzle_empty_body),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
+                            textAlign = TextAlign.Center,
+                            lineHeight = 20.sp
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Button(
@@ -365,53 +428,72 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
                         }
                     }
                 }
-                Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier.weight(1.2f))
                 return@Column
             }
 
-            // 难度切换 + 步数/计时
+            // 顶部玩法切换（普通拼图 / 华容道）与网格尺寸（3×3 / 4×4）
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PuzzleOptionChip(
+                        label = stringResource(R.string.game_puzzle_mode_swap),
+                        selected = puzzleMode == PuzzleMode.SWAP,
+                        onClick = {
+                            if (puzzleMode != PuzzleMode.SWAP) {
+                                puzzleMode = PuzzleMode.SWAP
+                                roundToken++
+                            }
+                        }
+                    )
+                    PuzzleOptionChip(
+                        label = stringResource(R.string.game_puzzle_mode_sliding),
+                        selected = puzzleMode == PuzzleMode.SLIDING,
+                        onClick = {
+                            if (puzzleMode != PuzzleMode.SLIDING) {
+                                puzzleMode = PuzzleMode.SLIDING
+                                roundToken++
+                            }
+                        }
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(3, 4).forEach { size ->
-                        val selected = gridSize == size
-                        Surface(
+                        PuzzleOptionChip(
+                            label = "${size}×${size}",
+                            selected = gridSize == size,
                             onClick = {
                                 if (gridSize != size) {
                                     gridSize = size
                                     roundToken++
                                 }
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                            )
-                        ) {
-                            Text(
-                                text = "${size}×${size}",
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
+                            }
+                        )
                     }
                 }
+            }
 
+            // 玩法提示与步数计时
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(
+                        if (puzzleMode == PuzzleMode.SWAP) R.string.game_puzzle_hint_swap
+                        else R.string.game_puzzle_hint_sliding
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
                 val mm = elapsedSec / 60
                 val ss = elapsedSec % 60
                 Text(
@@ -465,12 +547,14 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
                                     for (col in 0 until gridSize) {
                                         val idx = row * gridSize + col
                                         val tileId = board.getOrNull(idx) ?: blankValue
-                                        val isBlank = tileId == blankValue
+                                        val isBlank = puzzleMode == PuzzleMode.SLIDING && tileId == blankValue
+                                        val isSelectedSwap = puzzleMode == PuzzleMode.SWAP && selectedSwapIndex == idx
+                                        val tileShape = RoundedCornerShape(6.dp)
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .fillMaxSize()
-                                                .clip(RoundedCornerShape(6.dp))
+                                                .clip(tileShape)
                                                 .background(
                                                     if (isBlank) {
                                                         MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
@@ -482,15 +566,35 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
                                                     if (!isBlank) {
                                                         Modifier
                                                             .border(
-                                                                0.5.dp,
-                                                                Color.White.copy(alpha = 0.28f),
-                                                                RoundedCornerShape(6.dp)
+                                                                width = if (isSelectedSwap) 2.5.dp else 0.5.dp,
+                                                                color = if (isSelectedSwap) {
+                                                                    MaterialTheme.colorScheme.primary
+                                                                } else {
+                                                                    Color.White.copy(alpha = 0.28f)
+                                                                },
+                                                                shape = tileShape
                                                             )
                                                             .clickable {
-                                                                val moved = SlidingPuzzleEngine.moveTile(board, gridSize, idx)
-                                                                if (moved != null) {
-                                                                    board = moved
-                                                                    moves++
+                                                                if (puzzleMode == PuzzleMode.SWAP) {
+                                                                    val picked = selectedSwapIndex
+                                                                    if (picked == null) {
+                                                                        selectedSwapIndex = idx
+                                                                    } else if (picked == idx) {
+                                                                        selectedSwapIndex = null
+                                                                    } else {
+                                                                        val swapped = SwapPuzzleEngine.swapTiles(board, picked, idx)
+                                                                        if (swapped != null) {
+                                                                            board = swapped
+                                                                            moves++
+                                                                        }
+                                                                        selectedSwapIndex = null
+                                                                    }
+                                                                } else {
+                                                                    val moved = SlidingPuzzleEngine.moveTile(board, gridSize, idx)
+                                                                    if (moved != null) {
+                                                                        board = moved
+                                                                        moves++
+                                                                    }
                                                                 }
                                                             }
                                                     } else {
@@ -513,6 +617,15 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
                                                             .fillMaxSize()
                                                             .background(
                                                                 MaterialTheme.colorScheme.primary.copy(alpha = veilAlpha)
+                                                            )
+                                                    )
+                                                }
+                                                if (isSelectedSwap) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(
+                                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
                                                             )
                                                     )
                                                 }
@@ -610,6 +723,41 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PuzzleOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        border = BorderStroke(
+            0.8.dp,
+            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        )
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = 1
+        )
     }
 }
 

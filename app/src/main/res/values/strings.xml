@@ -25,10 +25,15 @@
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
+        <item>针对荣耀 MagicOS 控制中心磁贴 5 秒延迟日志，将磁贴切换为标准主动模式（ACTIVE_TILE）以规避面板反复解绑引发的 5 秒重连超时，补充生命周期时间戳诊断日志并优化透明中转页退场时机</item>
+        <item>《见光拼图》新增「普通拼图」模式（默认开启，完整显示全部拼块、点选任意两块直接互换，支持 3×3 / 4×4），并与原有「华容道」模式一键切换</item>
+        <item>设置页紧凑分组：将「模式 / 相册设置 / 增量相册设置」合并为同一分组节，将「两个旋钮 / 延迟处理 / 免打扰时段」合并为同一分组节，消除同节内部留空</item>
+    </string-array>
+    <string-array name="changelog_v33_items">
         <item>全面支持相册视频：视频现已完整加入亮屏整理、增量整理、延迟处理、移动删除与内置播放器原生预览流程</item>
         <item>新增防误删「上锁」保护：支持在弹窗页、大图查看页、单个相册多选与全部相册长按上锁；全部相册长按同时新增重命名与删除整册</item>
         <item>首页最底部新增两个彩蛋小游戏卡片：《见光拼图》（仅使用喜欢相册图片）与《光尘捕手》；更新说明升级为倒序展示最近 7 次历史更新</item>
-        <item>设置页重构排序与精简文案（新增感叹号说明、延迟处理单行化与「添加快捷方式教程」二级页），并恢复磁贴极简同步唤起链路以修复荣耀 MagicOS 卡顿</item>
+        <item>设置页重构排序与精简文案（新增感叹号说明、延迟处理单行化与「添加快捷方式教程」二级页）</item>
     </string-array>
     <string-array name="changelog_v32_items">
         <item>弹窗页新增「长按极速连翻」：长按保留或删除键即可高速连续翻页批量标记</item>
@@ -363,7 +368,7 @@
     <string name="shortcut_guide_copy">复制</string>
     <string name="shortcut_guide_builtin_title">内置快捷方式</string>
     <string name="shortcut_guide_tile_title">下拉控制中心快捷磁贴</string>
-    <string name="shortcut_guide_tile_body">下拉系统控制中心 → 点击编辑按钮 → 将「立即整理」磁贴拖入常用面板，随时一点即可开始整理。</string>
+    <string name="shortcut_guide_tile_body">下拉系统控制中心 → 点击编辑按钮 → 将「立即整理」磁贴拖入常用面板，随时一点即可开始整理。\n若在荣耀 MagicOS 上升级后偶发磁贴响应慢，建议移除并重新添加磁贴，并在「设置 → 应用启动管理 → 见光」关闭自动管理、手动允许自启动/关联启动/后台活动。</string>
     <string name="shortcut_guide_launcher_title">桌面图标长按快捷方式</string>
     <string name="shortcut_guide_launcher_body">在桌面长按「见光」图标即可弹出「立即整理」菜单，可按住该项直接拖到桌面成为独立快捷图标。</string>
     <string name="shortcut_guide_notif_title">常驻通知栏快捷按钮</string>
@@ -394,6 +399,10 @@
     <string name="game_puzzle_empty_title">喜欢相册还是空的</string>
     <string name="game_puzzle_empty_body">先去给几张喜欢的照片点颗小红心吧，见光拼图只会选用你「喜欢」相册里的照片。</string>
     <string name="game_puzzle_go_gallery">去相册逛逛</string>
+    <string name="game_puzzle_mode_swap">普通拼图</string>
+    <string name="game_puzzle_mode_sliding">华容道</string>
+    <string name="game_puzzle_hint_swap">点选任意两块即可互换位置</string>
+    <string name="game_puzzle_hint_sliding">点选空位旁的拼块滑入空位</string>
     <string name="game_puzzle_stats">步数 %1$d · %2$s</string>
     <string name="game_puzzle_solved_title">已见光 · 拼图完成</string>
     <string name="game_puzzle_preview">原图</string>

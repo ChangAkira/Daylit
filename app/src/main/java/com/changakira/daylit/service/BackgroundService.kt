@@ -121,6 +121,7 @@ class BackgroundService : Service() {
         registerScreenReceiver()
         registerMediaObserver()
         SessionPreloader.prepareAsync(this, forceSync = true)
+        QuickSortTileService.requestSync(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

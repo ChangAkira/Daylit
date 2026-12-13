@@ -366,8 +366,10 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // ① 模式：可折叠单选列表放在最开始（两个旋钮上方）
+            // ① 模式 + 相册设置 + 增量相册设置（同一分组节，中间用细分割线无留空衔接）
             item {
+                var showAlbumInfoDialog by remember { mutableStateOf(false) }
+                var showIncrementalInfoDialog by remember { mutableStateOf(false) }
                 val modeArrowRotation by animateFloatAsState(
                     targetValue = if (modeExpanded) 180f else 0f,
                     animationSpec = tween(220, easing = FastOutSlowInEasing),
@@ -478,14 +480,7 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
-            }
-
-            // ② 相册设置与增量相册设置（紧跟模式下方，带感叹号说明）
-            item {
-                var showAlbumInfoDialog by remember { mutableStateOf(false) }
-                var showIncrementalInfoDialog by remember { mutableStateOf(false) }
-                PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
+                    SectionDivider()
                     SettingRow(
                         label = stringResource(R.string.settings_album),
                         labelExtra = {
@@ -566,11 +561,14 @@ fun SettingsScreen(
                 }
             }
 
-            // ③ 两个旋钮并排
+            // ② 两个旋钮 + 延迟处理 + 免打扰时段（同一分组节，中间用细分割线无留空衔接）
             item {
-                PaletteCard(contentPadding = PaddingValues(horizontal = 2.dp, vertical = 14.dp)) {
+                var showDndInfoDialog by remember { mutableStateOf(false) }
+                PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         DetentDial(
@@ -594,14 +592,11 @@ fun SettingsScreen(
                             }
                         )
                     }
-                }
-            }
-
-            // ④ 延迟处理（紧跟两个旋钮下方，单行排布）
-            item {
-                PaletteCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+                    SectionDivider()
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -658,13 +653,7 @@ fun SettingsScreen(
                             )
                         }
                     }
-                }
-            }
-
-            // ⑤ 免打扰时段（紧跟延迟处理下方，说明文字收进感叹号中）
-            item {
-                var showDndInfoDialog by remember { mutableStateOf(false) }
-                PaletteCard {
+                    SectionDivider()
                     SettingRow(
                         label = stringResource(R.string.dnd_title),
                         labelExtra = {

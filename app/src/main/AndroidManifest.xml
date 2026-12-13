@@ -172,13 +172,16 @@
             </intent-filter>
         </activity>
 
-        <!-- 下拉控制中心快捷磁贴：一键立刻开启整理 -->
+        <!-- 下拉控制中心快捷磁贴：一键立刻开启整理（主动模式，避免下拉面板反复被动绑定/解绑引发荣耀 MagicOS 5 秒重连超时） -->
         <service
             android:name=".service.QuickSortTileService"
             android:exported="true"
             android:icon="@drawable/ic_tile_daylit"
             android:label="@string/quick_sort_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
