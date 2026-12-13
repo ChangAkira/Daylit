@@ -25,9 +25,40 @@
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
-        <item>弹窗页新增「长按极速连翻」：长按保留或删除键即可高速连续翻页批量标记，轻松应对数百张增量照片</item>
-        <item>全端相册搜索新增拼音/英文首字母匹配；重做延迟处理简洁逆时针旋转动效，并将「加入附近」默认调整为 4 张</item>
-        <item>修复荣耀等系统下拉控制中心磁贴卡顿很久才弹窗的问题，并将设置「模式」改为折叠项、首页自启动提示等宽对齐</item>
+        <item>全面支持相册视频：视频现已完整加入亮屏整理、增量整理、延迟处理、移动删除与内置播放器原生预览流程</item>
+        <item>新增防误删「上锁」保护：支持在弹窗页、大图查看页、单个相册多选与全部相册长按上锁；全部相册长按同时新增重命名与删除整册</item>
+        <item>首页最底部新增两个彩蛋小游戏卡片：《见光拼图》（仅使用喜欢相册图片）与《光尘捕手》；更新说明升级为倒序展示最近 7 次历史更新</item>
+        <item>设置页重构排序与精简文案（新增感叹号说明、延迟处理单行化与「添加快捷方式教程」二级页），并恢复磁贴极简同步唤起链路以修复荣耀 MagicOS 卡顿</item>
+    </string-array>
+    <string-array name="changelog_v32_items">
+        <item>弹窗页新增「长按极速连翻」：长按保留或删除键即可高速连续翻页批量标记</item>
+        <item>全端相册搜索新增首字母匹配；重做延迟处理简洁逆时针旋转动效，「加入附近」默认改为 4 张</item>
+        <item>设置「模式」改为折叠项，全量增量自动标注，首页自启动提示等宽对齐</item>
+    </string-array>
+    <string-array name="changelog_v31_items">
+        <item>新增「延迟处理（时钟倒流）」功能，支持自定义稍后重新整理时间间隔</item>
+        <item>设置页顶部新增整理模式切换，首页实时展示当前模式，合并整理相册与增量相册并双标记区分</item>
+        <item>移除喜欢与取消喜欢时的 Toast 提示，保持更安静轻盈的交互反馈</item>
+    </string-array>
+    <string-array name="changelog_v30_items">
+        <item>新增「增量模式」，实时监听新拍/新保存照片并优先推送整理</item>
+        <item>全部相册页支持新建相册；修复立即整理弹窗闪现即消失的问题</item>
+        <item>恢复弹窗「移动到」页面的半透明视觉质感</item>
+    </string-array>
+    <string-array name="changelog_v25_items">
+        <item>新增特殊「喜欢」相册与全端快捷收藏，支持相册重命名、自定义封面与多种排序</item>
+        <item>弹窗页新增分享按钮，照片信息页支持「设置为壁纸」，网格缩略图改为有序错峰淡入</item>
+        <item>修复相册长按单张松手退出多选及「移动到」浮层叉号重影问题</item>
+    </string-array>
+    <string-array name="changelog_v24_items">
+        <item>新增随时主动唤起整理（控制中心磁贴、桌面长按快捷方式、通知按钮与标准公开 Intent）</item>
+        <item>新增可选「液态玻璃」质感与三种无震动删除动效（见光成尘 / 褪色沉降 / 折收吸入）</item>
+        <item>重构设置页视觉分组，消除弹窗下拉收起顿挫感，修复权限校验闪退</item>
+    </string-array>
+    <string-array name="changelog_v23_items">
+        <item>首页新增「相册」入口，支持长按滑动区间快速多选与滚动位置记忆</item>
+        <item>修复单图删除后未及时释放与缓存同步问题，精简内置查看器顶部栏</item>
+        <item>统一全应用搜索框与首页卡片按钮尺寸，里程碑喜报调整为每 50 张触发</item>
     </string-array>
 
     <string name="settings_title">设置</string>
@@ -243,7 +274,7 @@
     <string name="settings_incremental_scope_all_desc">监听设备上所有相册新保存的照片</string>
     <string name="settings_incremental_scope_selected">仅指定相册</string>
     <string name="settings_incremental_scope_selected_desc">仅监听单独指定的相册，与整理相册互不影响</string>
-    <string name="settings_incremental_albums">增量相册</string>
+    <string name="settings_incremental_albums">增量相册设置</string>
     <string name="settings_incremental_albums_title">选择增量相册</string>
     <string name="main_running_with_mode">运行中 · %1$s · 每次 %2$d 张</string>
     <string name="main_running_mode_only">运行中 · %1$s</string>
@@ -269,7 +300,7 @@
     <string name="defer_picker_title">选择延迟时长</string>
     <string name="defer_group_rounds">按整理轮数</string>
     <string name="defer_group_days">按天数</string>
-    <string name="defer_group_joke">随缘选项（声明：不保证可靠性）</string>
+    <string name="defer_group_joke">其他（不保证可靠性）</string>
     <string name="defer_opt_r1">1 轮</string>
     <string name="defer_opt_r3">3 轮</string>
     <string name="defer_opt_r5">5 轮</string>
@@ -294,4 +325,92 @@
     <string name="settings_incremental_albums_all_mode">当前使用全量模式</string>
     <string name="float_rapid_keep_count">连按保留 · 已标记 %1$d 张</string>
     <string name="float_rapid_delete_count">连按删除 · 已标记 %1$d 张</string>
+
+    <!-- v3.3 防误删上锁、视频支持、设置说明、快捷方式教程与彩蛋小游戏 -->
+    <string name="lock_action_lock">上锁保护</string>
+    <string name="lock_action_unlock">取消上锁</string>
+    <string name="lock_photo_on">已上锁保护，防止误删</string>
+    <string name="lock_photo_off">已取消上锁</string>
+    <string name="lock_photo_album_locked">所属相册「%1$s」已整册上锁，请先在全部相册取消相册锁</string>
+    <string name="lock_batch_on">已上锁 %1$d 项</string>
+    <string name="lock_batch_off">已取消 %1$d 项上锁</string>
+    <string name="lock_album_on">已为相册「%1$s」开启整册上锁保护</string>
+    <string name="lock_album_off">已取消相册「%1$s」上锁</string>
+    <string name="lock_delete_blocked_single">该内容已上锁保护，无法删除</string>
+    <string name="lock_delete_blocked_all">所选内容均已上锁保护，无法删除</string>
+    <string name="lock_delete_skipped_batch">已自动跳过 %1$d 项已上锁内容</string>
+    <string name="lock_album_delete_blocked">该相册已上锁保护，无法删除</string>
+    <string name="lock_album_has_locked_items">该相册内的内容均已单独上锁，无法删除</string>
+
+    <string name="gallery_info_duration">视频时长</string>
+    <string name="gallery_album_menu_lock">上锁保护相册</string>
+    <string name="gallery_album_menu_unlock">取消相册上锁</string>
+    <string name="gallery_album_menu_delete">删除整个相册</string>
+    <string name="gallery_delete_album_title">删除整个相册？</string>
+    <string name="gallery_delete_album_message">将删除「%1$s」内全部未上锁的照片与视频（共 %2$d 项），此操作不可恢复。</string>
+    <string name="gallery_delete_album_done">已删除相册「%1$s」</string>
+
+    <string name="settings_album_info_title">相册设置</string>
+    <string name="settings_album_info_body">慢慢整理选中相册里的旧照片</string>
+    <string name="settings_incremental_albums_info_title">增量相册设置</string>
+    <string name="settings_incremental_albums_info_body">尽快整理选中相册里的新增照片</string>
+    <string name="settings_defer_suffix_short">后处理</string>
+    <string name="dnd_info_title">免打扰时段</string>
+    <string name="settings_shortcut_guide">添加快捷方式教程</string>
+
+    <string name="shortcut_guide_title">添加快捷方式教程</string>
+    <string name="shortcut_guide_copied">已复制到剪贴板</string>
+    <string name="shortcut_guide_copy">复制</string>
+    <string name="shortcut_guide_builtin_title">内置快捷方式</string>
+    <string name="shortcut_guide_tile_title">下拉控制中心快捷磁贴</string>
+    <string name="shortcut_guide_tile_body">下拉系统控制中心 → 点击编辑按钮 → 将「立即整理」磁贴拖入常用面板，随时一点即可开始整理。</string>
+    <string name="shortcut_guide_launcher_title">桌面图标长按快捷方式</string>
+    <string name="shortcut_guide_launcher_body">在桌面长按「见光」图标即可弹出「立即整理」菜单，可按住该项直接拖到桌面成为独立快捷图标。</string>
+    <string name="shortcut_guide_notif_title">常驻通知栏快捷按钮</string>
+    <string name="shortcut_guide_notif_body">开启服务后，展开常驻运行通知即可直接点击「立即整理」按钮唤起整理弹窗。</string>
+
+    <string name="shortcut_guide_api_title">标准公开快捷接口</string>
+    <string name="shortcut_guide_api_intro">见光已暴露标准 Android Intent Action，可接入各大系统快捷指令、自动化工具或实体按键：</string>
+    <string name="shortcut_guide_action_label">Intent Action</string>
+    <string name="shortcut_guide_component_label">组件名（Component）</string>
+    <string name="shortcut_guide_adb_label">ADB 调试命令</string>
+
+    <string name="shortcut_guide_oem_title">常见系统添加教程</string>
+    <string name="shortcut_guide_oem_honor_title">荣耀 MagicOS / 华为 HarmonyOS</string>
+    <string name="shortcut_guide_oem_honor_body">桌面长按应用图标拖出「立即整理」快捷方式；或在控制中心编辑面板添加「立即整理」磁贴；也可配合 YOYO 建议 / 智慧生活场景调用「打开应用快捷方式」。</string>
+    <string name="shortcut_guide_oem_xiaomi_title">小米澎湃 OS / MIUI</string>
+    <string name="shortcut_guide_oem_xiaomi_body">在「设置 → 更多设置 → 快捷手势（如轻敲背面 / 双击电源键）」或小爱捷径中绑定「打开应用快捷方式 → 见光 → 立即整理」，也可在控制中心添加磁贴。</string>
+    <string name="shortcut_guide_oem_oppo_title">OPPO ColorOS / 一加 / 真我</string>
+    <string name="shortcut_guide_oem_oppo_body">在小布指令中新建指令，添加动作「打开应用快捷方式 → 见光 → 立即整理」，或长按桌面图标直接添加到主屏幕。</string>
+    <string name="shortcut_guide_oem_vivo_title">vivo OriginOS / iQOO</string>
+    <string name="shortcut_guide_oem_vivo_body">在 Jovi 场景或原子组件中选择「应用快捷方式 → 见光 → 立即整理」，也可在控制中心直接添加快捷磁贴。</string>
+    <string name="shortcut_guide_oem_samsung_title">三星 One UI</string>
+    <string name="shortcut_guide_oem_samsung_body">在「模式与日常程序（Modes &amp; Routines）」或侧屏面板中添加应用快捷方式，也可搭配 Good Lock（RegiStar）绑定背面轻敲触发。</string>
+    <string name="shortcut_guide_oem_tasker_title">Tasker / MacroDroid / 第三方自动化</string>
+    <string name="shortcut_guide_oem_tasker_body">新建「Send Intent / 启动 Activity」动作，填写上方 Intent Action（com.changakira.daylit.action.START_SESSION），Target 选择 Activity 即可触发。</string>
+
+    <string name="game_puzzle_title">见光拼图</string>
+    <string name="game_puzzle_card_sub">喜欢相册拼图</string>
+    <string name="game_puzzle_empty_title">喜欢相册还是空的</string>
+    <string name="game_puzzle_empty_body">先去给几张喜欢的照片点颗小红心吧，见光拼图只会选用你「喜欢」相册里的照片。</string>
+    <string name="game_puzzle_go_gallery">去相册逛逛</string>
+    <string name="game_puzzle_stats">步数 %1$d · %2$s</string>
+    <string name="game_puzzle_solved_title">已见光 · 拼图完成</string>
+    <string name="game_puzzle_preview">原图</string>
+    <string name="game_puzzle_hide_preview">返回</string>
+    <string name="game_puzzle_restart">重来</string>
+    <string name="game_puzzle_next">换一张</string>
+
+    <string name="game_dust_title">光尘捕手</string>
+    <string name="game_dust_card_sub">莫奈光尘休闲</string>
+    <string name="game_dust_mode_timed">45 秒局</string>
+    <string name="game_dust_mode_endless">无尽冥想</string>
+    <string name="game_dust_score_time">得分 %1$d · %2$ds</string>
+    <string name="game_dust_score_only">得分 %1$d</string>
+    <string name="game_dust_best">最高分 %1$d</string>
+    <string name="game_dust_finished_title">光尘收集完成</string>
+    <string name="game_dust_finished_summary">本局得分 %1$d，接住 %2$d 颗光尘</string>
+    <string name="game_dust_play_again">再来一局</string>
+    <string name="game_dust_hint">左右滑动底部折光板，接住飘落的莫奈光尘</string>
+
 </resources>

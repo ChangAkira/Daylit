@@ -159,10 +159,11 @@ object PhotoLocator {
             return false
         }
 
+        val isVideo = photoInfo.isVideo || uri.toString().contains("/video/", ignoreCase = true)
         val mimeType = runCatching { context.contentResolver.getType(uri) }
             .getOrNull()
-            ?.takeIf { it.startsWith("image/") }
-            ?: "image/*"
+            ?.takeIf { it.startsWith("image/") || it.startsWith("video/") }
+            ?: if (isVideo) "video/*" else "image/*"
 
         val albumContext = resolveAlbumContext(context, uri, photoInfo.bucketId)
         val mediaId = runCatching { ContentUris.parseId(uri) }.getOrNull()?.takeIf { it > 0L }

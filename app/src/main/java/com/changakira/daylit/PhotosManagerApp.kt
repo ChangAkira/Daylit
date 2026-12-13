@@ -6,6 +6,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
+import coil.decode.VideoFrameDecoder
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.ui.theme.ThemeState
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +25,7 @@ class PhotosManagerApp : Application(), ImageLoaderFactory {
                 } else {
                     add(GifDecoder.Factory())
                 }
+                add(VideoFrameDecoder.Factory())
             }
             .build()
     }

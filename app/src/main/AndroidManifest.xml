@@ -4,6 +4,7 @@
 
     <!-- 权限 -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" 
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" 
@@ -123,6 +124,26 @@
             android:name=".service.FloatingWindowService"
             android:enabled="true"
             android:exported="false" />
+
+        <activity
+            android:name=".ui.settings.ShortcutGuideActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.PHOTOSMANAGER" />
+
+        <activity
+            android:name=".ui.games.PuzzleGameActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.PHOTOSMANAGER" />
+
+        <activity
+            android:name=".ui.games.LightDustGameActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.PHOTOSMANAGER" />
 
         <!-- 唯一的常驻前台服务：保活 + 亮屏时拉起整理界面，通知栏只有它这一条 -->
         <service

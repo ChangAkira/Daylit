@@ -444,6 +444,11 @@ class BackgroundService : Service() {
                 true,
                 observer
             )
+            contentResolver.registerContentObserver(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
             mediaObserver = observer
         } catch (e: Exception) {
             android.util.Log.w("BackgroundService", "注册相册变化监听失败", e)

@@ -481,7 +481,92 @@ fun SettingsScreen(
                 }
             }
 
-            // ② 两个旋钮并排
+            // ② 相册设置与增量相册设置（紧跟模式下方，带感叹号说明）
+            item {
+                var showAlbumInfoDialog by remember { mutableStateOf(false) }
+                var showIncrementalInfoDialog by remember { mutableStateOf(false) }
+                PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
+                    SettingRow(
+                        label = stringResource(R.string.settings_album),
+                        labelExtra = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_warning),
+                                contentDescription = stringResource(R.string.settings_album_info_title),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(start = 2.dp)
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showAlbumInfoDialog = true }
+                                    .padding(4.dp)
+                            )
+                        },
+                        value = if (enabledAlbums.isEmpty()) stringResource(R.string.settings_album_none)
+                        else stringResource(R.string.settings_album_count, enabledAlbums.size),
+                        onClick = {
+                            context.startActivity(Intent(context, AlbumPickerActivity::class.java))
+                        }
+                    )
+                    SectionDivider()
+                    val usingAllIncrementalAlbums = sortingMode == SortingMode.INCREMENTAL_ALL ||
+                        (sortingMode == SortingMode.INCREMENTAL_ONLY &&
+                            incrementalOnlyScope == IncrementalScope.ALL_ALBUMS)
+                    SettingRow(
+                        label = stringResource(R.string.settings_incremental_albums),
+                        labelExtra = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_warning),
+                                contentDescription = stringResource(R.string.settings_incremental_albums_info_title),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(start = 2.dp)
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showIncrementalInfoDialog = true }
+                                    .padding(4.dp)
+                            )
+                        },
+                        value = when {
+                            usingAllIncrementalAlbums -> stringResource(R.string.settings_incremental_albums_all_mode)
+                            incrementalAlbums.isEmpty() -> stringResource(R.string.settings_album_none)
+                            else -> stringResource(R.string.settings_album_count, incrementalAlbums.size)
+                        },
+                        onClick = {
+                            context.startActivity(AlbumPickerActivity.createIncrementalIntent(context))
+                        }
+                    )
+                }
+                if (showAlbumInfoDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showAlbumInfoDialog = false },
+                        title = { Text(stringResource(R.string.settings_album_info_title)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.settings_album_info_body),
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp
+                            )
+                        },
+                        confirmButton = {}
+                    )
+                }
+                if (showIncrementalInfoDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showIncrementalInfoDialog = false },
+                        title = { Text(stringResource(R.string.settings_incremental_albums_info_title)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.settings_incremental_albums_info_body),
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp
+                            )
+                        },
+                        confirmButton = {}
+                    )
+                }
+            }
+
+            // ③ 两个旋钮并排
             item {
                 PaletteCard(contentPadding = PaddingValues(horizontal = 2.dp, vertical = 14.dp)) {
                     Row(
@@ -512,10 +597,14 @@ fun SettingsScreen(
                 }
             }
 
-            // ③ 延迟处理（放在两个旋钮下方）：过 [选择框] 后再处理这张
+            // ④ 延迟处理（紧跟两个旋钮下方，单行排布）
             item {
-                PaletteCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                PaletteCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         Text(
                             text = stringResource(R.string.settings_defer_title),
                             style = MaterialTheme.typography.titleSmall,
@@ -523,9 +612,8 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = stringResource(R.string.settings_defer_prefix),
@@ -545,9 +633,9 @@ fun SettingsScreen(
                                 )
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Text(
                                         text = stringResource(deferOptionLabelRes(deferOption)),
@@ -564,109 +652,34 @@ fun SettingsScreen(
                                 }
                             }
                             Text(
-                                text = stringResource(R.string.settings_defer_suffix),
+                                text = stringResource(R.string.settings_defer_suffix_short),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (deferOption.isJokeOption) {
-                            Text(
-                                text = stringResource(R.string.defer_joke_disclaimer_inline),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-                            )
-                        }
                     }
                 }
             }
 
-            // ④ 权限组：权限授予（上方）+ 无感删除（下方），样式完全对齐
+            // ⑤ 免打扰时段（紧跟延迟处理下方，说明文字收进感叹号中）
             item {
-                var showCostDialog by remember { mutableStateOf(false) }
-                PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
-                    SettingRow(
-                        label = stringResource(R.string.settings_permissions),
-                        value = stringResource(
-                            if (corePermissionsGranted) R.string.settings_perms_granted
-                            else R.string.settings_perms_missing
-                        ),
-                        onClick = onRequestCorePermissions
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        SectionDivider()
-                        SettingRow(
-                            label = stringResource(R.string.settings_all_files),
-                            labelExtra = {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_warning),
-                                    contentDescription = stringResource(R.string.settings_all_files_warn),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .padding(start = 2.dp)
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .clickable { showCostDialog = true }
-                                        .padding(4.dp)
-                                )
-                            },
-                            value = stringResource(
-                                if (allFilesGranted) R.string.settings_all_files_on
-                                else R.string.settings_all_files_off
-                            ),
-                            onClick = { PermissionHelper.openAllFilesAccess(context) }
-                        )
-                    }
-                }
-                if (showCostDialog) {
-                    AlertDialog(
-                        onDismissRequest = { showCostDialog = false },
-                        title = { Text(stringResource(R.string.settings_all_files_warn_title)) },
-                        text = {
-                            Text(
-                                text = stringResource(R.string.settings_all_files_warn_body),
-                                fontSize = 13.sp,
-                                lineHeight = 20.sp
-                            )
-                        },
-                        confirmButton = {}
-                    )
-                }
-            }
-
-            // ⑤ 相册选择与增量相册选择（放在权限部分下方，合并在一组）
-            item {
-                PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
-                    SettingRow(
-                        label = stringResource(R.string.settings_album),
-                        value = if (enabledAlbums.isEmpty()) stringResource(R.string.settings_album_none)
-                        else stringResource(R.string.settings_album_count, enabledAlbums.size),
-                        onClick = {
-                            context.startActivity(Intent(context, AlbumPickerActivity::class.java))
-                        }
-                    )
-                    SectionDivider()
-                    val usingAllIncrementalAlbums = sortingMode == SortingMode.INCREMENTAL_ALL ||
-                        (sortingMode == SortingMode.INCREMENTAL_ONLY &&
-                            incrementalOnlyScope == IncrementalScope.ALL_ALBUMS)
-                    SettingRow(
-                        label = stringResource(R.string.settings_incremental_albums),
-                        value = when {
-                            usingAllIncrementalAlbums -> stringResource(R.string.settings_incremental_albums_all_mode)
-                            incrementalAlbums.isEmpty() -> stringResource(R.string.settings_album_none)
-                            else -> stringResource(R.string.settings_album_count, incrementalAlbums.size)
-                        },
-                        onClick = {
-                            context.startActivity(AlbumPickerActivity.createIncrementalIntent(context))
-                        }
-                    )
-                }
-            }
-
-            // ⑥ 免打扰时段（移到主题上方）
-            item {
+                var showDndInfoDialog by remember { mutableStateOf(false) }
                 PaletteCard {
                     SettingRow(
                         label = stringResource(R.string.dnd_title),
+                        labelExtra = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_warning),
+                                contentDescription = stringResource(R.string.dnd_info_title),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(start = 2.dp)
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showDndInfoDialog = true }
+                                    .padding(4.dp)
+                            )
+                        },
                         trailing = {
                             Switch(
                                 checked = dndEnabled,
@@ -675,12 +688,6 @@ fun SettingsScreen(
                                 }
                             )
                         }
-                    )
-                    Text(
-                        text = stringResource(R.string.dnd_system_follow_note),
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     AnimatedVisibility(
                         visible = dndEnabled,
@@ -720,6 +727,20 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+                if (showDndInfoDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showDndInfoDialog = false },
+                        title = { Text(stringResource(R.string.dnd_info_title)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.dnd_system_follow_note),
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp
+                            )
+                        },
+                        confirmButton = {}
+                    )
                 }
             }
 
@@ -867,6 +888,59 @@ fun SettingsScreen(
                 }
             }
 
+            // ⑦ 权限组：权限授予（上方）+ 无感删除（下方），样式完全对齐
+            item {
+                var showCostDialog by remember { mutableStateOf(false) }
+                PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
+                    SettingRow(
+                        label = stringResource(R.string.settings_permissions),
+                        value = stringResource(
+                            if (corePermissionsGranted) R.string.settings_perms_granted
+                            else R.string.settings_perms_missing
+                        ),
+                        onClick = onRequestCorePermissions
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        SectionDivider()
+                        SettingRow(
+                            label = stringResource(R.string.settings_all_files),
+                            labelExtra = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_warning),
+                                    contentDescription = stringResource(R.string.settings_all_files_warn),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .padding(start = 2.dp)
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .clickable { showCostDialog = true }
+                                        .padding(4.dp)
+                                )
+                            },
+                            value = stringResource(
+                                if (allFilesGranted) R.string.settings_all_files_on
+                                else R.string.settings_all_files_off
+                            ),
+                            onClick = { PermissionHelper.openAllFilesAccess(context) }
+                        )
+                    }
+                }
+                if (showCostDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showCostDialog = false },
+                        title = { Text(stringResource(R.string.settings_all_files_warn_title)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.settings_all_files_warn_body),
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp
+                            )
+                        },
+                        confirmButton = {}
+                    )
+                }
+            }
+
             // ⑧ 其他次级入口
             item {
                 PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
@@ -877,6 +951,13 @@ fun SettingsScreen(
                                 Intent(context, OnboardingActivity::class.java)
                                     .putExtra(OnboardingActivity.EXTRA_FROM_SETTINGS, true)
                             )
+                        }
+                    )
+                    SectionDivider()
+                    SettingRow(
+                        label = stringResource(R.string.settings_shortcut_guide),
+                        onClick = {
+                            context.startActivity(Intent(context, ShortcutGuideActivity::class.java))
                         }
                     )
                     SectionDivider()
@@ -1300,25 +1381,25 @@ private fun DeferOptionPickerDialog(
                     }
                 }
 
-                // 分组 3：随缘搞笑选项（声明不保证可靠性）
+                // 分组 3：其他（不保证可靠性），两个并排排列
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(R.string.defer_group_joke),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.onSurfaceVariant
                     )
-                    DeferOption.jokeOptions.forEach { opt ->
-                        val descRes = if (opt == DeferOption.YEAR_1) {
-                            R.string.defer_opt_y1_desc
-                        } else {
-                            R.string.defer_opt_y5_desc
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DeferOption.jokeOptions.forEach { opt ->
+                            DeferOptionChip(
+                                label = stringResource(deferOptionLabelRes(opt)),
+                                selected = opt == selected,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onSelect(opt) }
+                            )
                         }
-                        DeleteEffectOptionRow(
-                            title = stringResource(deferOptionLabelRes(opt)),
-                            description = stringResource(descRes),
-                            selected = opt == selected,
-                            onClick = { onSelect(opt) }
-                        )
                     }
                 }
             }

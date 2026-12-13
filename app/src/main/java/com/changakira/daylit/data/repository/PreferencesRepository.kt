@@ -235,6 +235,16 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_DEFER_OPTION = stringPreferencesKey("defer_option")
         private val KEY_SESSION_ROUND_SEQ = longPreferencesKey("session_round_seq")
         private val KEY_DEFERRED_PHOTOS = stringPreferencesKey("deferred_photos_json")
+        private val KEY_LOCKED_PHOTO_URIS = stringSetPreferencesKey("locked_photo_uris")
+        private val KEY_LOCKED_ALBUMS = stringSetPreferencesKey("locked_albums")
+        private val KEY_LIGHT_DUST_BEST_SCORE = intPreferencesKey("light_dust_best_score")
+
+        fun isItemLocked(
+            uri: String,
+            albumName: String,
+            lockedUris: Set<String>,
+            lockedAlbums: Set<String>
+        ): Boolean = uri in lockedUris || (albumName.isNotBlank() && albumName in lockedAlbums)
 
         const val DEFAULT_PHOTOS_PER_SESSION = 5
         const val DEFAULT_NEARBY_PHOTOS_COUNT = 4
@@ -736,6 +746,10 @@ class PreferencesRepository(private val context: Context) {
             if (oldName in incFlagged) {
                 preferences[KEY_INCREMENTAL_FLAGGED_ALBUMS] = (incFlagged - oldName) + newName
             }
+            val lockedAlbums = preferences[KEY_LOCKED_ALBUMS] ?: emptySet()
+            if (oldName in lockedAlbums) {
+                preferences[KEY_LOCKED_ALBUMS] = (lockedAlbums - oldName) + newName
+            }
         }
     }
 
@@ -753,6 +767,19 @@ class PreferencesRepository(private val context: Context) {
                 .split(LINE_DELIMITER)
                 .filter { it.isNotBlank() }
             val updated = normalizeCreatedAlbumPaths(listOf(norm) + current)
+            preferences[KEY_CREATED_ALBUMS] = updated.joinToString(LINE_DELIMITER)
+        }
+    }
+
+    suspend fun removeCreatedAlbum(relativePath: String) {
+        val norm = PhotoRepository.normalizeRelativePath(relativePath)
+        if (norm.isBlank()) return
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_CREATED_ALBUMS].orEmpty()
+                .split(LINE_DELIMITER)
+                .filter { it.isNotBlank() }
+            val updated = normalizeCreatedAlbumPaths(current)
+                .filterNot { it.equals(norm, ignoreCase = true) }
             preferences[KEY_CREATED_ALBUMS] = updated.joinToString(LINE_DELIMITER)
         }
     }
@@ -957,6 +984,92 @@ class PreferencesRepository(private val context: Context) {
             val remaining = current.filterNot { it.uri in removeSet }
             if (remaining.size != current.size) {
                 preferences[KEY_DEFERRED_PHOTOS] = encodeDeferredRecords(remaining)
+            }
+        }
+    }
+
+    val lockedPhotoUris: Flow<Set<String>> = context.dataStore.data.map { preferences ->
+        preferences[KEY_LOCKED_PHOTO_URIS] ?: emptySet()
+    }
+
+    val lockedAlbums: Flow<Set<String>> = context.dataStore.data.map { preferences ->
+        preferences[KEY_LOCKED_ALBUMS] ?: emptySet()
+    }
+
+    suspend fun togglePhotoLock(uri: String): Boolean {
+        val clean = uri.trim()
+        if (clean.isEmpty()) return false
+        var nowLocked = false
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_LOCKED_PHOTO_URIS] ?: emptySet()
+            if (clean in current) {
+                preferences[KEY_LOCKED_PHOTO_URIS] = current - clean
+                nowLocked = false
+            } else {
+                preferences[KEY_LOCKED_PHOTO_URIS] = current + clean
+                nowLocked = true
+            }
+        }
+        return nowLocked
+    }
+
+    suspend fun setPhotosLocked(uris: Collection<String>, locked: Boolean) {
+        val cleaned = uris.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (cleaned.isEmpty()) return
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_LOCKED_PHOTO_URIS] ?: emptySet()
+            preferences[KEY_LOCKED_PHOTO_URIS] = if (locked) current + cleaned else current - cleaned
+        }
+    }
+
+    suspend fun removeLockedUris(uris: Collection<String>) {
+        if (uris.isEmpty()) return
+        val removeSet = uris.toSet()
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_LOCKED_PHOTO_URIS] ?: emptySet()
+            val updated = current - removeSet
+            if (updated.size != current.size) {
+                preferences[KEY_LOCKED_PHOTO_URIS] = updated
+            }
+        }
+    }
+
+    suspend fun toggleAlbumLock(albumName: String): Boolean {
+        val clean = albumName.trim()
+        if (clean.isEmpty()) return false
+        var nowLocked = false
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_LOCKED_ALBUMS] ?: emptySet()
+            if (clean in current) {
+                preferences[KEY_LOCKED_ALBUMS] = current - clean
+                nowLocked = false
+            } else {
+                preferences[KEY_LOCKED_ALBUMS] = current + clean
+                nowLocked = true
+            }
+        }
+        return nowLocked
+    }
+
+    suspend fun setAlbumLocked(albumName: String, locked: Boolean) {
+        val clean = albumName.trim()
+        if (clean.isEmpty()) return
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_LOCKED_ALBUMS] ?: emptySet()
+            preferences[KEY_LOCKED_ALBUMS] = if (locked) current + clean else current - clean
+        }
+    }
+
+    val lightDustBestScore: Flow<Int> = context.dataStore.data.map { preferences ->
+        preferences[KEY_LIGHT_DUST_BEST_SCORE] ?: 0
+    }
+
+    suspend fun updateLightDustBestScore(score: Int) {
+        if (score <= 0) return
+        context.dataStore.edit { preferences ->
+            val prev = preferences[KEY_LIGHT_DUST_BEST_SCORE] ?: 0
+            if (score > prev) {
+                preferences[KEY_LIGHT_DUST_BEST_SCORE] = score
             }
         }
     }

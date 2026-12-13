@@ -51,6 +51,16 @@ import com.changakira.daylit.service.FloatingWindowService
 import com.changakira.daylit.ui.components.LiquidGlass
 import com.changakira.daylit.ui.components.PaletteCard
 import com.changakira.daylit.ui.components.pressScale
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
+import com.changakira.daylit.ui.games.LightDustGameActivity
+import com.changakira.daylit.ui.games.PuzzleGameActivity
 import com.changakira.daylit.ui.gallery.GalleryBrowserActivity
 import com.changakira.daylit.ui.onboarding.OnboardingActivity
 import com.changakira.daylit.ui.settings.SettingsActivity
@@ -561,6 +571,31 @@ fun MainScreen(
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        // 首页最底部：两个小号并排方形带图彩蛋小游戏卡片
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
+        ) {
+            MiniGameSquareCard(
+                title = stringResource(R.string.game_puzzle_title),
+                subtitle = stringResource(R.string.game_puzzle_card_sub),
+                isPuzzle = true,
+                onClick = {
+                    context.startActivity(Intent(context, PuzzleGameActivity::class.java))
+                }
+            )
+            MiniGameSquareCard(
+                title = stringResource(R.string.game_dust_title),
+                subtitle = stringResource(R.string.game_dust_card_sub),
+                isPuzzle = false,
+                onClick = {
+                    context.startActivity(Intent(context, LightDustGameActivity::class.java))
+                }
+            )
+        }
     }
 
     if (showChangelogDialog) {
@@ -592,13 +627,58 @@ fun MainScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    whatsNewItems.forEach { line ->
-                        Text(
-                            text = line,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                val changelogReleases = remember(context) {
+                    listOf(
+                        "v3.3" to context.resources.getStringArray(R.array.home_whats_new_items),
+                        "v3.2" to context.resources.getStringArray(R.array.changelog_v32_items),
+                        "v3.1" to context.resources.getStringArray(R.array.changelog_v31_items),
+                        "v3.0" to context.resources.getStringArray(R.array.changelog_v30_items),
+                        "v2.5" to context.resources.getStringArray(R.array.changelog_v25_items),
+                        "v2.4" to context.resources.getStringArray(R.array.changelog_v24_items),
+                        "v2.3" to context.resources.getStringArray(R.array.changelog_v23_items)
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    changelogReleases.forEachIndexed { idx, (ver, items) ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (idx == 0) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                }
+                            ) {
+                                Text(
+                                    text = ver,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (idx == 0) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            items.forEach { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             },
@@ -757,5 +837,142 @@ private fun openBatteryOptimizationSettings(context: Context) {
         context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
     } catch (e: Exception) {
         android.util.Log.e("MainActivity", "打开电池优化设置失败", e)
+    }
+}
+
+@Composable
+private fun MiniGameSquareCard(
+    title: String,
+    subtitle: String,
+    isPuzzle: Boolean,
+    onClick: () -> Unit
+) {
+    val isDark = isSystemInDarkTheme()
+    val paletteColors = if (isDark) ThemeState.palette.cardDarkColors else ThemeState.palette.cardLightColors
+    val primary = MaterialTheme.colorScheme.primary
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val tertiary = MaterialTheme.colorScheme.tertiary
+
+    PaletteCard(
+        modifier = Modifier
+            .size(134.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        contentPadding = PaddingValues(10.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    val c0 = paletteColors.getOrElse(0) { primaryContainer }
+                    val c1 = paletteColors.getOrElse(1) { primary.copy(alpha = 0.45f) }
+                    val c2 = paletteColors.getOrElse(2) { tertiary.copy(alpha = 0.45f) }
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(c0.copy(alpha = 0.75f), c1.copy(alpha = 0.55f)),
+                            start = Offset.Zero,
+                            end = Offset(w, h)
+                        )
+                    )
+                    if (isPuzzle) {
+                        val gap = 3.dp.toPx()
+                        val pad = 7.dp.toPx()
+                        val tileW = (w - pad * 2f - gap * 2f) / 3f
+                        val tileH = (h - pad * 2f - gap * 2f) / 3f
+                        val tileColors = listOf(
+                            primary.copy(alpha = 0.58f),
+                            c1.copy(alpha = 0.85f),
+                            c2.copy(alpha = 0.78f),
+                            c2.copy(alpha = 0.65f),
+                            primary.copy(alpha = 0.42f),
+                            c0.copy(alpha = 0.90f),
+                            c1.copy(alpha = 0.72f),
+                            primary.copy(alpha = 0.50f)
+                        )
+                        for (r in 0..2) {
+                            for (c in 0..2) {
+                                val idx = r * 3 + c
+                                if (idx == 8) continue // 右下角经典华容道空格
+                                val left = pad + c * (tileW + gap)
+                                val top = pad + r * (tileH + gap)
+                                drawRoundRect(
+                                    color = tileColors[idx],
+                                    topLeft = Offset(left, top),
+                                    size = Size(tileW, tileH),
+                                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                                )
+                            }
+                        }
+                    } else {
+                        // 光尘捕手插画：飘落光尘 + 底部液态玻璃弧板
+                        val orbs = listOf(
+                            Triple(0.24f, 0.30f, 6.5.dp.toPx()),
+                            Triple(0.62f, 0.24f, 5.5.dp.toPx()),
+                            Triple(0.46f, 0.52f, 7.5.dp.toPx()),
+                            Triple(0.76f, 0.50f, 4.8.dp.toPx())
+                        )
+                        orbs.forEachIndexed { i, (xf, yf, r) ->
+                            val orbColor = when (i) {
+                                2 -> Color(0xFFFFD166)
+                                0 -> primary
+                                1 -> c2
+                                else -> c1
+                            }
+                            val center = Offset(w * xf, h * yf)
+                            drawCircle(
+                                color = orbColor.copy(alpha = 0.30f),
+                                radius = r * 1.9f,
+                                center = center
+                            )
+                            drawCircle(
+                                color = orbColor.copy(alpha = 0.92f),
+                                radius = r,
+                                center = center
+                            )
+                        }
+                        val barW = w * 0.46f
+                        val barH = 7.dp.toPx()
+                        val barLeft = (w - barW) / 2f
+                        val barTop = h * 0.78f
+                        drawRoundRect(
+                            color = primary.copy(alpha = 0.55f),
+                            topLeft = Offset(barLeft, barTop),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(barH / 2f, barH / 2f)
+                        )
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.75f),
+                            topLeft = Offset(barLeft, barTop),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(barH / 2f, barH / 2f),
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
     }
 }

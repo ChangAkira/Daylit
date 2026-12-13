@@ -379,6 +379,9 @@ object SessionStore {
                 .put("height", info.height)
                 .put("displayName", info.displayName)
                 .put("bucketId", info.bucketId)
+                .put("isVideo", info.isVideo)
+                .put("durationMs", info.durationMs)
+                .put("mimeType", info.mimeType)
                 .put("action", selection.action.name)
                 .put("fromNearby", selection.fromNearby)
                 .put("fromIncremental", selection.fromIncremental)
@@ -430,7 +433,10 @@ object SessionStore {
                     width = item.optInt("width"),
                     height = item.optInt("height"),
                     displayName = item.optString("displayName", ""),
-                    bucketId = item.optLong("bucketId", -1L)
+                    bucketId = item.optLong("bucketId", -1L),
+                    isVideo = item.optBoolean("isVideo", false),
+                    durationMs = item.optLong("durationMs", 0L),
+                    mimeType = item.optString("mimeType", "")
                 )
                 val parsedAction = runCatching { PhotoAction.valueOf(item.optString("action")) }
                     .getOrDefault(PhotoAction.KEEP)

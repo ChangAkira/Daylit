@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.io.FileNotFoundException
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -363,46 +364,110 @@ class PhotoRepository(private val context: Context) {
         return split.before + split.after
     }
 
+    private fun isVideoUri(uri: Uri): Boolean =
+        uri.toString().contains("/video/", ignoreCase = true)
+
+    private fun collectionUriFor(uri: Uri): Uri =
+        if (isVideoUri(uri)) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+
+    private fun activeMediaCollections(): List<Pair<Uri, Boolean>> {
+        val list = mutableListOf<Pair<Uri, Boolean>>()
+        if (PermissionHelper.hasImagePermission(context)) {
+            list.add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false)
+        }
+        if (PermissionHelper.hasVideoPermission(context)) {
+            list.add(MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true)
+        }
+        return list
+    }
+
+    private fun normalizeVideoRelativePath(normalizedRelPath: String): String {
+        val lower = normalizedRelPath.lowercase(Locale.ROOT)
+        return when {
+            lower.startsWith("dcim/") || lower.startsWith("movies/") -> normalizedRelPath
+            lower.startsWith("pictures/") -> "Movies/" + normalizedRelPath.substring("Pictures/".length)
+            else -> "Movies/$normalizedRelPath"
+        }
+    }
+
     private fun queryPhotos(selection: String?, selectionArgs: Array<String>?): List<PhotoInfo> {
         val photos = mutableListOf<PhotoInfo>()
-        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
-        context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            selection,
-            selectionArgs,
-            sortOrder
-        )?.use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-            val dateAddedColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-            val dateModifiedColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
-            val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
-            val widthColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
-            val heightColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
-            val bucketColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            val bucketIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idColumn)
-                val uri = ContentUris.withAppendedId(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    id
-                ).toString()
-                photos.add(
-                    PhotoInfo(
-                        uri = uri,
-                        albumName = cursor.getString(bucketColumn) ?: unknownAlbum,
-                        dateAdded = cursor.getLong(dateAddedColumn) * 1000,
-                        dateModified = cursor.getLong(dateModifiedColumn) * 1000,
-                        size = cursor.getLong(sizeColumn),
-                        width = cursor.getInt(widthColumn),
-                        height = cursor.getInt(heightColumn),
-                        displayName = cursor.getString(nameColumn) ?: "",
-                        bucketId = cursor.getLong(bucketIdColumn)
-                    )
-                )
+        val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+        val imageProjection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.WIDTH,
+            MediaStore.MediaColumns.HEIGHT,
+            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.MediaColumns.BUCKET_ID,
+            MediaStore.MediaColumns.MIME_TYPE
+        )
+        val videoProjection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.WIDTH,
+            MediaStore.MediaColumns.HEIGHT,
+            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.MediaColumns.BUCKET_ID,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.Video.Media.DURATION
+        )
+
+        for ((collectionUri, isVideo) in activeMediaCollections()) {
+            val cols = if (isVideo) videoProjection else imageProjection
+            runCatching {
+                context.contentResolver.query(
+                    collectionUri,
+                    cols,
+                    selection,
+                    selectionArgs,
+                    sortOrder
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val dateAddedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                    val dateModifiedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val widthCol = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+                    val heightCol = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+                    val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                    val bucketIdCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
+                    val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                    val durationCol = if (isVideo) cursor.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
+
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val contentUri = ContentUris.withAppendedId(collectionUri, id)
+                        photos.add(
+                            PhotoInfo(
+                                uri = contentUri.toString(),
+                                albumName = if (bucketCol >= 0) (cursor.getString(bucketCol) ?: unknownAlbum) else unknownAlbum,
+                                dateAdded = if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) * 1000L else 0L,
+                                dateModified = if (dateModifiedCol >= 0) cursor.getLong(dateModifiedCol) * 1000L else 0L,
+                                size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
+                                width = if (widthCol >= 0) cursor.getInt(widthCol) else 0,
+                                height = if (heightCol >= 0) cursor.getInt(heightCol) else 0,
+                                displayName = if (nameCol >= 0) (cursor.getString(nameCol) ?: "") else "",
+                                bucketId = if (bucketIdCol >= 0) cursor.getLong(bucketIdCol) else -1L,
+                                isVideo = isVideo,
+                                durationMs = if (durationCol >= 0) cursor.getLong(durationCol).coerceAtLeast(0L) else 0L,
+                                mimeType = if (mimeCol >= 0) (cursor.getString(mimeCol) ?: "") else ""
+                            )
+                        )
+                    }
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "查询媒体集合失败 ($collectionUri): ${e.message}")
             }
         }
+        photos.sortByDescending { it.dateAdded }
         return photos
     }
 
@@ -415,26 +480,30 @@ class PhotoRepository(private val context: Context) {
      * 无存储权限或查询失败时返回 null，避免误清空用户已选相册。
      */
     suspend fun getAllAlbumNamesOrNull(): Set<String>? = withContext(Dispatchers.IO) {
-        if (!PermissionHelper.hasStoragePermission(context)) return@withContext null
+        val collections = activeMediaCollections()
+        if (collections.isEmpty()) return@withContext null
         try {
             val albums = mutableSetOf<String>()
-            val projection = arrayOf(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            val cursor = context.contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                null,
-                null,
-                null
-            ) ?: return@withContext null
-            cursor.use {
-                val bucketColumn = it.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-                while (it.moveToNext()) {
-                    it.getString(bucketColumn)?.takeIf { name -> name.isNotBlank() }?.let { name ->
-                        albums.add(name)
+            var queriedAny = false
+            val projection = arrayOf(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+            for ((collectionUri, _) in collections) {
+                context.contentResolver.query(
+                    collectionUri,
+                    projection,
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    queriedAny = true
+                    val bucketColumn = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                    while (bucketColumn >= 0 && cursor.moveToNext()) {
+                        cursor.getString(bucketColumn)?.takeIf { name -> name.isNotBlank() }?.let { name ->
+                            albums.add(name)
+                        }
                     }
                 }
             }
-            albums
+            if (queriedAny) albums else null
         } catch (e: Exception) {
             Log.w(TAG, "查询现存相册列表失败", e)
             null
@@ -489,8 +558,13 @@ class PhotoRepository(private val context: Context) {
             MediaStore.Images.Media.WIDTH,
             MediaStore.Images.Media.HEIGHT,
             MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Images.Media.BUCKET_ID
+            MediaStore.MediaColumns.BUCKET_ID,
+            MediaStore.MediaColumns.MIME_TYPE
         )
+        val videoItem = isVideoUri(photoUri)
+        if (videoItem) {
+            cols.add(MediaStore.Video.Media.DURATION)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             cols.add(MediaStore.Images.Media.RELATIVE_PATH)
             cols.add(MediaStore.MediaColumns.IS_PENDING)
@@ -536,7 +610,9 @@ class PhotoRepository(private val context: Context) {
                 val widthCol = it.getColumnIndex(MediaStore.Images.Media.WIDTH)
                 val heightCol = it.getColumnIndex(MediaStore.Images.Media.HEIGHT)
                 val bucketCol = it.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-                val bucketIdCol = it.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
+                val bucketIdCol = it.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
+                val mimeCol = it.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val durationCol = if (videoItem) it.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
                 val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     it.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
                 } else {
@@ -556,7 +632,10 @@ class PhotoRepository(private val context: Context) {
                     width = if (widthCol >= 0) it.getInt(widthCol) else 0,
                     height = if (heightCol >= 0) it.getInt(heightCol) else 0,
                     displayName = if (nameCol >= 0) (it.getString(nameCol) ?: "") else "",
-                    bucketId = if (bucketIdCol >= 0) it.getLong(bucketIdCol) else -1L
+                    bucketId = if (bucketIdCol >= 0) it.getLong(bucketIdCol) else -1L,
+                    isVideo = videoItem,
+                    durationMs = if (durationCol >= 0) it.getLong(durationCol).coerceAtLeast(0L) else 0L,
+                    mimeType = if (mimeCol >= 0) (it.getString(mimeCol) ?: "") else ""
                 )
                 LivePhotoLookup.Found(info, relPath)
             }
@@ -594,13 +673,15 @@ class PhotoRepository(private val context: Context) {
             Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
         }.getOrNull()
 
-        context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            cols.toTypedArray(),
-            null,
-            null,
-            null
-        )?.use { cursor ->
+        for ((collectionUri, _) in activeMediaCollections()) {
+            runCatching {
+                context.contentResolver.query(
+                    collectionUri,
+                    cols.toTypedArray(),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
             val bucketIdCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
             val bucketNameCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
             val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -642,6 +723,9 @@ class PhotoRepository(private val context: Context) {
             }
         }
 
+            }
+        }
+
         albumsByKey.values.map {
             AlbumInfo(
                 bucketId = it.bucketId,
@@ -659,7 +743,7 @@ class PhotoRepository(private val context: Context) {
         val relativePath: String,
         val coverUri: String?,
         val photoCount: Int,
-        val latestDateAdded: Long = 0L
+        var latestDateAdded: Long = 0L
     )
 
     /**
@@ -780,14 +864,16 @@ class PhotoRepository(private val context: Context) {
             Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
         }.getOrNull()
 
-        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
-        context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            cols.toTypedArray(),
-            null,
-            null,
-            sortOrder
-        )?.use { cursor ->
+        val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC"
+        for ((collectionUri, _) in activeMediaCollections()) {
+            runCatching {
+                context.contentResolver.query(
+                    collectionUri,
+                    cols.toTypedArray(),
+                    null,
+                    null,
+                    sortOrder
+                )?.use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
             val bucketIdCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
             val bucketNameCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
@@ -819,22 +905,26 @@ class PhotoRepository(private val context: Context) {
                     ?: relPath.trimEnd('/').substringAfterLast('/').ifBlank { unknownAlbum }
 
                 val key = if (bucketId != 0L && bucketId != -1L) "b:$bucketId" else "p:${relPath.lowercase()}"
+                val dateAdded = if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) else 0L
+                val itemUriStr = ContentUris.withAppendedId(collectionUri, id).toString()
                 val entry = albumsByKey.getOrPut(key) {
-                    val coverUri = ContentUris.withAppendedId(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                        id
-                    ).toString()
-                    val dateAdded = if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) else 0L
                     MutableSummary(
                         bucketId = bucketId,
                         name = name,
                         relativePath = relPath,
-                        coverUri = coverUri,
+                        coverUri = itemUriStr,
                         count = 0,
                         latestDateAdded = dateAdded
                     )
                 }
+                if (dateAdded > entry.latestDateAdded) {
+                    entry.latestDateAdded = dateAdded
+                    entry.coverUri = itemUriStr
+                }
                 entry.count++
+            }
+        }
+
             }
         }
 
@@ -886,14 +976,20 @@ class PhotoRepository(private val context: Context) {
             return MoveResult.Success(rawUri)
         }
 
-        val existingNames = queryDisplayNamesInRelativePath(normalizedTargetRelPath)
+        val videoItem = isVideoUri(photoUri)
+        val effectiveRelPath = if (videoItem && !PermissionHelper.canDeleteWithoutConfirm(context)) {
+            normalizeVideoRelativePath(normalizedTargetRelPath)
+        } else {
+            normalizedTargetRelPath
+        }
+        val existingNames = queryDisplayNamesInRelativePath(effectiveRelPath)
         val finalDisplayName = deduplicateFileName(meta.displayName, existingNames)
 
         try {
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.RELATIVE_PATH, normalizedTargetRelPath)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, effectiveRelPath)
                 if (finalDisplayName != meta.displayName) {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, finalDisplayName)
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, finalDisplayName)
                 }
             }
             val updated = context.contentResolver.update(photoUri, values, null, null)
@@ -920,7 +1016,7 @@ class PhotoRepository(private val context: Context) {
             if (direct != null) return direct
         }
 
-        return moveViaCopyThenDeleteApi29Plus(photoUri, meta, normalizedTargetRelPath, finalDisplayName)
+        return moveViaCopyThenDeleteApi29Plus(photoUri, meta, effectiveRelPath, finalDisplayName)
     }
 
     private fun moveViaCopyThenDeleteApi29Plus(
@@ -932,14 +1028,17 @@ class PhotoRepository(private val context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return MoveResult.Failure("unsupported_api")
         }
+        val videoItem = isVideoUri(sourceUri)
+        val targetCollection = collectionUriFor(sourceUri)
+        val safeRelPath = if (videoItem) normalizeVideoRelativePath(normalizedTargetRelPath) else normalizedTargetRelPath
         val insertValues = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, finalDisplayName)
-            put(MediaStore.Images.Media.MIME_TYPE, meta.mimeType ?: "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, normalizedTargetRelPath)
-            put(MediaStore.Images.Media.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, finalDisplayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, meta.mimeType ?: if (videoItem) "video/mp4" else "image/jpeg")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, safeRelPath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val newUri = context.contentResolver.insert(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            targetCollection,
             insertValues
         ) ?: return MoveResult.Failure("insert_target_failed")
 
@@ -1100,19 +1199,22 @@ class PhotoRepository(private val context: Context) {
     private fun queryDisplayNamesInRelativePath(normalizedRelativePath: String): Set<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptySet()
         val names = mutableSetOf<String>()
-        val trimmed = normalizedRelativePath.trimEnd('/')
-        val selection = "${MediaStore.Images.Media.RELATIVE_PATH} = ? OR ${MediaStore.Images.Media.RELATIVE_PATH} = ?"
-        val args = arrayOf(normalizedRelativePath, trimmed)
-        context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            arrayOf(MediaStore.Images.Media.DISPLAY_NAME),
-            selection,
-            args,
-            null
-        )?.use { cursor ->
-            val idx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
-            while (idx >= 0 && cursor.moveToNext()) {
-                cursor.getString(idx)?.let { names.add(it) }
+        val variants = arrayOf(normalizedRelativePath, normalizedRelativePath.trimEnd('/'))
+        val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
+        for ((collectionUri, _) in activeMediaCollections()) {
+            runCatching {
+                context.contentResolver.query(
+                    collectionUri,
+                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                    selection,
+                    variants,
+                    null
+                )?.use { cursor ->
+                    val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    while (idx >= 0 && cursor.moveToNext()) {
+                        cursor.getString(idx)?.let { names.add(it) }
+                    }
+                }
             }
         }
         return names
@@ -1138,8 +1240,9 @@ class PhotoRepository(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 try {
                     val id = ContentUris.parseId(photoUri)
+                    val targetCollection = collectionUriFor(photoUri)
                     val deleteUri = ContentUris.withAppendedId(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        targetCollection,
                         id
                     )
                     val deleted = context.contentResolver.delete(deleteUri, null, null)
@@ -1152,7 +1255,7 @@ class PhotoRepository(private val context: Context) {
                         val selection = "${MediaStore.Images.Media._ID} = ?"
                         val selectionArgs = arrayOf(id.toString())
                         val deleted2 = context.contentResolver.delete(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                            targetCollection,
                             selection,
                             selectionArgs
                         )
@@ -1209,66 +1312,63 @@ class PhotoRepository(private val context: Context) {
      */
     suspend fun filterGoneUris(uris: List<String>): Set<String> = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext emptySet()
-        val idToUris = mutableMapOf<Long, MutableList<String>>()
+        val imageIds = mutableMapOf<Long, MutableList<String>>()
+        val videoIds = mutableMapOf<Long, MutableList<String>>()
         val unparsed = mutableSetOf<String>()
         for (u in uris) {
-            val id = runCatching { ContentUris.parseId(Uri.parse(u)) }.getOrNull()
-            if (id != null && id >= 0L) {
-                idToUris.getOrPut(id) { mutableListOf() }.add(u)
+            val parsed = runCatching { Uri.parse(u) }.getOrNull()
+            val id = parsed?.let { runCatching { ContentUris.parseId(it) }.getOrNull() }
+            if (parsed != null && id != null && id >= 0L) {
+                val targetMap = if (isVideoUri(parsed)) videoIds else imageIds
+                targetMap.getOrPut(id) { mutableListOf() }.add(u)
             } else {
                 unparsed.add(u)
             }
         }
-        if (idToUris.isEmpty()) return@withContext unparsed
-        val ids = idToUris.keys.toList()
-        val selection = "${MediaStore.Images.Media._ID} IN (${ids.joinToString(",") { "?" }})"
-        val stillPresentIds = mutableSetOf<Long>()
+        val gone = mutableSetOf<String>()
+        gone.addAll(unparsed)
         val cols = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            arrayOf(MediaStore.Images.Media._ID, MediaStore.MediaColumns.IS_TRASHED)
+            arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.IS_TRASHED)
         } else {
-            arrayOf(MediaStore.Images.Media._ID)
+            arrayOf(MediaStore.MediaColumns._ID)
         }
-        context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            cols,
-            selection,
-            ids.map { it.toString() }.toTypedArray(),
-            null
-        )?.use { cursor ->
-            val idIdx = cursor.getColumnIndex(MediaStore.Images.Media._ID)
-            val trashIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
-            } else -1
-            while (cursor.moveToNext()) {
-                val isTrashed = trashIdx >= 0 && cursor.getInt(trashIdx) == 1
-                if (!isTrashed && idIdx >= 0) {
-                    stillPresentIds.add(cursor.getLong(idIdx))
+        fun checkPartition(collectionUri: Uri, idMap: Map<Long, List<String>>) {
+            if (idMap.isEmpty()) return
+            val ids = idMap.keys.toList()
+            val selection = "${MediaStore.MediaColumns._ID} IN (${ids.joinToString(",") { "?" }})"
+            val stillPresent = mutableSetOf<Long>()
+            runCatching {
+                context.contentResolver.query(
+                    collectionUri,
+                    cols,
+                    selection,
+                    ids.map { it.toString() }.toTypedArray(),
+                    null
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                    val trashIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                    } else -1
+                    while (cursor.moveToNext()) {
+                        val isTrashed = trashIdx >= 0 && cursor.getInt(trashIdx) == 1
+                        if (!isTrashed && idIdx >= 0) {
+                            stillPresent.add(cursor.getLong(idIdx))
+                        }
+                    }
                 }
             }
-        }
-        val gone = mutableSetOf<String>()
-        for ((id, list) in idToUris) {
-            if (id !in stillPresentIds) {
-                gone.addAll(list)
+            for ((id, list) in idMap) {
+                if (id !in stillPresent) gone.addAll(list)
             }
         }
+        checkPartition(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imageIds)
+        checkPartition(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoIds)
         gone
     }
 
     suspend fun countGonePhotos(uris: List<String>): Int = withContext(Dispatchers.IO) {
-        val ids = uris.mapNotNull { uri ->
-            runCatching { ContentUris.parseId(Uri.parse(uri)) }.getOrNull()
-        }
-        if (ids.isEmpty()) return@withContext 0
-        val selection = "${MediaStore.Images.Media._ID} IN (${ids.joinToString(",") { "?" }})"
-        val stillThere = context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            arrayOf(MediaStore.Images.Media._ID),
-            selection,
-            ids.map { it.toString() }.toTypedArray(),
-            null
-        )?.use { it.count } ?: ids.size
-        (ids.size - stillThere).coerceAtLeast(0)
+        if (uris.isEmpty()) return@withContext 0
+        filterGoneUris(uris).size
     }
 
     suspend fun getTotalDeletedCount(): Long {

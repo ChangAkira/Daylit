@@ -129,7 +129,9 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Dimension
 import coil.size.Size as CoilSize
+import android.widget.Toast
 import com.changakira.daylit.R
+import com.changakira.daylit.ui.components.InlineVideoPlayer
 import com.changakira.daylit.ui.components.CompactAlbumSearchBar
 import com.changakira.daylit.data.model.AlbumInfo
 import com.changakira.daylit.data.model.MoveTarget
@@ -238,6 +240,10 @@ fun FloatingWindowContent(
     val likedPhotoUris by preferencesRepository.likedPhotoUris
         .collectAsState(initial = emptyList())
     val likedUriSet = remember(likedPhotoUris) { likedPhotoUris.toSet() }
+    val lockedPhotoUris by preferencesRepository.lockedPhotoUris
+        .collectAsState(initial = emptySet())
+    val lockedAlbums by preferencesRepository.lockedAlbums
+        .collectAsState(initial = emptySet())
     var sheetVisible by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
     val sheetDragOffset = remember { Animatable(0f) }
@@ -800,8 +806,32 @@ fun FloatingWindowContent(
                                     liquidGlassEnabled = liquidGlassEnabled,
                                     hideTopActions = showMovePicker,
                                     likedUris = likedUriSet,
+                                    lockedUris = lockedPhotoUris,
+                                    lockedAlbums = lockedAlbums,
                                     onToggleLike = { uri ->
                                         scope.launch { preferencesRepository.toggleLike(uri) }
+                                    },
+                                    onToggleLock = { target ->
+                                        val uri = target.photoInfo.uri
+                                        val alb = target.photoInfo.albumName
+                                        if (uri !in lockedPhotoUris && alb.isNotBlank() && alb in lockedAlbums) {
+                                            Toast.makeText(
+                                                context.applicationContext,
+                                                context.getString(R.string.lock_photo_album_locked, alb),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } else {
+                                            scope.launch {
+                                                val nowLocked = preferencesRepository.togglePhotoLock(uri)
+                                                Toast.makeText(
+                                                    context.applicationContext,
+                                                    context.getString(
+                                                        if (nowLocked) R.string.lock_photo_on else R.string.lock_photo_off
+                                                    ),
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
                                     },
                                     onSharePhoto = { targetSelection ->
                                         if (!isClosing) {
@@ -812,7 +842,7 @@ fun FloatingWindowContent(
                                                 runCatching {
                                                     val uri = Uri.parse(targetSelection.photoInfo.uri)
                                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                        type = "image/*"
+                                                        type = if (targetSelection.photoInfo.isVideo) "video/*" else "image/*"
                                                         putExtra(Intent.EXTRA_STREAM, uri)
                                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                                     }
@@ -1575,7 +1605,10 @@ fun PhotoViewerContent(
     liquidGlassEnabled: Boolean = PreferencesRepository.DEFAULT_LIQUID_GLASS_ENABLED,
     hideTopActions: Boolean = false,
     likedUris: Set<String> = emptySet(),
+    lockedUris: Set<String> = emptySet(),
+    lockedAlbums: Set<String> = emptySet(),
     onToggleLike: (String) -> Unit = {},
+    onToggleLock: (PhotoSelection) -> Unit = {},
     onSharePhoto: (PhotoSelection) -> Unit = {},
     headerDragModifier: Modifier = Modifier,
     currentSheetOffsetPx: () -> Float = { 0f },
@@ -1811,6 +1844,14 @@ fun PhotoViewerContent(
             val targetSelection = photos.getOrNull(idx) ?: return
             if (deletingUri != null) return
             val targetUri = targetSelection.photoInfo.uri
+            if (PreferencesRepository.isItemLocked(targetUri, targetSelection.photoInfo.albumName, lockedUris, lockedAlbums)) {
+                Toast.makeText(
+                    context.applicationContext,
+                    context.getString(R.string.lock_delete_blocked_single),
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
             val chosenEffect = deleteEffect
             deletingUri = targetUri
             deletingEffectType = chosenEffect
@@ -1892,6 +1933,8 @@ fun PhotoViewerContent(
         var rapidHoldAction by remember { mutableStateOf<PhotoAction?>(null) }
         var rapidMarkedCount by remember { mutableIntStateOf(0) }
         val latestPhotos by rememberUpdatedState(photos)
+        val latestLockedUris by rememberUpdatedState(lockedUris)
+        val latestLockedAlbums by rememberUpdatedState(lockedAlbums)
         val latestOnRapidPageStep by rememberUpdatedState(onRapidPageStep)
         val latestOnRapidBatchCommit by rememberUpdatedState(onRapidBatchCommit)
 
@@ -1904,15 +1947,29 @@ fun PhotoViewerContent(
             }
             var idx = latestCurrentIndex.coerceIn(0, queue.lastIndex)
             val markedUris = ArrayList<String>(64)
+            var skippedLockedCount = 0
             var step = 0
             var reachedEnd = false
             try {
                 while (isActive && idx in queue.indices) {
                     val isLast = idx >= queue.lastIndex
                     val nextIdx = if (isLast) idx else idx + 1
-                    SessionStore.setActionInMemory(idx, action, nextIdx)
-                    markedUris.add(queue[idx].photoInfo.uri)
-                    rapidMarkedCount = markedUris.size
+                    val itemInfo = queue[idx].photoInfo
+                    val lockedForDelete = action == PhotoAction.MARK_DELETE &&
+                        PreferencesRepository.isItemLocked(
+                            itemInfo.uri,
+                            itemInfo.albumName,
+                            latestLockedUris,
+                            latestLockedAlbums
+                        )
+                    if (lockedForDelete) {
+                        skippedLockedCount++
+                        SessionStore.setIndex(context, nextIdx)
+                    } else {
+                        SessionStore.setActionInMemory(idx, action, nextIdx)
+                        markedUris.add(itemInfo.uri)
+                        rapidMarkedCount = markedUris.size
+                    }
                     if (isLast) {
                         reachedEnd = true
                         break
@@ -1922,6 +1979,13 @@ fun PhotoViewerContent(
                     latestOnRapidPageStep(idx)
                     delay(rapidFireDelayMs(step))
                     step++
+                }
+                if (skippedLockedCount > 0) {
+                    Toast.makeText(
+                        context.applicationContext,
+                        context.getString(R.string.lock_delete_skipped_batch, skippedLockedCount),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             } finally {
                 rapidHoldAction = null
@@ -2371,7 +2435,16 @@ fun PhotoViewerContent(
                                 val imageUri = remember(photoUriString) {
                                     runCatching { Uri.parse(photoUriString) }.getOrNull()
                                 }
-                                if (imageUri != null) {
+                                if (pageSelection.photoInfo.isVideo && imageUri != null) {
+                                    InlineVideoPlayer(
+                                        uriString = photoUriString,
+                                        isActive = pagerState.currentPage == page && deletingUri == null,
+                                        initialDurationMs = pageSelection.photoInfo.durationMs,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(viewportHeightDp)
+                                    )
+                                } else if (imageUri != null) {
                                     val request = remember(imageUri, context, targetDecodeWidthPx) {
                                         ImageRequest.Builder(context)
                                             .data(imageUri)
@@ -2702,6 +2775,13 @@ fun PhotoViewerContent(
                 MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
             }
 
+            val isCurrentLocked = PreferencesRepository.isItemLocked(
+                currentPhotoUri,
+                albumName,
+                lockedUris,
+                lockedAlbums
+            )
+            val lockAmberColor = Color(0xFFD99A2B)
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -2709,6 +2789,35 @@ fun PhotoViewerContent(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // 上锁保护按钮（位于延迟处理按钮正上方）
+                Surface(
+                    onClick = { onToggleLock(photoSelection) },
+                    shape = CircleShape,
+                    color = if (isCurrentLocked) {
+                        lockAmberColor.copy(alpha = 0.22f)
+                    } else {
+                        floatingBtnBg
+                    },
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painter = painterResource(
+                                if (isCurrentLocked) R.drawable.ic_lock_closed else R.drawable.ic_lock_open
+                            ),
+                            contentDescription = stringResource(
+                                if (isCurrentLocked) R.string.lock_action_unlock else R.string.lock_action_lock
+                            ),
+                            tint = if (isCurrentLocked) {
+                                lockAmberColor
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
                 // 延迟处理按钮（时钟倒流图标，位于喜欢按钮正上方）
                 val isCurrentDeferred = photoSelection.action == PhotoAction.DEFER
                 Surface(

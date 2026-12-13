@@ -40,6 +40,9 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.changakira.daylit.ui.components.pressScale
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.res.painterResource
+import kotlinx.coroutines.flow.first
 import com.changakira.daylit.R
 import com.changakira.daylit.data.model.PendingMove
 import com.changakira.daylit.data.repository.PhotoRepository
@@ -127,28 +130,55 @@ class ConfirmDeleteActivity : ComponentActivity() {
 
     private fun startExecution(deletes: List<String>, moves: List<PendingMove>) {
         isProcessingState.value = true
-        selectedForDelete = deletes
-        selectedForMove = moves
-        nextMoveIndex = 0
-        movedSuccessCount = 0
-        moveFailedUris.clear()
-        deletedGoneCount = 0
-        deleteFailedCount = 0
+        ioScope.launch {
+            val lockedUris = preferencesRepository.lockedPhotoUris.first()
+            val lockedAlbums = preferencesRepository.lockedAlbums.first()
+            val deleteAlbumMap = if (deletes.isNotEmpty() && lockedAlbums.isNotEmpty()) {
+                photoRepository.getPhotosByUris(deletes).associate { it.uri to it.albumName }
+            } else {
+                emptyMap()
+            }
+            val safeDeletes = mutableListOf<String>()
+            val blockedDeletes = mutableListOf<String>()
+            for (u in deletes) {
+                if (PreferencesRepository.isItemLocked(u, deleteAlbumMap[u].orEmpty(), lockedUris, lockedAlbums)) {
+                    blockedDeletes.add(u)
+                } else {
+                    safeDeletes.add(u)
+                }
+            }
+            withContext(Dispatchers.Main) {
+                if (blockedDeletes.isNotEmpty()) {
+                    Toast.makeText(
+                        applicationContext,
+                        getString(R.string.lock_delete_skipped_batch, blockedDeletes.size),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                selectedForDelete = safeDeletes
+                selectedForMove = moves
+                nextMoveIndex = 0
+                movedSuccessCount = 0
+                moveFailedUris.clear()
+                deletedGoneCount = 0
+                deleteFailedCount = 0
 
-        val uncheckedDeletes = requestedDeletes - deletes.toSet()
-        val selectedMoveUris = moves.map { it.uri }.toSet()
-        val uncheckedMoves = requestedMoves.map { it.uri }.filterNot { it in selectedMoveUris }
-        reviewRepository.releaseAsync(uncheckedDeletes + uncheckedMoves)
+                val uncheckedDeletes = requestedDeletes - safeDeletes.toSet()
+                val selectedMoveUris = moves.map { it.uri }.toSet()
+                val uncheckedMoves = requestedMoves.map { it.uri }.filterNot { it in selectedMoveUris }
+                reviewRepository.releaseAsync(uncheckedDeletes + uncheckedMoves)
 
-        if (moves.isEmpty() && deletes.isEmpty()) {
-            finishAndRemoveTask()
-            return
-        }
+                if (moves.isEmpty() && safeDeletes.isEmpty()) {
+                    finishAndRemoveTask()
+                    return@withContext
+                }
 
-        if (moves.isNotEmpty()) {
-            beginMovePhase()
-        } else {
-            beginDeletePhase()
+                if (moves.isNotEmpty()) {
+                    beginMovePhase()
+                } else {
+                    beginDeletePhase()
+                }
+            }
         }
     }
 
@@ -604,16 +634,37 @@ fun PhotoMoveItem(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = stringResource(R.string.dialog_preview),
+            Box(
                 modifier = Modifier
                     .size(ThumbnailSize)
                     .graphicsLayer { alpha = itemAlpha }
                     .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentScale = ContentScale.Crop
-            )
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = stringResource(R.string.dialog_preview),
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                if (move.uri.contains("/video/")) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.52f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_video_play),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -698,16 +749,37 @@ fun PhotoDeleteItem(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = stringResource(R.string.dialog_preview),
+            Box(
                 modifier = Modifier
                     .size(ThumbnailSize)
                     .graphicsLayer { alpha = itemAlpha }
                     .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentScale = ContentScale.Crop
-            )
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = stringResource(R.string.dialog_preview),
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                if (photoUri.contains("/video/")) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.52f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_video_play),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
             Text(
                 text = Uri.parse(uri).lastPathSegment ?: uri,
                 modifier = Modifier
