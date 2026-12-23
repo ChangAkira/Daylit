@@ -97,7 +97,7 @@
     <string name="dnd_time_desc">%1$s %2$s</string>
     <string name="dnd_picker_title">选择%1$s时间</string>
     <string name="dnd_picker_confirm">确定</string>
-    <string name="settings_album">相册设置</string>
+    <string name="settings_album">存量相册设置</string>
     <string name="settings_album_none">未选择</string>
     <string name="settings_album_count">已选 %1$d 个</string>
     <string name="settings_theme">主题颜色</string>
@@ -139,12 +139,13 @@
 
     <string name="about_title">关于</string>
     <string name="about_version">版本 %1$s (%2$d)</string>
-    <string name="about_body">让相册井井有条！\n
+    <string name="about_body">让你的相册井井有条！\n
     存量模式 - 随机展示所选相册中的照片，快速决定保留、移动或删除。\n
     增量模式 - 每当保存新照片时尽快安排一次整理，帮助养成整理习惯。\n
     相册定位 - 长按图片定位其在相册中的位置，还能顺便整理附近照片。\n
     操作便捷 - 每次亮屏时自动唤起。也可通过绑定快捷手势等方式唤起。\n
-    隐私安全 - 完全离线运行，不保存照片副本，所有变更均需二次确认。
+    隐私安全 - 完全离线运行，不保存照片副本，所有变更均需二次确认。\n
+    用户交流QQ群：1128458383
     </string>
     <string name="about_check_update">检查更新</string>
     <string name="about_check_update_value">GitHub Releases</string>
@@ -211,37 +212,37 @@
         <item>四种整理模式</item>
         <item>整理操作</item>
         <item>组织操作</item>
-        <item>所需权限</item>
         <item>确认后才执行</item>
+        <item>所需权限</item>
+        
         <item>准备就绪</item>
     </string-array>
     <string-array name="onb_bodies">
-        <item>每次点亮屏幕随机展示几张照片，也可通过下拉控制中心磁贴、桌面快捷方式或常驻通知随时主动唤起整理。\n
-        此处应有图片。
+        <item>每次点亮屏幕随机展示几张照片，也可通过下拉控制中心磁贴、桌面快捷方式或常驻通知随时主动唤起整理。\n（下方图片可点击放大）
         </item>
         <item>
         提供「仅存量 / 增量模式·全部相册 / 增量模式·仅指定相册 / 仅增量」四种模式；\n
   1. 存量模式 - 随机展示所选相册中的旧照片，快速决定保留、移动或删除。\n
   2. 增量模式 - 每当保存新照片时尽快安排一次整理，帮助养成整理习惯。\n
   3. 存量模式与增量模式可以分别选中不同的相册，即“存量相册设置”和“增量相册设置”。
-  此处应有图片。
         </item>
         <item>保留、移动（移动到其他相册）、附近（拉入相邻照片一起整理）、删除。\n
             长按照片：定位照片所在相册的位置并打开（本轮整理暂停）。\n
             双指捏合 / 双击：放大。\n
             下拉、点击弹窗页面外的模糊部分或点击关闭按钮：收起弹窗。\n
-            此处应有图片。
+            
         </item>
         <item>标签：给照片打上标签。可在见光-相册中按标签搜索图片。\n
             上锁：保护该照片，防止误删（仅可防止图片被见光自身误删，不可防止照片被其他应用删除）。\n
             延迟：长按该按钮呼出轮盘，移动手指并松开来选择延迟多久后再整理这张图片。\n
             喜欢：给该图片点赞，该图片会收入到“喜欢”相册中。\n
-        此处应有图片。
+  
+        </item>
+        <item>二次确认。可返回重新选择。\n
         </item>
         <item>相册权限用于读取照片，悬浮窗用于在亮屏时弹出卡片，通知用于维持后台运行。\n
         可选授予所有文件的管理权限，用于无感删除。不启用无感删除时，系统会弹窗询问是否允许见光删除/移动图片，无其他区别。</item>
-        <item>二次确认。可返回重新选择。\n
-        此处应有图片。</item>
+        
         <item>前往设置选择模式与要整理的相册，并在首页开启服务开关，下次亮屏即刻开始。</item>
     </string-array>
     <!--
@@ -252,11 +253,11 @@
         4. 不需要配图的页面保持空 <item></item> 即可。
     -->
     <string-array name="onb_images">
-        <item>sample_page1.jpg</item>
-        <item></item>
-        <item></item>
-        <item></item>
-        <item></item>
+        <item>磁贴.jpg;桌面快捷方式.jpg;通知.jpg</item>
+        <item>四种模式.jpg</item>
+        <item>功能图1.jpg</item>
+        <item>功能图2.jpg;功能图3.jpg</item>
+        <item>二次确认.jpg</item>
         <item></item>
         <item></item>
     </string-array>
@@ -430,7 +431,7 @@
     <string name="float_status_deferred">已延迟处理</string>
     <string name="float_status_deferred_with_opt">已延迟处理 · %1$s</string>
     <string name="float_defer_wheel_release">松手延迟 · %1$s</string>
-    <string name="float_defer_wheel_hint">滑动选择延迟时长，回圆心取消</string>
+    <string name="float_defer_wheel_hint">滑动选择延迟时长</string>
     <string name="float_deferred_toast">已延迟 · %1$s后处理</string>
     <string name="float_no_incremental_photo">暂无新保存的照片待整理</string>
     <string name="settings_incremental_albums_all_mode">当前使用全量模式</string>
@@ -459,7 +460,7 @@
     <string name="note_action_label">标签</string>
     <string name="note_dialog_title">编辑标签</string>
     <string name="note_input_hint">输入标签，通过分号 ; 或 ； 分隔</string>
-    <string name="note_input_sub_hint">中英文分号分隔；可按标签及其首字母搜索</string>
+    <string name="note_input_sub_hint"> </string>
     <string name="note_preview_tags_label">当前标签</string>
     <string name="note_existing_tags_label">已有标签</string>
     <string name="note_save">保存</string>
