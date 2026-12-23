@@ -102,7 +102,7 @@
             android:name=".ui.confirm.ConfirmDeleteActivity"
             android:exported="false"
             android:label="@string/confirm_title"
-            android:theme="@style/Theme.PHOTOSMANAGER"
+            android:theme="@style/Theme.PHOTOSMANAGER.Transparent"
             android:taskAffinity="com.changakira.daylit.confirm"
             android:excludeFromRecents="true"
             android:launchMode="standard" />
@@ -168,6 +168,7 @@
             android:launchMode="singleInstance">
             <intent-filter>
                 <action android:name="com.changakira.daylit.action.START_SESSION" />
+                <action android:name="com.changakira.daylit.action.TOGGLE_TEMP_DND" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
@@ -178,6 +179,21 @@
             android:exported="true"
             android:icon="@drawable/ic_tile_daylit"
             android:label="@string/quick_sort_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- 下拉控制中心快捷磁贴：临时免打扰开关（主动模式，手机临时借出时一键暂停亮屏整理弹窗） -->
+        <service
+            android:name=".service.TempDndTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_temp_dnd"
+            android:label="@string/temp_dnd_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <meta-data
                 android:name="android.service.quicksettings.ACTIVE_TILE"

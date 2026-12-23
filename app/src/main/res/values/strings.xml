@@ -7,9 +7,10 @@
     <string name="ch_bg">后台服务</string>
     <string name="ch_bg_desc">维持后台运行，亮屏时弹出整理界面</string>
     <string name="notif_background_body">后台服务运行中</string>
+    <string name="notif_background_body_temp_dnd">后台服务运行中 · 临时免打扰已开启</string>
     <string name="notif_milestone_body">已为您整理超过 %1$d 张图片啦！o(^▽^)o</string>
 
-    <string name="home_subtitle">利用每次亮屏的碎片时间整理相册</string>
+    <string name="home_subtitle">利用碎片时间整理相册、更好地组织相册</string>
     <string name="main_running">运行中 · 每次 %1$d 张</string>
     <string name="main_stopped">未运行</string>
     <string name="main_need_permissions">请开启必要权限</string>
@@ -20,11 +21,20 @@
     <string name="home_battery_title">电池优化</string>
     <string name="home_battery_body">请设为「无限制」，避免应用在后台被清理导致亮屏不弹出</string>
     <string name="home_battery_settings">前往设置</string>
-    <string name="home_autostart_title">自启动</string>
-    <string name="home_autostart_body">请在系统设置中允许自启动与后台运行，确保亮屏正常触发</string>
+    <string name="home_autostart_title">自启动与后台运行</string>
+    <string name="home_autostart_body">建议在系统应用启动管理中允许自启动与后台活动，确保亮屏正常触发整理</string>
+    <string name="home_autostart_restricted_body">检测到系统已限制见光的后台运行，请前往应用设置解除后台限制并允许自启动</string>
+    <string name="home_autostart_dismiss">不再提示</string>
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
+        <item>整理确认页并入弹窗最后一页，支持随时向回滑动到任意照片页修改决定并实时同步更新确认清单；修复弹窗新建相册后在下一张照片选择相册时不显示的问题</item>
+        <item>全面升级实时光学「液态玻璃」质感与 8 套低饱和主题配色，新增主页与设置页自定义背景图（支持模糊度与淡白/主题色清晰蒙版），深度优化设置页与弹窗流畅度</item>
+        <item>图片与视频备注升级为「多标签」系统（支持中英文分号分割、已有标签快捷点选，以及按标签或拼音首字母搜索定位），视频预览支持显示首帧画面</item>
+        <item>新增「临时免打扰」（覆盖设置页、常驻通知、控制中心磁贴与桌面快捷方式）；弹窗延迟处理改为按住呼出左半圆轮盘（3 轮 / 1 天 / 3 天），新增「无」删除动效与延迟动画开关</item>
+        <item>优化设置页二级展开区层次，新增「增量模式设置」折叠框（含「对增量不限制数量」与「增量释放」）；主页自启动提示改为一次性提醒，使用引导支持配置辅助配图</item>
+    </string-array>
+    <string-array name="changelog_v34_items">
         <item>针对荣耀 MagicOS 控制中心磁贴 5 秒延迟日志，将磁贴切换为标准主动模式（ACTIVE_TILE）以规避面板反复解绑引发的 5 秒重连超时，补充生命周期时间戳诊断日志并优化透明中转页退场时机</item>
         <item>《见光拼图》新增「普通拼图」模式（默认开启，完整显示全部拼块、点选任意两块直接互换，支持 3×3 / 4×4），并与原有「华容道」模式一键切换</item>
         <item>设置页紧凑分组：将「模式 / 相册设置 / 增量相册设置」合并为同一分组节，将「两个旋钮 / 延迟处理 / 免打扰时段」合并为同一分组节，消除同节内部留空</item>
@@ -72,7 +82,16 @@
     <string name="dial_nearby">加入附近</string>
     <string name="unit_pics">张</string>
     <string name="dnd_title">免打扰时段</string>
-    <string name="dnd_system_follow_note">与系统免打扰独立生效，任一开启时自动暂停弹窗</string>
+    <string name="dnd_system_follow_note">免打扰时段、临时免打扰与系统的免打扰设置相互独立，任一开启时均有效</string>
+    <string name="temp_dnd_label">临时免打扰</string>
+    <string name="temp_dnd_long_label">开启或关闭临时免打扰</string>
+    <string name="temp_dnd_notif_action_off">关闭临时免打扰</string>
+    <string name="temp_dnd_tile_sub_on">已开启</string>
+    <string name="temp_dnd_toast_on">已开启临时免打扰</string>
+    <string name="temp_dnd_toast_off">已关闭临时免打扰</string>
+    <string name="temp_dnd_info_title">临时免打扰</string>
+    <string name="temp_dnd_info_body">停止亮屏自动弹出整理弹窗，适用于手机临时外借等场景。\n
+也可在下拉常驻通知、控制中心快捷磁贴或桌面快捷图标中设置。</string>
     <string name="dnd_start">开始</string>
     <string name="dnd_end">结束</string>
     <string name="dnd_time_desc">%1$s %2$s</string>
@@ -89,35 +108,44 @@
     <string name="settings_all_files_off">未授予</string>
     <string name="settings_all_files_warn">无感删除说明</string>
     <string name="settings_all_files_warn_title">无感删除说明</string>
-    <string name="settings_all_files_warn_body">开启后，确认页的移动与删除将跳过系统授权弹窗并直接生效。
-
-注意：部分系统上无感删除的照片不会进入相册回收站，删除后无法恢复，请谨慎开启。</string>
+    <string name="settings_all_files_warn_body">开启后，确认页的移动与删除将不显示系统授权弹窗，直接生效。\n
+注意：部分系统上开启后，删除的照片不会进入系统自带的相册回收站，请谨慎开启。</string>
     <string name="settings_all_files_warn_ok">知道了</string>
 
-    <string name="palette_waterlily">睡莲青雾</string>
-    <string name="palette_waterlily_sub">青绿 · 灰蓝 · 淡紫灰</string>
-    <string name="palette_seine">塞纳晨雾</string>
-    <string name="palette_seine_sub">雾蓝 · 灰靛 · 暖沙</string>
-    <string name="palette_giverny">吉维尼紫藤</string>
-    <string name="palette_giverny_sub">灰紫 · 雾藕 · 青灰</string>
-    <string name="palette_haystack">晨曦麦草</string>
-    <string name="palette_haystack_sub">暖麦 · 浅赭 · 鼠尾绿</string>
-    <string name="palette_sage">花园鼠尾草</string>
-    <string name="palette_sage_sub">雾绿 · 苔灰 · 柔杏</string>
-    <string name="palette_rose">日落蔷薇</string>
-    <string name="palette_rose_sub">灰粉 · 暮藕 · 浅蓝灰</string>
+    <string name="palette_dynamic">跟随系统壁纸</string>
+    <string name="palette_dynamic_sub">Android 12+ 动态莫奈取色</string>
+    <string name="palette_flexoki">晴岚 · Flexoki</string>
+    <string name="palette_flexoki_sub">青瓷 · 雾青 · 素宣</string>
+    <string name="palette_rosepine">枯玫瑰 · Rosé Pine</string>
+    <string name="palette_rosepine_sub">蔷薇 · 藕荷 · 烟粉</string>
+    <string name="palette_catppuccin">薰衣草 · Catppuccin</string>
+    <string name="palette_catppuccin_sub">雾霭 · 云母 · 月白</string>
+    <string name="palette_nord">冰川 · Nord</string>
+    <string name="palette_nord_sub">冰蓝 · 霜雪 · 银灰</string>
+    <string name="palette_everforest">松针 · Everforest</string>
+    <string name="palette_everforest_sub">苔绿 · 薄雾 · 松影</string>
+    <string name="palette_tokyonight">暮夜海 · Tokyo Dusk</string>
+    <string name="palette_tokyonight_sub">深海 · 暮霭 · 银蓝</string>
+    <string name="palette_kanagawa">浮世波 · Kanagawa</string>
+    <string name="palette_kanagawa_sub">远山 · 砚灰 · 浪沫</string>
+    <string name="palette_gruvbox">暖琥珀 · Warm Sand</string>
+    <string name="palette_gruvbox_sub">茶珀 · 胡桃 · 亚麻</string>
 
     <string name="album_title">相册设置</string>
     <string name="album_empty">没有读取到相册</string>
-    <string name="album_hold_hint">点击勾选要整理的相册；长按插旗做常规记号（书签为增量记号），再次长按取消。</string>
-    <string name="cd_album_flagged">已作记号</string>
+    <string name="album_hold_hint">长按插旗标记（旗帜为存量相册设置标记，书签为增量相册设置标记）。</string>
+    <string name="cd_album_flagged">已标记</string>
     <string name="album_unknown">未知相册</string>
 
     <string name="about_title">关于</string>
     <string name="about_version">版本 %1$s (%2$d)</string>
-    <string name="about_body">在每次亮屏的几秒里顺手整理相册：随机展示所选相册中的照片，快速保留、移动或删除，已判断过的不再重复出现。
-
-完全离线运行，不保存照片副本，所有变更均在确认页核对后执行。</string>
+    <string name="about_body">让相册井井有条！\n
+    存量模式 - 随机展示所选相册中的照片，快速决定保留、移动或删除。\n
+    增量模式 - 每当保存新照片时尽快安排一次整理，帮助养成整理习惯。\n
+    相册定位 - 长按图片定位其在相册中的位置，还能顺便整理附近照片。\n
+    操作便捷 - 每次亮屏时自动唤起。也可通过绑定快捷手势等方式唤起。\n
+    隐私安全 - 完全离线运行，不保存照片副本，所有变更均需二次确认。
+    </string>
     <string name="about_check_update">检查更新</string>
     <string name="about_check_update_value">GitHub Releases</string>
     <string name="about_license">开源协议</string>
@@ -154,6 +182,14 @@
     <string name="float_delete">删除</string>
     <string name="float_nearby">附近</string>
     <string name="float_progress">%1$d / %2$d</string>
+    <string name="float_progress_confirm">确认</string>
+    <string name="float_confirm_round_title">本轮整理确认</string>
+    <string name="float_confirm_swipe_back_hint">滑动可返回前面照片修改，本页实时更新</string>
+    <string name="float_confirm_no_changes_title">本轮无待移动或待删除照片</string>
+    <string name="float_confirm_no_changes_body">本轮共 %1$d 张（保留 %2$d · 延迟 %3$d），滑动可返回任意照片页修改</string>
+    <string name="float_confirm_finish_round">完成本轮</string>
+    <string name="float_confirm_back_prev">返回上一张</string>
+    <string name="float_confirm_skip_unchecked">完成（不执行变更）</string>
 
     <string name="move_picker_title">移动到相册</string>
     <string name="move_new_album">新建相册</string>
@@ -171,23 +207,58 @@
     <string name="onb_prev">上一步</string>
     <string name="onb_start">开始使用</string>
     <string-array name="onb_titles">
-        <item>亮屏顺手整理</item>
-        <item>快捷操作与手势</item>
+        <item>碎片时间整理相册</item>
+        <item>四种整理模式</item>
+        <item>整理操作</item>
+        <item>组织操作</item>
         <item>所需权限</item>
         <item>确认后才执行</item>
         <item>准备就绪</item>
     </string-array>
     <string-array name="onb_bodies">
-        <item>每次点亮屏幕随机展示几张照片，也可通过下拉控制中心磁贴、桌面快捷方式或常驻通知随时主动唤起整理，已看过的不会重复出现。</item>
-        <item>保留：跳过下一张
-移动：归类到已有或新建相册
-附近：拉入前后相邻照片追加到后面一起看
-删除：标记待删，左右滑可随时回改
-长按照片：在内置相册层定位打开，支持移动、删除与相册网格长按多选；按返回依次退回所在相册、全部相册与原应用（本轮队列自动暂停）
-双指捏合 / 快速双击：放大查看细节；照片位于顶部时下拉可收起弹窗</item>
-        <item>相册权限用于读取照片，悬浮窗用于在亮屏时弹出卡片，通知用于维持后台运行。</item>
-        <item>整理时仅做标记，一轮结束后在确认页统一核对并支持反选，不会私自修改或备份相册。</item>
-        <item>前往设置选择要整理的相册，并在首页开启服务开关，下次亮屏即刻开始。</item>
+        <item>每次点亮屏幕随机展示几张照片，也可通过下拉控制中心磁贴、桌面快捷方式或常驻通知随时主动唤起整理。\n
+        此处应有图片。
+        </item>
+        <item>
+        提供「仅存量 / 增量模式·全部相册 / 增量模式·仅指定相册 / 仅增量」四种模式；\n
+  1. 存量模式 - 随机展示所选相册中的旧照片，快速决定保留、移动或删除。\n
+  2. 增量模式 - 每当保存新照片时尽快安排一次整理，帮助养成整理习惯。\n
+  3. 存量模式与增量模式可以分别选中不同的相册，即“存量相册设置”和“增量相册设置”。
+  此处应有图片。
+        </item>
+        <item>保留、移动（移动到其他相册）、附近（拉入相邻照片一起整理）、删除。\n
+            长按照片：定位照片所在相册的位置并打开（本轮整理暂停）。\n
+            双指捏合 / 双击：放大。\n
+            下拉、点击弹窗页面外的模糊部分或点击关闭按钮：收起弹窗。\n
+            此处应有图片。
+        </item>
+        <item>标签：给照片打上标签。可在见光-相册中按标签搜索图片。\n
+            上锁：保护该照片，防止误删（仅可防止图片被见光自身误删，不可防止照片被其他应用删除）。\n
+            延迟：长按该按钮呼出轮盘，移动手指并松开来选择延迟多久后再整理这张图片。\n
+            喜欢：给该图片点赞，该图片会收入到“喜欢”相册中。\n
+        此处应有图片。
+        </item>
+        <item>相册权限用于读取照片，悬浮窗用于在亮屏时弹出卡片，通知用于维持后台运行。\n
+        可选授予所有文件的管理权限，用于无感删除。不启用无感删除时，系统会弹窗询问是否允许见光删除/移动图片，无其他区别。</item>
+        <item>二次确认。可返回重新选择。\n
+        此处应有图片。</item>
+        <item>前往设置选择模式与要整理的相册，并在首页开启服务开关，下次亮屏即刻开始。</item>
+    </string-array>
+    <!--
+        使用引导每页配图（与 onb_titles / onb_bodies 顺序一一对应，共 7 项）：
+        1. 图片放在 app/src/main/assets/onboarding/ 目录时，直接填带后缀文件名（如 sample_page1.jpg）；
+        2. 图片放在 app/src/main/res/drawable-nodpi/ 目录时，填不带后缀的资源名（如 guide_page_1）；
+        3. 同一页如需并排展示多张图片，用英文分号 ; 或中文分号 ； 分隔（如 step3_a.jpg;step3_b.jpg）；
+        4. 不需要配图的页面保持空 <item></item> 即可。
+    -->
+    <string-array name="onb_images">
+        <item>sample_page1.jpg</item>
+        <item></item>
+        <item></item>
+        <item></item>
+        <item></item>
+        <item></item>
+        <item></item>
     </string-array>
 
     <string name="dial_desc_with_label">%1$s，当前 %2$d %3$s</string>
@@ -240,6 +311,37 @@
     <string name="delete_effect_fade_desc">微微后退褪色后顺势划向下一张</string>
     <string name="delete_effect_fold">折收吸入</string>
     <string name="delete_effect_fold_desc">轻折收拢并滑入删除按钮</string>
+    <string name="delete_effect_none">无</string>
+    <string name="delete_effect_none_desc">不播放删除动画</string>
+    <string name="settings_defer_anim">延迟处理时动画</string>
+    <string name="settings_bg_section_title">主页与设置页背景</string>
+    <string name="settings_bg_upload">上传背景图</string>
+    <string name="settings_bg_replace">更换背景图</string>
+    <string name="settings_bg_clear">恢复默认</string>
+    <string name="settings_bg_blur_label">背景模糊</string>
+    <string name="settings_bg_mask_style_label">清晰蒙版</string>
+    <string name="settings_bg_mask_white">淡白柔光</string>
+    <string name="settings_bg_mask_theme">主题微染</string>
+    <string name="settings_bg_mask_alpha_label">蒙版浓度</string>
+    <string name="settings_bg_upload_ok">已应用主页与设置页背景</string>
+    <string name="settings_bg_upload_failed">读取图片失败，请重试</string>
+    <string name="settings_bg_cleared">已恢复默认背景</string>
+    <string name="settings_inc_box_title">增量模式设置</string>
+    <string name="settings_inc_unlimited_label">对增量不限制数量</string>
+    <string name="settings_inc_unlimited_on_desc">开启：新保存图片都会尽快安排整理，不受每次显示张数限制</string>
+    <string name="settings_inc_unlimited_off_desc">关闭：一次整理总数仍受每次显示张数限制，优先整理新照片</string>
+    <string name="settings_inc_release_label">增量释放</string>
+    <string name="settings_inc_release_desc"> </string>
+    <string name="settings_inc_release_info_title">增量释放说明</string>
+    <string name="settings_inc_release_info_body">将当前仍待整理的新保存图片直接保留，不进行询问\n若照片位于已勾选的常规整理相册内，后续仍会作为普通旧照片参与抽取。</string>
+    <string name="settings_inc_release_pending_n">待优先 %1$d 张</string>
+    <string name="settings_inc_release_empty">当前无待优先</string>
+    <string name="settings_inc_release_btn">释放</string>
+    <string name="settings_inc_release_dialog_title">确认释放当前增量图片？</string>
+    <string name="settings_inc_release_dialog_body">将当前仍待整理的 %1$d 张新保存图片直接保留，不进行询问\n若照片位于已勾选的常规整理相册内，后续仍会作为普通旧照片参与抽取。</string>
+    <string name="settings_inc_release_confirm">确认释放</string>
+    <string name="settings_inc_release_done_toast">已释放 %1$d 张增量图片</string>
+    <string name="settings_inc_release_none_toast">当前没有优先整理的新图片</string>
     <string name="gallery_like">喜欢</string>
     <string name="gallery_like_album_name">喜欢</string>
     <string name="gallery_toast_liked">已加入「喜欢」相册</string>
@@ -276,13 +378,14 @@
     <string name="settings_incremental_title">增量模式</string>
     <string name="settings_incremental_desc">新保存的照片立即加入整理队列，不受每次张数限制</string>
     <string name="settings_incremental_scope_all">全部相册</string>
-    <string name="settings_incremental_scope_all_desc">监听设备上所有相册新保存的照片</string>
+    <string name="settings_incremental_scope_all_desc">整理设备上所有相册新保存的照片</string>
     <string name="settings_incremental_scope_selected">仅指定相册</string>
-    <string name="settings_incremental_scope_selected_desc">仅监听单独指定的相册，与整理相册互不影响</string>
+    <string name="settings_incremental_scope_selected_desc">仅整理单独指定的相册中的新保存图片（与相册设置独立）</string>
     <string name="settings_incremental_albums">增量相册设置</string>
     <string name="settings_incremental_albums_title">选择增量相册</string>
     <string name="main_running_with_mode">运行中 · %1$s · 每次 %2$d 张</string>
     <string name="main_running_mode_only">运行中 · %1$s</string>
+    <string name="main_running_temp_dnd">运行中 · 临时免打扰</string>
     <string name="main_stopped_with_mode">未运行 · %1$s</string>
     <string name="mode_short_stock_only">仅存量</string>
     <string name="mode_short_incremental_all">增量(全部)</string>
@@ -292,12 +395,12 @@
     <string name="mode_stock_only_title">仅存量</string>
     <string name="mode_stock_only_desc">仅整理已有照片</string>
     <string name="mode_incremental_all_title">增量模式 · 全部相册</string>
-    <string name="mode_incremental_all_desc">常规整理已有照片，同时将全部相册新保存照片立即入队</string>
+    <string name="mode_incremental_all_desc">常规整理选中存量相册的已有照片，同时尽快安排整理全部相册的新保存照片</string>
     <string name="mode_incremental_selected_title">增量模式 · 仅指定相册</string>
-    <string name="mode_incremental_selected_desc">常规整理已有照片，同时仅将增量相册新保存照片立即入队</string>
+    <string name="mode_incremental_selected_desc">常规整理选中存量相册的已有照片，同时尽快安排整理指定增量相册的新保存照片</string>
     <string name="mode_incremental_only_title">仅增量</string>
     <string name="mode_incremental_only_desc">不抽取已有照片，仅整理新保存照片</string>
-    <string name="album_incremental_hold_hint">点击勾选要监听的增量相册；长按打书签做增量记号（旗帜为常规记号），再次长按取消。</string>
+    <string name="album_incremental_hold_hint">长按打书签（旗帜为存量相册设置标记，书签为增量相册设置标记）。</string>
     <string name="cd_album_incremental_flagged">已作增量记号</string>
     <string name="settings_defer_title">延迟处理</string>
     <string name="settings_defer_prefix">过</string>
@@ -325,6 +428,9 @@
     <string name="defer_joke_disclaimer_inline">* 随缘选项纯属娱乐，不保证可靠性，卸载或换机后不生效</string>
     <string name="float_defer">延迟处理</string>
     <string name="float_status_deferred">已延迟处理</string>
+    <string name="float_status_deferred_with_opt">已延迟处理 · %1$s</string>
+    <string name="float_defer_wheel_release">松手延迟 · %1$s</string>
+    <string name="float_defer_wheel_hint">滑动选择延迟时长，回圆心取消</string>
     <string name="float_deferred_toast">已延迟 · %1$s后处理</string>
     <string name="float_no_incremental_photo">暂无新保存的照片待整理</string>
     <string name="settings_incremental_albums_all_mode">当前使用全量模式</string>
@@ -348,6 +454,24 @@
     <string name="lock_album_has_locked_items">该相册内的内容均已单独上锁，无法删除</string>
 
     <string name="gallery_info_duration">视频时长</string>
+    <string name="gallery_info_note">标签</string>
+    <string name="gallery_info_note_empty">点击添加标签（多个标签用 ; 或 ； 分隔）…</string>
+    <string name="note_action_label">标签</string>
+    <string name="note_dialog_title">编辑标签</string>
+    <string name="note_input_hint">输入标签，通过分号 ; 或 ； 分隔</string>
+    <string name="note_input_sub_hint">中英文分号分隔；可按标签及其首字母搜索</string>
+    <string name="note_preview_tags_label">当前标签</string>
+    <string name="note_existing_tags_label">已有标签</string>
+    <string name="note_save">保存</string>
+    <string name="note_clear">清空</string>
+    <string name="note_saved_toast">已保存标签</string>
+    <string name="note_cleared_toast">已清空标签</string>
+    <string name="gallery_search_albums_or_notes_hint">搜索（可按标签及其首字母搜索）</string>
+    <string name="gallery_search_in_album_hint">搜索本相册标签或文件名</string>
+    <string name="gallery_search_in_album_btn">搜索标签</string>
+    <string name="gallery_note_matches_section">匹配标签的照片与视频（%1$d）</string>
+    <string name="gallery_albums_section">匹配相册（%1$d）</string>
+    <string name="gallery_search_all_empty">没有匹配的相册或标签内容</string>
     <string name="gallery_album_menu_lock">上锁保护相册</string>
     <string name="gallery_album_menu_unlock">取消相册上锁</string>
     <string name="gallery_album_menu_delete">删除整个相册</string>
@@ -355,10 +479,10 @@
     <string name="gallery_delete_album_message">将删除「%1$s」内全部未上锁的照片与视频（共 %2$d 项），此操作不可恢复。</string>
     <string name="gallery_delete_album_done">已删除相册「%1$s」</string>
 
-    <string name="settings_album_info_title">相册设置</string>
-    <string name="settings_album_info_body">慢慢整理选中相册里的旧照片</string>
+    <string name="settings_album_info_title">存量相册设置</string>
+    <string name="settings_album_info_body">将整理这些相册中的旧照片</string>
     <string name="settings_incremental_albums_info_title">增量相册设置</string>
-    <string name="settings_incremental_albums_info_body">尽快整理选中相册里的新增照片</string>
+    <string name="settings_incremental_albums_info_body">尽快安排整理这些相册中的新增照片</string>
     <string name="settings_defer_suffix_short">后处理</string>
     <string name="dnd_info_title">免打扰时段</string>
     <string name="settings_shortcut_guide">添加快捷方式教程</string>
@@ -368,15 +492,16 @@
     <string name="shortcut_guide_copy">复制</string>
     <string name="shortcut_guide_builtin_title">内置快捷方式</string>
     <string name="shortcut_guide_tile_title">下拉控制中心快捷磁贴</string>
-    <string name="shortcut_guide_tile_body">下拉系统控制中心 → 点击编辑按钮 → 将「立即整理」磁贴拖入常用面板，随时一点即可开始整理。\n若在荣耀 MagicOS 上升级后偶发磁贴响应慢，建议移除并重新添加磁贴，并在「设置 → 应用启动管理 → 见光」关闭自动管理、手动允许自启动/关联启动/后台活动。</string>
+    <string name="shortcut_guide_tile_body">下拉系统控制中心 → 点击编辑按钮 → 可将「立刻整理」或「临时免打扰」磁贴拖入常用面板，随时一点即可唤起整理或在借出手机前一键开启免打扰。\n若在荣耀 MagicOS 上升级后偶发磁贴响应慢，建议移除并重新添加磁贴，并在「设置 → 应用启动管理 → 见光」关闭自动管理、手动允许自启动/关联启动/后台活动。</string>
     <string name="shortcut_guide_launcher_title">桌面图标长按快捷方式</string>
-    <string name="shortcut_guide_launcher_body">在桌面长按「见光」图标即可弹出「立即整理」菜单，可按住该项直接拖到桌面成为独立快捷图标。</string>
+    <string name="shortcut_guide_launcher_body">在桌面长按「见光」图标即可弹出「立刻整理」与「临时免打扰」菜单，可按住任一项直接拖到桌面成为独立快捷图标。</string>
     <string name="shortcut_guide_notif_title">常驻通知栏快捷按钮</string>
-    <string name="shortcut_guide_notif_body">开启服务后，展开常驻运行通知即可直接点击「立即整理」按钮唤起整理弹窗。</string>
+    <string name="shortcut_guide_notif_body">开启服务后，展开常驻运行通知即可直接点击「立刻整理」或「临时免打扰」按钮。</string>
 
     <string name="shortcut_guide_api_title">标准公开快捷接口</string>
     <string name="shortcut_guide_api_intro">见光已暴露标准 Android Intent Action，可接入各大系统快捷指令、自动化工具或实体按键：</string>
-    <string name="shortcut_guide_action_label">Intent Action</string>
+    <string name="shortcut_guide_action_label">立刻整理 Intent Action</string>
+    <string name="shortcut_guide_temp_dnd_action_label">切换临时免打扰 Intent Action</string>
     <string name="shortcut_guide_component_label">组件名（Component）</string>
     <string name="shortcut_guide_adb_label">ADB 调试命令</string>
 
@@ -401,7 +526,7 @@
     <string name="game_puzzle_go_gallery">去相册逛逛</string>
     <string name="game_puzzle_mode_swap">普通拼图</string>
     <string name="game_puzzle_mode_sliding">华容道</string>
-    <string name="game_puzzle_hint_swap">点选任意两块即可互换位置</string>
+    <string name="game_puzzle_hint_swap">点选任意两块互换位置</string>
     <string name="game_puzzle_hint_sliding">点选空位旁的拼块滑入空位</string>
     <string name="game_puzzle_stats">步数 %1$d · %2$s</string>
     <string name="game_puzzle_solved_title">已见光 · 拼图完成</string>
@@ -412,7 +537,7 @@
 
     <string name="game_dust_title">光尘捕手</string>
     <string name="game_dust_card_sub">莫奈光尘休闲</string>
-    <string name="game_dust_mode_timed">45 秒局</string>
+    <string name="game_dust_mode_timed">45 秒</string>
     <string name="game_dust_mode_endless">无尽冥想</string>
     <string name="game_dust_score_time">得分 %1$d · %2$ds</string>
     <string name="game_dust_score_only">得分 %1$d</string>

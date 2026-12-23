@@ -1,5 +1,6 @@
 package com.changakira.daylit.ui.settings
 
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -31,14 +32,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +51,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -54,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +68,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.changakira.daylit.R
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.ui.components.LiquidGlass
+import com.changakira.daylit.ui.components.LiquidGlassAmbientBackdropBox
+import com.changakira.daylit.ui.components.LiquidGlassTopBar
 import com.changakira.daylit.ui.components.pressScale
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import com.changakira.daylit.ui.theme.Palette
@@ -87,23 +97,26 @@ private fun ThemePickerScreen(onBack: () -> Unit) {
     val preferencesRepository = remember(context) { PreferencesRepository(context) }
     val scope = rememberCoroutineScope()
     val isDark = isSystemInDarkTheme()
-    val currentId = ThemeState.palette.id
+    val currentId = ThemeState.selectedId
+    val glassEnabled = ThemeState.liquidGlassEnabled
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.settings_theme)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back)
-                        )
+    LiquidGlassAmbientBackdropBox(showCustomWallpaper = true) { _ ->
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                LiquidGlassTopBar(
+                    title = { Text(stringResource(R.string.settings_theme)) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back)
+                            )
+                        }
                     }
-                }
-            )
-        }
-    ) { padding ->
+                )
+            }
+        ) { padding ->
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             modifier = Modifier
@@ -113,17 +126,121 @@ private fun ThemePickerScreen(onBack: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-                items(PaletteCatalog.ordered, key = { it.id }) { palette ->
-                    MonetSwatchCard(
-                        palette = palette,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                item(key = PaletteCatalog.DYNAMIC_WALLPAPER_ID, span = { GridItemSpan(maxLineSpan) }) {
+                    DynamicWallpaperThemeCard(
                         isDark = isDark,
-                        isSelected = palette.id == currentId,
+                        isSelected = ThemeState.isDynamicWallpaper,
                         onClick = {
                             detentTick(context)
-                            ThemeState.select(palette.id)
-                            scope.launch { preferencesRepository.setThemePalette(palette.id) }
+                            ThemeState.select(PaletteCatalog.DYNAMIC_WALLPAPER_ID)
+                            scope.launch {
+                                preferencesRepository.setThemePalette(PaletteCatalog.DYNAMIC_WALLPAPER_ID)
+                            }
                         }
+                    )
+                }
+            }
+            items(PaletteCatalog.ordered, key = { it.id }) { palette ->
+                MonetSwatchCard(
+                    palette = palette,
+                    isDark = isDark,
+                    isSelected = !ThemeState.isDynamicWallpaper && palette.id == currentId,
+                    onClick = {
+                        detentTick(context)
+                        ThemeState.select(palette.id)
+                        scope.launch { preferencesRepository.setThemePalette(palette.id) }
+                    }
                 )
+            }
+        }
+    }
+    }
+}
+
+@Composable
+internal fun DynamicWallpaperThemeCard(
+    isDark: Boolean,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val dynScheme = remember(context, isDark) {
+        if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    }
+    val dots = remember(dynScheme) {
+        listOf(dynScheme.primary, dynScheme.secondary, dynScheme.tertiary, dynScheme.primaryContainer)
+    }
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) dynScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        animationSpec = tween(220),
+        label = "dynBorder"
+    )
+    val shape = RoundedCornerShape(16.dp)
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .pressScale(interactionSource, pressedScale = 0.97f)
+            .clip(shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(
+            alpha = if (ThemeState.liquidGlassEnabled) (if (isDark) 0.56f else 0.72f) else 1f
+        ),
+        border = BorderStroke(if (isSelected) 2.dp else 0.8.dp, borderColor),
+        tonalElevation = if (isSelected) 2.dp else 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.palette_dynamic),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.palette_dynamic_sub),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                dots.forEach { c ->
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(c)
+                    )
+                }
+                if (isSelected) {
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = dynScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
@@ -158,7 +275,9 @@ internal fun MonetSwatchCard(
                 onClick = onClick
             ),
         shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(
+            alpha = if (ThemeState.liquidGlassEnabled) (if (isDark) 0.56f else 0.72f) else 1f
+        ),
         border = BorderStroke(if (isSelected) 2.dp else 0.8.dp, borderColor),
         tonalElevation = if (isSelected) 2.dp else 0.dp
     ) {

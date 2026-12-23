@@ -176,19 +176,19 @@ class GalleryAndDoubleTapTest {
     }
 
     @Test
-    fun monetPaletteCatalog_containsSixFourToneCardsAndMapsLegacyIds() {
-        assertEquals(6, PaletteCatalog.ordered.size)
+    fun githubPaletteCatalog_containsEightFourToneCardsAndMapsLegacyIds() {
+        assertEquals(8, PaletteCatalog.ordered.size)
         PaletteCatalog.ordered.forEach { palette ->
             assertEquals(4, palette.cardLightColors.size)
             assertEquals(4, palette.cardDarkColors.size)
         }
-        assertEquals("waterlily", PaletteCatalog.default.id)
-        assertEquals("haystack", PaletteCatalog.fromId("beige").id)
-        assertEquals("seine", PaletteCatalog.fromId("slate").id)
-        assertEquals("rose", PaletteCatalog.fromId("terracotta").id)
-        assertEquals("giverny", PaletteCatalog.fromId("indigo").id)
-        assertEquals("waterlily", PaletteCatalog.fromId("graphite").id)
-        assertEquals("waterlily", PaletteCatalog.fromId("unknown_id").id)
+        assertEquals("flexoki", PaletteCatalog.default.id)
+        assertEquals("kanagawa", PaletteCatalog.fromId("beige").id)
+        assertEquals("nord", PaletteCatalog.fromId("slate").id)
+        assertEquals("rosepine", PaletteCatalog.fromId("terracotta").id)
+        assertEquals("tokyonight", PaletteCatalog.fromId("indigo").id)
+        assertEquals("flexoki", PaletteCatalog.fromId("graphite").id)
+        assertEquals("flexoki", PaletteCatalog.fromId("unknown_id").id)
     }
 
     @Test

@@ -12,6 +12,7 @@ import com.changakira.daylit.MainActivity
 import com.changakira.daylit.R
 import com.changakira.daylit.service.FloatingWindowService
 import com.changakira.daylit.util.PermissionHelper
+import com.changakira.daylit.util.TempDndManager
 
 /**
  * 透明无动画中转页：统一承接所有「主动唤起整理」入口——
@@ -26,10 +27,17 @@ class TriggerSessionActivity : Activity() {
     companion object {
         private const val TAG = "TriggerSessionActivity"
         const val ACTION_START_SESSION = "com.changakira.daylit.action.START_SESSION"
+        const val ACTION_TOGGLE_TEMP_DND = "com.changakira.daylit.action.TOGGLE_TEMP_DND"
 
         fun createIntent(context: Context): Intent =
             Intent(context, TriggerSessionActivity::class.java).apply {
                 action = ACTION_START_SESSION
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+
+        fun createToggleTempDndIntent(context: Context): Intent =
+            Intent(context, TriggerSessionActivity::class.java).apply {
+                action = ACTION_TOGGLE_TEMP_DND
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
     }
@@ -76,6 +84,11 @@ class TriggerSessionActivity : Activity() {
     }
 
     private fun handleTrigger() {
+        if (intent?.action == ACTION_TOGGLE_TEMP_DND) {
+            val next = TempDndManager.toggleAsync(applicationContext, showToast = true)
+            Log.i(TAG, "TempDnd toggled -> $next t=${SystemClock.elapsedRealtime()}ms")
+            return
+        }
         if (!PermissionHelper.hasQuickTriggerPermissions(this)) {
             Toast.makeText(this, getString(R.string.trigger_need_perms), Toast.LENGTH_SHORT).show()
             runCatching {

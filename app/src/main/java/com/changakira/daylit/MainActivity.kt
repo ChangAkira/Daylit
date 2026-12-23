@@ -48,10 +48,16 @@ import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.service.BackgroundService
 import com.changakira.daylit.service.QuickSortTileService
+import com.changakira.daylit.service.TempDndTileService
 import com.changakira.daylit.service.FloatingWindowService
 import com.changakira.daylit.ui.components.LiquidGlass
+import com.changakira.daylit.ui.components.LiquidGlassAmbientBackdropBox
+import com.changakira.daylit.ui.components.LiquidGlassBackdrop
+import com.changakira.daylit.ui.components.LiquidGlassButton
+import com.changakira.daylit.ui.components.LiquidGlassButtonVariant
+import com.changakira.daylit.ui.components.LiquidGlassSwitch
 import com.changakira.daylit.ui.components.PaletteCard
-import com.changakira.daylit.ui.components.pressScale
+import com.changakira.daylit.ui.components.liquidGlassSurface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.HorizontalDivider
@@ -68,6 +74,7 @@ import com.changakira.daylit.ui.onboarding.OnboardingActivity
 import com.changakira.daylit.ui.settings.SettingsActivity
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import com.changakira.daylit.ui.theme.ThemeState
+import com.changakira.daylit.util.AutostartHelper
 import com.changakira.daylit.util.PermissionHelper
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -101,6 +108,7 @@ class MainActivity : ComponentActivity() {
      */
     private val permissionsGranted = mutableStateOf(false)
     private val batteryOptimizationIgnored = mutableStateOf(true)
+    private val systemBackgroundRestricted = mutableStateOf(false)
     private val permissionWarningHighlighted = mutableStateOf(false)
 
     // 单次请求流程上下文，严禁在结果回调里递归再次发起运行时权限弹窗，彻底杜绝「不再询问」闪退死循环
@@ -157,6 +165,7 @@ class MainActivity : ComponentActivity() {
         preferencesRepository = PreferencesRepository(this)
         permissionsGranted.value = PermissionHelper.hasAllCorePermissions(this)
         batteryOptimizationIgnored.value = isIgnoringBatteryOptimizations(this)
+        systemBackgroundRestricted.value = AutostartHelper.isSystemBackgroundRestricted(this)
         enableEdgeToEdge()
         setContent {
             PHOTOSMANAGERTheme {
@@ -168,6 +177,7 @@ class MainActivity : ComponentActivity() {
                         hasAllPermissions = permissionsGranted.value,
                         permissionWarningHighlighted = permissionWarningHighlighted.value,
                         isBatteryOptimizationIgnored = batteryOptimizationIgnored.value,
+                        isSystemBackgroundRestricted = systemBackgroundRestricted.value,
                         onToggleServiceRequest = { targetEnabled ->
                             handleToggleService(targetEnabled)
                         },
@@ -186,8 +196,11 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         batteryOptimizationIgnored.value = isIgnoringBatteryOptimizations(this)
+        systemBackgroundRestricted.value = AutostartHelper.isSystemBackgroundRestricted(this)
         completePendingServiceEnableIfReady()
         syncPermissionAndServiceState()
+        QuickSortTileService.requestSync(this)
+        TempDndTileService.requestSync(this)
     }
 
     private fun checkFirstLaunch() {
@@ -368,6 +381,7 @@ fun MainScreen(
     hasAllPermissions: Boolean,
     permissionWarningHighlighted: Boolean,
     isBatteryOptimizationIgnored: Boolean,
+    isSystemBackgroundRestricted: Boolean = false,
     onToggleServiceRequest: (Boolean) -> Unit,
     onOpenGallery: () -> Unit,
     onOpenSettings: () -> Unit
@@ -376,10 +390,13 @@ fun MainScreen(
     val scope = rememberCoroutineScope()
     val preferencesRepository = remember { PreferencesRepository(context) }
     val isServiceEnabled by preferencesRepository.isServiceEnabled.collectAsState(initial = false)
+    val autostartDismissed by preferencesRepository.autostartReminderDismissed.collectAsState(initial = true)
     val photosPerSession by preferencesRepository.photosPerSession
         .collectAsState(initial = PreferencesRepository.DEFAULT_PHOTOS_PER_SESSION)
     val sortingMode by preferencesRepository.sortingMode
         .collectAsState(initial = PreferencesRepository.DEFAULT_SORTING_MODE)
+    val tempDndEnabled by preferencesRepository.tempDndEnabled
+        .collectAsState(initial = false)
     val lastSeenVersion by preferencesRepository.lastSeenChangelogVersion.collectAsState(initial = null)
     val appVersion = remember(context) {
         runCatching {
@@ -402,7 +419,9 @@ fun MainScreen(
         SortingMode.INCREMENTAL_ONLY -> stringResource(R.string.mode_short_incremental_only)
     }
     val statusText = when (serviceStatus) {
-        HomeServiceStatus.RUNNING -> if (sortingMode == SortingMode.INCREMENTAL_ONLY) {
+        HomeServiceStatus.RUNNING -> if (tempDndEnabled) {
+            stringResource(R.string.main_running_temp_dnd)
+        } else if (sortingMode == SortingMode.INCREMENTAL_ONLY) {
             stringResource(R.string.main_running_mode_only, modeShortLabel)
         } else {
             stringResource(R.string.main_running_with_mode, modeShortLabel, photosPerSession)
@@ -413,7 +432,10 @@ fun MainScreen(
 
     val scroll = rememberScrollState()
     val centered = scroll.maxValue == 0
+    val isDark = isSystemInDarkTheme()
+    val glassEnabled = ThemeState.liquidGlassEnabled
 
+    LiquidGlassAmbientBackdropBox(showCustomWallpaper = true) { homeBackdrop ->
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -489,37 +511,42 @@ fun MainScreen(
             isRunning = effectiveRunning,
             isWarning = serviceStatus == HomeServiceStatus.MISSING_PERMISSIONS && permissionWarningHighlighted,
             text = statusText,
+            backdrop = homeBackdrop,
             onToggle = onToggleServiceRequest
         )
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        val galleryInteraction = remember { MutableInteractionSource() }
-        FilledTonalButton(
+        LiquidGlassButton(
             onClick = onOpenGallery,
+            variant = LiquidGlassButtonVariant.SECONDARY,
+            cornerRadius = 14.dp,
+            backdrop = homeBackdrop,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(50.dp)
-                .pressScale(galleryInteraction),
-            interactionSource = galleryInteraction,
-            shape = RoundedCornerShape(14.dp)
         ) {
-            Text(stringResource(R.string.home_open_gallery))
+            Text(
+                text = stringResource(R.string.home_open_gallery),
+                fontWeight = FontWeight.Medium
+            )
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        val settingsInteraction = remember { MutableInteractionSource() }
-        Button(
+        LiquidGlassButton(
             onClick = onOpenSettings,
+            variant = LiquidGlassButtonVariant.PRIMARY,
+            cornerRadius = 14.dp,
+            backdrop = homeBackdrop,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(50.dp)
-                .pressScale(settingsInteraction),
-            interactionSource = settingsInteraction,
-            shape = RoundedCornerShape(14.dp)
         ) {
-            Text(stringResource(R.string.home_open_settings))
+            Text(
+                text = stringResource(R.string.home_open_settings),
+                fontWeight = FontWeight.Medium
+            )
         }
 
         // 电池优化卡：未放行时平滑出现，放行返回后柔和收起
@@ -549,29 +576,91 @@ fun MainScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        PaletteCard(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(0.dp)
+        // 自启动与后台运行卡：系统检测到后台受限时主动提示，否则作为一次性引导提醒（点击前往设置或不再提示后即收起，不再常驻主页）
+        val showAutostartCard = isSystemBackgroundRestricted || !autostartDismissed
+        AnimatedVisibility(
+            visible = showAutostartCard,
+            enter = expandVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ) + fadeIn(tween(220)),
+            exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.home_autostart_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = stringResource(R.string.home_autostart_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                PaletteCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home_autostart_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(
+                                if (isSystemBackgroundRestricted) R.string.home_autostart_restricted_body
+                                else R.string.home_autostart_body
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (!isSystemBackgroundRestricted) {
+                                LiquidGlassButton(
+                                    onClick = {
+                                        scope.launch {
+                                            preferencesRepository.setAutostartReminderDismissed(true)
+                                        }
+                                    },
+                                    variant = LiquidGlassButtonVariant.NEUTRAL,
+                                    cornerRadius = 12.dp,
+                                    backdrop = homeBackdrop,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.home_autostart_dismiss),
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                            LiquidGlassButton(
+                                onClick = {
+                                    scope.launch {
+                                        preferencesRepository.setAutostartReminderDismissed(true)
+                                    }
+                                    AutostartHelper.openAutostartSettings(context)
+                                },
+                                variant = LiquidGlassButtonVariant.PRIMARY,
+                                cornerRadius = 12.dp,
+                                backdrop = homeBackdrop,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.home_battery_settings),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -599,6 +688,7 @@ fun MainScreen(
                 }
             )
         }
+    }
     }
 
     if (showChangelogDialog) {
@@ -632,7 +722,8 @@ fun MainScreen(
             text = {
                 val changelogReleases = remember(context) {
                     listOf(
-                        "v3.4" to context.resources.getStringArray(R.array.home_whats_new_items),
+                        "v3.5" to context.resources.getStringArray(R.array.home_whats_new_items),
+                        "v3.4" to context.resources.getStringArray(R.array.changelog_v34_items),
                         "v3.3" to context.resources.getStringArray(R.array.changelog_v33_items),
                         "v3.2" to context.resources.getStringArray(R.array.changelog_v32_items),
                         "v3.1" to context.resources.getStringArray(R.array.changelog_v31_items),
@@ -695,15 +786,16 @@ private fun ServiceStatusToggleBar(
     isRunning: Boolean,
     isWarning: Boolean,
     text: String,
+    backdrop: LiquidGlassBackdrop? = null,
     onToggle: (Boolean) -> Unit
 ) {
     val isDark = isSystemInDarkTheme()
     val glassEnabled = ThemeState.liquidGlassEnabled
     val bgColor by animateColorAsState(
         targetValue = when {
-            isRunning -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (glassEnabled) 0.72f else 0.78f)
-            isWarning -> MaterialTheme.colorScheme.errorContainer.copy(alpha = if (glassEnabled) 0.68f else 0.78f)
-            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (glassEnabled) 0.84f else 1f)
+            isRunning -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (glassEnabled) 0.58f else 0.78f)
+            isWarning -> MaterialTheme.colorScheme.errorContainer.copy(alpha = if (glassEnabled) 0.62f else 0.78f)
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (glassEnabled) 0.62f else 1f)
         },
         animationSpec = tween(220),
         label = "serviceBarBg"
@@ -738,14 +830,25 @@ private fun ServiceStatusToggleBar(
     } else {
         BorderStroke(1.dp, borderColor)
     }
+    val useLiveGlass = glassEnabled && backdrop != null
     Surface(
         shape = shape,
-        color = bgColor,
+        color = if (useLiveGlass) Color.Transparent else bgColor,
         border = border,
         modifier = Modifier
             .fillMaxWidth()
             .height(50.dp)
             .clip(shape)
+            .liquidGlassSurface(
+                backdrop = backdrop,
+                shape = shape,
+                tint = bgColor,
+                isDark = isDark,
+                enabled = useLiveGlass,
+                cornerRadius = 14.dp,
+                blurRadius = 18.dp,
+                refraction = 10.dp
+            )
             .clickable { onToggle(!isRunning) }
     ) {
         Row(
@@ -766,13 +869,9 @@ private fun ServiceStatusToggleBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Switch(
+            LiquidGlassSwitch(
                 checked = isRunning,
-                onCheckedChange = onToggle,
-                modifier = Modifier.graphicsLayer {
-                    scaleX = 0.78f
-                    scaleY = 0.78f
-                }
+                onCheckedChange = onToggle
             )
         }
     }
@@ -817,12 +916,15 @@ private fun WarningCardBody(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(2.dp))
-        Button(
+        LiquidGlassButton(
             onClick = onAction,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
+            variant = LiquidGlassButtonVariant.PRIMARY,
+            cornerRadius = 12.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp)
         ) {
-            Text(actionText)
+            Text(actionText, fontWeight = FontWeight.Medium)
         }
     }
 }

@@ -44,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.changakira.daylit.R
+import com.changakira.daylit.ui.components.LiquidGlassAmbientBackdropBox
+import com.changakira.daylit.ui.components.LiquidGlassTopBar
 import com.changakira.daylit.ui.components.PaletteCard
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import com.changakira.daylit.ui.trigger.TriggerSessionActivity
@@ -81,10 +83,11 @@ private fun ShortcutGuideScreen(onBack: () -> Unit) {
         ).show()
     }
 
+    LiquidGlassAmbientBackdropBox { _ ->
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
+            LiquidGlassTopBar(
                 title = {
                     Text(
                         text = stringResource(R.string.shortcut_guide_title),
@@ -99,8 +102,7 @@ private fun ShortcutGuideScreen(onBack: () -> Unit) {
                             contentDescription = stringResource(R.string.cd_back)
                         )
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                }
             )
         }
     ) { innerPadding ->
@@ -160,6 +162,11 @@ private fun ShortcutGuideScreen(onBack: () -> Unit) {
                             label = stringResource(R.string.shortcut_guide_action_label),
                             code = TriggerSessionActivity.ACTION_START_SESSION,
                             onCopy = { copyText("Action", TriggerSessionActivity.ACTION_START_SESSION) }
+                        )
+                        CopyableCodeBlock(
+                            label = stringResource(R.string.shortcut_guide_temp_dnd_action_label),
+                            code = TriggerSessionActivity.ACTION_TOGGLE_TEMP_DND,
+                            onCopy = { copyText("TempDndAction", TriggerSessionActivity.ACTION_TOGGLE_TEMP_DND) }
                         )
                         CopyableCodeBlock(
                             label = stringResource(R.string.shortcut_guide_component_label),
@@ -228,6 +235,7 @@ private fun ShortcutGuideScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
     }
 }
 

@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import android.view.ViewConfiguration
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
@@ -63,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -75,12 +77,18 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.data.session.SessionPreloader
 import com.changakira.daylit.data.session.SessionStore
 import com.changakira.daylit.ui.components.EmptyState
+import com.changakira.daylit.ui.components.LiquidGlassAmbientBackdropBox
+import com.changakira.daylit.ui.components.LiquidGlassCheckbox
+import com.changakira.daylit.ui.components.LiquidGlassTopBar
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 相册选择从设置主页收进来的一级页面。
@@ -97,6 +105,7 @@ class AlbumPickerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val isIncrementalMode = intent?.getBooleanExtra(EXTRA_INCREMENTAL_MODE, false) == true
         setContent {
             PHOTOSMANAGERTheme {
@@ -130,13 +139,15 @@ fun AlbumPickerScreen(
     val flaggedAlbums by preferencesRepository.flaggedAlbums.collectAsState(initial = emptySet())
     val incrementalFlaggedAlbums by preferencesRepository.incrementalFlaggedAlbums.collectAsState(initial = emptySet())
 
-    suspend fun refreshAlbumsAndSync() {
+    suspend fun refreshAlbumsAndSync(forceMediaSync: Boolean) {
         try {
-            val latestAlbums = photoRepository.getAllAlbumNames()
+            val latestAlbums = withContext(Dispatchers.IO) { photoRepository.getAllAlbumNames() }
             allAlbums = latestAlbums
-            if (!isIncrementalMode) {
-                val cleanedEnabled = photoRepository.syncStoredAlbums(preferencesRepository)
-                SessionStore.syncWithMediaStore(context, cleanedEnabled)
+            if (!isIncrementalMode && forceMediaSync) {
+                withContext(Dispatchers.IO) {
+                    val cleanedEnabled = photoRepository.syncStoredAlbums(preferencesRepository)
+                    SessionStore.syncWithMediaStore(context, cleanedEnabled)
+                }
             }
         } catch (e: Exception) {
             android.util.Log.e("AlbumPickerActivity", "读取相册失败", e)
@@ -144,14 +155,14 @@ fun AlbumPickerScreen(
     }
 
     LaunchedEffect(Unit) {
-        refreshAlbumsAndSync()
+        refreshAlbumsAndSync(forceMediaSync = SessionPreloader.mediaDirty)
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val lifecycleObserver = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                scope.launch { refreshAlbumsAndSync() }
+            if (event == Lifecycle.Event.ON_RESUME && allAlbums.isNotEmpty() && SessionPreloader.mediaDirty) {
+                scope.launch { refreshAlbumsAndSync(forceMediaSync = true) }
             }
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
@@ -162,7 +173,7 @@ fun AlbumPickerScreen(
                 debounceJob?.cancel()
                 debounceJob = scope.launch {
                     delay(350L)
-                    refreshAlbumsAndSync()
+                    refreshAlbumsAndSync(forceMediaSync = true)
                 }
             }
         }
@@ -211,9 +222,11 @@ fun AlbumPickerScreen(
         detentTick(context)
     }
 
+    LiquidGlassAmbientBackdropBox { _ ->
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
+            LiquidGlassTopBar(
                 title = {
                     Text(
                         stringResource(
@@ -301,6 +314,7 @@ fun AlbumPickerScreen(
                 }
             }
         }
+    }
     }
 }
 
@@ -402,7 +416,7 @@ private fun AlbumRow(
                     tint = MaterialTheme.colorScheme.tertiary
                 )
             }
-            Checkbox(
+            LiquidGlassCheckbox(
                 checked = checked,
                 onCheckedChange = { onToggleCheck() }
             )

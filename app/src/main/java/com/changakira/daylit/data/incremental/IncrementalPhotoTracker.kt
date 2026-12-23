@@ -154,19 +154,56 @@ object IncrementalPhotoTracker {
         val newSelections = filtered.matchedPhotos.map { photo ->
             PhotoSelection(photoInfo = photo, fromIncremental = true)
         }
+        val unlimitedInc = prefs.unlimitedIncremental.first()
+        val sessionCap = prefs.photosPerSession.first()
 
         if (SessionStore.isActive) {
-            val appended = SessionStore.appendIncremental(appContext, newSelections)
-            if (appended > 0) {
-                SessionPreloader.prefetchAround(appContext, SessionStore.queue, SessionStore.currentIndex)
-                Log.d(TAG, "增量模式：已将 $appended 张新照片立即加入当前整理队列")
+            if (unlimitedInc) {
+                val appended = SessionStore.appendIncremental(appContext, newSelections)
+                if (appended > 0) {
+                    SessionPreloader.prefetchAround(appContext, SessionStore.queue, SessionStore.currentIndex)
+                    Log.d(TAG, "增量模式（不限张数）：已将 $appended 张新照片立即加入当前整理队列")
+                }
+                return appended
+            } else {
+                val overflowUris = SessionStore.prioritizeIncrementalWithCap(
+                    context = appContext,
+                    extra = newSelections,
+                    maxQueueSize = sessionCap
+                )
+                if (overflowUris.isNotEmpty()) {
+                    prefs.addPendingIncrementalUris(overflowUris)
+                }
+                val immediateAdded = (newSelections.size - overflowUris.size).coerceAtLeast(0)
+                if (immediateAdded > 0) {
+                    SessionPreloader.prefetchAround(appContext, SessionStore.queue, SessionStore.currentIndex)
+                }
+                return newSelections.size
             }
-            return appended
         } else {
             prefs.addPendingIncrementalUris(filtered.matchedPhotos.map { it.uri })
             SessionPreloader.invalidatePreparedRound()
             Log.d(TAG, "增量模式：已暂存 ${filtered.matchedPhotos.size} 张新照片，待下轮整理自动加入队列")
             return filtered.matchedPhotos.size
         }
+    }
+
+    /**
+     * 危险操作「增量释放」：
+     * 将当前所有等待优先判断的增量图片（包括暂存队列与活跃队列中尚未判断的增量图片）全部释放，
+     * 并将增量水位线推进至当前时刻，使这些照片不再被强制优先推送（不删除文件、不标记已判断）。
+     * 返回本次释放的增量图片总张数。
+     */
+    suspend fun releaseCurrentIncremental(context: Context): Int = scanMutex.withLock {
+        val appContext = context.applicationContext
+        val prefs = PreferencesRepository(appContext)
+        SessionStore.restoreIfNeeded(appContext)
+        val pendingList = prefs.pendingIncrementalUris.first()
+        val nowSec = System.currentTimeMillis() / 1000L
+        prefs.clearPendingIncrementalUris(advanceWatermarkToSec = nowSec)
+        val releasedActive = SessionStore.releaseActiveIncremental(appContext)
+        SessionPreloader.invalidatePreparedRound()
+        SessionPreloader.prepareAsync(appContext, forceSync = false)
+        pendingList.size + releasedActive
     }
 }

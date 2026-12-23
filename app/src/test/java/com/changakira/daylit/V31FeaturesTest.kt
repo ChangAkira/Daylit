@@ -58,20 +58,23 @@ class V31FeaturesTest {
     }
 
     @Test
-    fun deferOption_coversAllRequestedRoundsDaysAndJokeOptions() {
-        assertEquals(listOf(1, 3, 5, 7, 10, 15), DeferOption.roundOptions.map { it.amount })
-        assertTrue(DeferOption.roundOptions.all { it.unit == DeferUnit.ROUNDS && !it.isJokeOption })
+    fun deferOption_keepsOnlyThreeStreamlinedOptionsWithSafeFallback() {
+        assertEquals(
+            listOf(DeferOption.ROUNDS_3, DeferOption.DAYS_1, DeferOption.DAYS_3),
+            DeferOption.ordered
+        )
+        assertEquals(DeferUnit.ROUNDS, DeferOption.ROUNDS_3.unit)
+        assertEquals(3, DeferOption.ROUNDS_3.amount)
+        assertEquals(DeferUnit.DAYS, DeferOption.DAYS_1.unit)
+        assertEquals(1, DeferOption.DAYS_1.amount)
+        assertEquals(DeferUnit.DAYS, DeferOption.DAYS_3.unit)
+        assertEquals(3, DeferOption.DAYS_3.amount)
 
-        assertEquals(listOf(1, 3, 5, 7, 10, 15), DeferOption.dayOptions.map { it.amount })
-        assertTrue(DeferOption.dayOptions.all { it.unit == DeferUnit.DAYS && !it.isJokeOption })
-
-        assertEquals(listOf(DeferOption.YEAR_1, DeferOption.YEARS_5), DeferOption.jokeOptions)
-        assertTrue(DeferOption.jokeOptions.all { it.isJokeOption })
-
-        assertEquals(DeferOption.ROUNDS_1, DeferOption.fromId(null))
-        assertEquals(DeferOption.ROUNDS_1, DeferOption.fromId("unknown"))
-        assertEquals(DeferOption.YEARS_5, DeferOption.fromId("y5"))
-        assertEquals(DeferOption.DAYS_7, DeferOption.fromId("d7"))
+        assertEquals(DeferOption.ROUNDS_3, DeferOption.fromId(null))
+        assertEquals(DeferOption.ROUNDS_3, DeferOption.fromId("unknown"))
+        assertEquals(DeferOption.ROUNDS_3, DeferOption.fromId("y5"))
+        assertEquals(DeferOption.DAYS_1, DeferOption.fromId("d1"))
+        assertEquals(DeferOption.DAYS_3, DeferOption.fromId("d3"))
     }
 
     @Test
@@ -92,14 +95,14 @@ class V31FeaturesTest {
         val dayRec = PreferencesRepository.createDeferredRecord(
             uri = "content://media/external/images/media/2",
             fromIncremental = true,
-            option = DeferOption.DAYS_5,
+            option = DeferOption.DAYS_3,
             currentRound = 10L,
             nowMillis = now
         )
         assertNull(dayRec.dueAtRound)
-        assertEquals(now + 5L * PreferencesRepository.DAY_MILLIS, dayRec.dueAtMillis)
-        assertFalse(dayRec.isDue(currentRound = 99L, nowMillis = now + 4L * PreferencesRepository.DAY_MILLIS))
-        assertTrue(dayRec.isDue(currentRound = 10L, nowMillis = now + 5L * PreferencesRepository.DAY_MILLIS))
+        assertEquals(now + 3L * PreferencesRepository.DAY_MILLIS, dayRec.dueAtMillis)
+        assertFalse(dayRec.isDue(currentRound = 99L, nowMillis = now + 2L * PreferencesRepository.DAY_MILLIS))
+        assertTrue(dayRec.isDue(currentRound = 10L, nowMillis = now + 3L * PreferencesRepository.DAY_MILLIS))
 
         val (due, sleeping) = PreferencesRepository.splitDueDeferred(
             records = listOf(roundRec, dayRec),

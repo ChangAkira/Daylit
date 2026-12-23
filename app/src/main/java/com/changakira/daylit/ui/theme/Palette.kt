@@ -8,14 +8,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import com.changakira.daylit.R
+import com.changakira.daylit.data.repository.CustomBgMaskStyle
+import com.changakira.daylit.data.repository.PreferencesRepository
 
 /**
- * 一套配色 = 亮色 + 暗色两个 ColorScheme + 一组相近莫奈色卡预览。
- * 暗色跟随系统深浅色自动切换，不单设开关。
- *
- * 每套配色仅定义控件层（primary / secondary / tertiary / error 及对应 Container / on* 与 inversePrimary），
- * 所有中性底色、卡片、正文与描边均由 Neutral 统一提供，确保换主题时文字与界面通透度始终稳定。
+ * 专为「见光 (Daylit)」与光学液态玻璃调校的克制通透配色体系：
+ * 1. 亮色基底采用柔和晨雾底（#F3F4F6 仅混入 ~1.8% 主题冷暖倾向）+ 高明度纯白晶面卡片（#FCFCFE），
+ *    使卡片与液态玻璃控件始终明亮洁净、绝不发灰泛黄；
+ * 2. 暗色基底采用深邃曜石黑（#111215）+ 通透墨晶卡片（#1B1C20），低眩光护眼；
+ * 3. 每套主题的色卡预览均采用克制和谐的同色系四阶渐变，亮/暗色保持一致色相家族，不杂乱撞色。
  */
 class Palette(
     val id: String,
@@ -28,46 +31,80 @@ class Palette(
     val dark: ColorScheme
 )
 
-/** 中性色阶：所有主题共用，深浅各一组。 */
-private object Neutral {
-    val lightBackground = Color(0xFFF6F5F4)
-    val lightOnBackground = Color(0xFF474645)
-    val lightSurface = Color(0xFFEEEDEB)
-    val lightOnSurface = Color(0xFF474645)
-    val lightSurfaceVariant = Color(0xFFE1E0DE)
-    val lightOnSurfaceVariant = Color(0xFF656462)
+internal object BaseNeutral {
+    val lightBackground = Color(0xFFF3F4F6)
+    val lightOnBackground = Color(0xFF1F2024)
+    val lightSurface = Color(0xFFFCFCFE)
+    val lightOnSurface = Color(0xFF1F2024)
+    val lightSurfaceVariant = Color(0xFFE9EBEF)
+    val lightOnSurfaceVariant = Color(0xFF5A5D64)
     val lightSurfaceContainerLowest = Color(0xFFFFFFFF)
-    val lightSurfaceContainerLow = Color(0xFFF6F5F4)
-    val lightSurfaceContainer = Color(0xFFF2F1F0)
-    val lightSurfaceContainerHigh = Color(0xFFEAE9E7)
-    val lightSurfaceContainerHighest = Color(0xFFE3E2E1)
-    val lightSurfaceBright = Color(0xFFF8F7F6)
-    val lightSurfaceDim = Color(0xFFDCDBD9)
-    val lightInverseSurface = Color(0xFF666361)
-    val lightInverseOnSurface = Color(0xFFFCFBFA)
-    val lightOutline = Color(0xFF9B9A97)
-    val lightOutlineVariant = Color(0xFFCAC9C6)
+    val lightSurfaceContainerLow = Color(0xFFF7F8FA)
+    val lightSurfaceContainer = Color(0xFFF0F2F5)
+    val lightSurfaceContainerHigh = Color(0xFFEAECEF)
+    val lightSurfaceContainerHighest = Color(0xFFE3E5E9)
+    val lightSurfaceBright = Color(0xFFFFFFFF)
+    val lightSurfaceDim = Color(0xFFDADCE0)
+    val lightInverseSurface = Color(0xFF2D2F33)
+    val lightInverseOnSurface = Color(0xFFF8F9FB)
+    val lightOutline = Color(0xFF8A8E96)
+    val lightOutlineVariant = Color(0xFFD0D3DA)
 
-    val darkBackground = Color(0xFF171718)
-    val darkOnBackground = Color(0xFFE4E3E1)
-    val darkSurface = Color(0xFF2F2E30)
-    val darkOnSurface = Color(0xFFE4E3E1)
-    val darkSurfaceVariant = Color(0xFF2E2E31)
-    val darkOnSurfaceVariant = Color(0xFFC5C4C2)
-    val darkSurfaceContainerLowest = Color(0xFF0E0E0F)
-    val darkSurfaceContainerLow = Color(0xFF171718)
-    val darkSurfaceContainer = Color(0xFF1E1E20)
-    val darkSurfaceContainerHigh = Color(0xFF262628)
-    val darkSurfaceContainerHighest = Color(0xFF2F2E30)
-    val darkSurfaceBright = Color(0xFF232325)
-    val darkSurfaceDim = Color(0xFF131314)
-    val darkInverseSurface = Color(0xFFC5C5C4)
-    val darkInverseOnSurface = Color(0xFF151513)
-    val darkOutline = Color(0xFF71706E)
-    val darkOutlineVariant = Color(0xFF585857)
+    val darkBackground = Color(0xFF111215)
+    val darkOnBackground = Color(0xFFE7E8EC)
+    val darkSurface = Color(0xFF1B1C20)
+    val darkOnSurface = Color(0xFFE7E8EC)
+    val darkSurfaceVariant = Color(0xFF26282E)
+    val darkOnSurfaceVariant = Color(0xFFA6A9B2)
+    val darkSurfaceContainerLowest = Color(0xFF0C0D0F)
+    val darkSurfaceContainerLow = Color(0xFF16171B)
+    val darkSurfaceContainer = Color(0xFF1D1F24)
+    val darkSurfaceContainerHigh = Color(0xFF25272D)
+    val darkSurfaceContainerHighest = Color(0xFF2E3037)
+    val darkSurfaceBright = Color(0xFF2B2D34)
+    val darkSurfaceDim = Color(0xFF0F1013)
+    val darkInverseSurface = Color(0xFFE5E6EA)
+    val darkInverseOnSurface = Color(0xFF18191C)
+    val darkOutline = Color(0xFF737680)
+    val darkOutlineVariant = Color(0xFF3A3D45)
+}
+
+internal fun applySubtleUndertone(
+    baseScheme: ColorScheme,
+    undertone: Color,
+    isDark: Boolean
+): ColorScheme {
+    val bgRatio = if (isDark) 0.028f else 0.020f
+    val surfRatio = if (isDark) 0.032f else 0.014f
+    val containerRatio = if (isDark) 0.036f else 0.024f
+    val outlineRatio = if (isDark) 0.05f else 0.04f
+    return baseScheme.copy(
+        background = lerp(if (isDark) BaseNeutral.darkBackground else BaseNeutral.lightBackground, undertone, bgRatio),
+        onBackground = if (isDark) BaseNeutral.darkOnBackground else BaseNeutral.lightOnBackground,
+        surface = lerp(if (isDark) BaseNeutral.darkSurface else BaseNeutral.lightSurface, undertone, surfRatio),
+        onSurface = if (isDark) BaseNeutral.darkOnSurface else BaseNeutral.lightOnSurface,
+        surfaceVariant = lerp(if (isDark) BaseNeutral.darkSurfaceVariant else BaseNeutral.lightSurfaceVariant, undertone, containerRatio),
+        onSurfaceVariant = if (isDark) BaseNeutral.darkOnSurfaceVariant else BaseNeutral.lightOnSurfaceVariant,
+        surfaceContainerLowest = if (isDark) {
+            lerp(BaseNeutral.darkSurfaceContainerLowest, undertone, bgRatio * 0.5f)
+        } else {
+            BaseNeutral.lightSurfaceContainerLowest
+        },
+        surfaceContainerLow = lerp(if (isDark) BaseNeutral.darkSurfaceContainerLow else BaseNeutral.lightSurfaceContainerLow, undertone, surfRatio),
+        surfaceContainer = lerp(if (isDark) BaseNeutral.darkSurfaceContainer else BaseNeutral.lightSurfaceContainer, undertone, containerRatio),
+        surfaceContainerHigh = lerp(if (isDark) BaseNeutral.darkSurfaceContainerHigh else BaseNeutral.lightSurfaceContainerHigh, undertone, containerRatio),
+        surfaceContainerHighest = lerp(if (isDark) BaseNeutral.darkSurfaceContainerHighest else BaseNeutral.lightSurfaceContainerHighest, undertone, containerRatio),
+        surfaceBright = if (isDark) lerp(BaseNeutral.darkSurfaceBright, undertone, surfRatio) else BaseNeutral.lightSurfaceBright,
+        surfaceDim = lerp(if (isDark) BaseNeutral.darkSurfaceDim else BaseNeutral.lightSurfaceDim, undertone, containerRatio),
+        inverseSurface = if (isDark) BaseNeutral.darkInverseSurface else BaseNeutral.lightInverseSurface,
+        inverseOnSurface = if (isDark) BaseNeutral.darkInverseOnSurface else BaseNeutral.lightInverseOnSurface,
+        outline = lerp(if (isDark) BaseNeutral.darkOutline else BaseNeutral.lightOutline, undertone, outlineRatio),
+        outlineVariant = lerp(if (isDark) BaseNeutral.darkOutlineVariant else BaseNeutral.lightOutlineVariant, undertone, outlineRatio)
+    )
 }
 
 private fun lightScheme(
+    undertone: Color,
     primary: Color,
     onPrimary: Color,
     primaryContainer: Color,
@@ -85,44 +122,32 @@ private fun lightScheme(
     errorContainer: Color,
     onErrorContainer: Color,
     inversePrimary: Color
-): ColorScheme = lightColorScheme(
-    primary = primary,
-    onPrimary = onPrimary,
-    primaryContainer = primaryContainer,
-    onPrimaryContainer = onPrimaryContainer,
-    secondary = secondary,
-    onSecondary = onSecondary,
-    secondaryContainer = secondaryContainer,
-    onSecondaryContainer = onSecondaryContainer,
-    tertiary = tertiary,
-    onTertiary = onTertiary,
-    tertiaryContainer = tertiaryContainer,
-    onTertiaryContainer = onTertiaryContainer,
-    error = error,
-    onError = onError,
-    errorContainer = errorContainer,
-    onErrorContainer = onErrorContainer,
-    inversePrimary = inversePrimary,
-    background = Neutral.lightBackground,
-    onBackground = Neutral.lightOnBackground,
-    surface = Neutral.lightSurface,
-    onSurface = Neutral.lightOnSurface,
-    surfaceVariant = Neutral.lightSurfaceVariant,
-    onSurfaceVariant = Neutral.lightOnSurfaceVariant,
-    surfaceContainerLowest = Neutral.lightSurfaceContainerLowest,
-    surfaceContainerLow = Neutral.lightSurfaceContainerLow,
-    surfaceContainer = Neutral.lightSurfaceContainer,
-    surfaceContainerHigh = Neutral.lightSurfaceContainerHigh,
-    surfaceContainerHighest = Neutral.lightSurfaceContainerHighest,
-    surfaceBright = Neutral.lightSurfaceBright,
-    surfaceDim = Neutral.lightSurfaceDim,
-    inverseSurface = Neutral.lightInverseSurface,
-    inverseOnSurface = Neutral.lightInverseOnSurface,
-    outline = Neutral.lightOutline,
-    outlineVariant = Neutral.lightOutlineVariant,
+): ColorScheme = applySubtleUndertone(
+    baseScheme = lightColorScheme(
+        primary = primary,
+        onPrimary = onPrimary,
+        primaryContainer = primaryContainer,
+        onPrimaryContainer = onPrimaryContainer,
+        secondary = secondary,
+        onSecondary = onSecondary,
+        secondaryContainer = secondaryContainer,
+        onSecondaryContainer = onSecondaryContainer,
+        tertiary = tertiary,
+        onTertiary = onTertiary,
+        tertiaryContainer = tertiaryContainer,
+        onTertiaryContainer = onTertiaryContainer,
+        error = error,
+        onError = onError,
+        errorContainer = errorContainer,
+        onErrorContainer = onErrorContainer,
+        inversePrimary = inversePrimary
+    ),
+    undertone = undertone,
+    isDark = false
 )
 
 private fun darkScheme(
+    undertone: Color,
     primary: Color,
     onPrimary: Color,
     primaryContainer: Color,
@@ -140,369 +165,518 @@ private fun darkScheme(
     errorContainer: Color,
     onErrorContainer: Color,
     inversePrimary: Color
-): ColorScheme = darkColorScheme(
-    primary = primary,
-    onPrimary = onPrimary,
-    primaryContainer = primaryContainer,
-    onPrimaryContainer = onPrimaryContainer,
-    secondary = secondary,
-    onSecondary = onSecondary,
-    secondaryContainer = secondaryContainer,
-    onSecondaryContainer = onSecondaryContainer,
-    tertiary = tertiary,
-    onTertiary = onTertiary,
-    tertiaryContainer = tertiaryContainer,
-    onTertiaryContainer = onTertiaryContainer,
-    error = error,
-    onError = onError,
-    errorContainer = errorContainer,
-    onErrorContainer = onErrorContainer,
-    inversePrimary = inversePrimary,
-    background = Neutral.darkBackground,
-    onBackground = Neutral.darkOnBackground,
-    surface = Neutral.darkSurface,
-    onSurface = Neutral.darkOnSurface,
-    surfaceVariant = Neutral.darkSurfaceVariant,
-    onSurfaceVariant = Neutral.darkOnSurfaceVariant,
-    surfaceContainerLowest = Neutral.darkSurfaceContainerLowest,
-    surfaceContainerLow = Neutral.darkSurfaceContainerLow,
-    surfaceContainer = Neutral.darkSurfaceContainer,
-    surfaceContainerHigh = Neutral.darkSurfaceContainerHigh,
-    surfaceContainerHighest = Neutral.darkSurfaceContainerHighest,
-    surfaceBright = Neutral.darkSurfaceBright,
-    surfaceDim = Neutral.darkSurfaceDim,
-    inverseSurface = Neutral.darkInverseSurface,
-    inverseOnSurface = Neutral.darkInverseOnSurface,
-    outline = Neutral.darkOutline,
-    outlineVariant = Neutral.darkOutlineVariant,
+): ColorScheme = applySubtleUndertone(
+    baseScheme = darkColorScheme(
+        primary = primary,
+        onPrimary = onPrimary,
+        primaryContainer = primaryContainer,
+        onPrimaryContainer = onPrimaryContainer,
+        secondary = secondary,
+        onSecondary = onSecondary,
+        secondaryContainer = secondaryContainer,
+        onSecondaryContainer = onSecondaryContainer,
+        tertiary = tertiary,
+        onTertiary = onTertiary,
+        tertiaryContainer = tertiaryContainer,
+        onTertiaryContainer = onTertiaryContainer,
+        error = error,
+        onError = onError,
+        errorContainer = errorContainer,
+        onErrorContainer = onErrorContainer,
+        inversePrimary = inversePrimary
+    ),
+    undertone = undertone,
+    isDark = true
 )
 
-// ① 睡莲青雾（Water Lily Mist，默认）—— 莫奈睡莲池的雾青、湖蓝与淡藕荷
-private val WATERLILY = Palette(
-    id = "waterlily",
-    nameRes = R.string.palette_waterlily,
-    subtitleRes = R.string.palette_waterlily_sub,
-    swatch = Color(0xFF557975),
-    cardLightColors = listOf(Color(0xFF557975), Color(0xFF6B8590), Color(0xFF93B0AC), Color(0xFFD7E5E2)),
-    cardDarkColors = listOf(Color(0xFF9BC2BC), Color(0xFFA7C1CC), Color(0xFF5B7D78), Color(0xFF283D3A)),
+// ① 晴岚 · Flexoki（默认）—— 清润青瓷、雾竹青与素宣微光（克制同色系四阶渐变）
+private val FLEXOKI = Palette(
+    id = "flexoki",
+    nameRes = R.string.palette_flexoki,
+    subtitleRes = R.string.palette_flexoki_sub,
+    swatch = Color(0xFF2D756F),
+    cardLightColors = listOf(Color(0xFF2D756F), Color(0xFF56948E), Color(0xFF94BEB9), Color(0xFFE3F0EE)),
+    cardDarkColors = listOf(Color(0xFF72BEB7), Color(0xFF4C8E88), Color(0xFF325E5A), Color(0xFF1F3836)),
     light = lightScheme(
-        primary = Color(0xFF557975),
+        undertone = Color(0xFFBFD8D5),
+        primary = Color(0xFF296E68),
         onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFD7E5E2),
-        onPrimaryContainer = Color(0xFF243B38),
-        secondary = Color(0xFF6B8590),
+        primaryContainer = Color(0xFFDCF0ED),
+        onPrimaryContainer = Color(0xFF103734),
+        secondary = Color(0xFF496663),
         onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFDBE5EA),
-        onSecondaryContainer = Color(0xFF283840),
-        tertiary = Color(0xFF8C7E8C),
+        secondaryContainer = Color(0xFFE2ECEB),
+        onSecondaryContainer = Color(0xFF1D3230),
+        tertiary = Color(0xFF5B6B57),
         onTertiary = Color(0xFFFFFFFF),
-        tertiaryContainer = Color(0xFFEAE1EA),
-        onTertiaryContainer = Color(0xFF3E313E),
-        error = Color(0xFFB45A5A),
+        tertiaryContainer = Color(0xFFE4ECE1),
+        onTertiaryContainer = Color(0xFF202E1E),
+        error = Color(0xFFB34340),
         onError = Color(0xFFFFFFFF),
-        errorContainer = Color(0xFFF3DFDF),
-        onErrorContainer = Color(0xFF5A2525),
-        inversePrimary = Color(0xFF9BC2BC),
+        errorContainer = Color(0xFFF7E2E1),
+        onErrorContainer = Color(0xFF4E1413),
+        inversePrimary = Color(0xFF7AD0C8)
     ),
     dark = darkScheme(
-        primary = Color(0xFF9BC2BC),
-        onPrimary = Color(0xFF19302D),
-        primaryContainer = Color(0xFF2E4744),
-        onPrimaryContainer = Color(0xFFD7E5E2),
-        secondary = Color(0xFFA7C1CC),
-        onSecondary = Color(0xFF1D2F36),
-        secondaryContainer = Color(0xFF334750),
-        onSecondaryContainer = Color(0xFFDBE5EA),
-        tertiary = Color(0xFFC5B6C5),
-        onTertiary = Color(0xFF312631),
-        tertiaryContainer = Color(0xFF493C49),
-        onTertiaryContainer = Color(0xFFEAE1EA),
-        error = Color(0xFFE39C9A),
-        onError = Color(0xFF471A19),
-        errorContainer = Color(0xFF5E2A29),
-        onErrorContainer = Color(0xFFF3DFDF),
-        inversePrimary = Color(0xFF557975),
+        undertone = Color(0xFF4E7874),
+        primary = Color(0xFF78C7C0),
+        onPrimary = Color(0xFF0E3431),
+        primaryContainer = Color(0xFF204B47),
+        onPrimaryContainer = Color(0xFFDCF0ED),
+        secondary = Color(0xFFA6C0BD),
+        onSecondary = Color(0xFF1B302E),
+        secondaryContainer = Color(0xFF2E4543),
+        onSecondaryContainer = Color(0xFFE2ECEB),
+        tertiary = Color(0xFFB4C5AF),
+        onTertiary = Color(0xFF21301E),
+        tertiaryContainer = Color(0xFF354632),
+        onTertiaryContainer = Color(0xFFE4ECE1),
+        error = Color(0xFFE99390),
+        onError = Color(0xFF491413),
+        errorContainer = Color(0xFF632321),
+        onErrorContainer = Color(0xFFF7E2E1),
+        inversePrimary = Color(0xFF296E68)
     )
 )
 
-// ② 塞纳晨雾（Seine Morning）—— 清透低饱和雾霾蓝、银蓝灰与水青
-private val MORNING_SEINE = Palette(
-    id = "seine",
-    nameRes = R.string.palette_seine,
-    subtitleRes = R.string.palette_seine_sub,
-    swatch = Color(0xFF50708D),
-    cardLightColors = listOf(Color(0xFF50708D), Color(0xFF668092), Color(0xFF96B0C6), Color(0xFFD8E4EE)),
-    cardDarkColors = listOf(Color(0xFF9DBEDB), Color(0xFFA9C0CE), Color(0xFF55738D), Color(0xFF263848)),
+// ② 冰川 · Nord —— 极地雾蓝、霜雪灰蓝与冰晶透光（最契合液态玻璃的清冷空气感）
+private val NORD = Palette(
+    id = "nord",
+    nameRes = R.string.palette_nord,
+    subtitleRes = R.string.palette_nord_sub,
+    swatch = Color(0xFF4B6D94),
+    cardLightColors = listOf(Color(0xFF4B6D94), Color(0xFF6E8EB2), Color(0xFFA1B8D1), Color(0xFFE5ECF4)),
+    cardDarkColors = listOf(Color(0xFF8CB8D6), Color(0xFF628AA8), Color(0xFF3D5C75), Color(0xFF243545)),
     light = lightScheme(
-        primary = Color(0xFF50708D),
+        undertone = Color(0xFFC5D5E8),
+        primary = Color(0xFF46678D),
         onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFD8E4EE),
-        onPrimaryContainer = Color(0xFF213547),
-        secondary = Color(0xFF668092),
+        primaryContainer = Color(0xFFDFE9F5),
+        onPrimaryContainer = Color(0xFF162C46),
+        secondary = Color(0xFF53657A),
         onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFDDE6EC),
-        onSecondaryContainer = Color(0xFF283A46),
-        tertiary = Color(0xFF5E827E),
+        secondaryContainer = Color(0xFFE3EAF2),
+        onSecondaryContainer = Color(0xFF1E2C3D),
+        tertiary = Color(0xFF4D6E7A),
         onTertiary = Color(0xFFFFFFFF),
-        tertiaryContainer = Color(0xFFD8E7E5),
-        onTertiaryContainer = Color(0xFF233B39),
-        error = Color(0xFFB35D54),
+        tertiaryContainer = Color(0xFFDDECF2),
+        onTertiaryContainer = Color(0xFF16323B),
+        error = Color(0xFFAD4952),
         onError = Color(0xFFFFFFFF),
-        errorContainer = Color(0xFFF2DFDC),
-        onErrorContainer = Color(0xFF592721),
-        inversePrimary = Color(0xFF9DBEDB),
+        errorContainer = Color(0xFFF5E1E3),
+        onErrorContainer = Color(0xFF4D161C),
+        inversePrimary = Color(0xFF90BCD9)
     ),
     dark = darkScheme(
-        primary = Color(0xFF9DBEDB),
-        onPrimary = Color(0xFF172C3F),
-        primaryContainer = Color(0xFF2D4357),
-        onPrimaryContainer = Color(0xFFD8E4EE),
-        secondary = Color(0xFFA9C0CE),
-        onSecondary = Color(0xFF1D303C),
-        secondaryContainer = Color(0xFF334652),
-        onSecondaryContainer = Color(0xFFDDE6EC),
-        tertiary = Color(0xFF9FC2BE),
-        onTertiary = Color(0xFF193230),
-        tertiaryContainer = Color(0xFF2F4A47),
-        onTertiaryContainer = Color(0xFFD8E7E5),
-        error = Color(0xFFE59F97),
-        onError = Color(0xFF461D18),
-        errorContainer = Color(0xFF5D2D27),
-        onErrorContainer = Color(0xFFF2DFDC),
-        inversePrimary = Color(0xFF50708D),
+        undertone = Color(0xFF526A85),
+        primary = Color(0xFF90BCD9),
+        onPrimary = Color(0xFF102E42),
+        primaryContainer = Color(0xFF25475E),
+        onPrimaryContainer = Color(0xFFDFE9F5),
+        secondary = Color(0xFFAEC0D4),
+        onSecondary = Color(0xFF1C2C3D),
+        secondaryContainer = Color(0xFF324357),
+        onSecondaryContainer = Color(0xFFE3EAF2),
+        tertiary = Color(0xFF9EC4D1),
+        onTertiary = Color(0xFF14313B),
+        tertiaryContainer = Color(0xFF294854),
+        onTertiaryContainer = Color(0xFFDDECF2),
+        error = Color(0xFFE3949C),
+        onError = Color(0xFF46161B),
+        errorContainer = Color(0xFF5F252C),
+        onErrorContainer = Color(0xFFF5E1E3),
+        inversePrimary = Color(0xFF46678D)
     )
 )
 
-// ③ 吉维尼紫藤（Giverny Wisteria）—— 莫奈花园的淡紫藤、鸢尾靛灰与薄雾粉
-private val GIVERNY = Palette(
-    id = "giverny",
-    nameRes = R.string.palette_giverny,
-    subtitleRes = R.string.palette_giverny_sub,
-    swatch = Color(0xFF706C92),
-    cardLightColors = listOf(Color(0xFF706C92), Color(0xFF7F83A0), Color(0xFFABA6C7), Color(0xFFE2E0F0)),
-    cardDarkColors = listOf(Color(0xFFB9B5DA), Color(0xFFBBC0DC), Color(0xFF6B678B), Color(0xFF34314A)),
+// ③ 松针 · Everforest —— 晨露苔绿、薄雾松影与草木微光
+private val EVERFOREST = Palette(
+    id = "everforest",
+    nameRes = R.string.palette_everforest,
+    subtitleRes = R.string.palette_everforest_sub,
+    swatch = Color(0xFF4B7556),
+    cardLightColors = listOf(Color(0xFF4B7556), Color(0xFF6E9478), Color(0xFFA0BCA7), Color(0xFFE4EFE6)),
+    cardDarkColors = listOf(Color(0xFF96C29E), Color(0xFF689471), Color(0xFF416348), Color(0xFF253829)),
     light = lightScheme(
-        primary = Color(0xFF706C92),
+        undertone = Color(0xFFC5DAC9),
+        primary = Color(0xFF466F51),
         onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFE2E0F0),
-        onPrimaryContainer = Color(0xFF2F2C47),
-        secondary = Color(0xFF7F83A0),
+        primaryContainer = Color(0xFFDDEEE0),
+        onPrimaryContainer = Color(0xFF16331E),
+        secondary = Color(0xFF536958),
         onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFE3E5F0),
-        onSecondaryContainer = Color(0xFF303347),
-        tertiary = Color(0xFF997C8B),
+        secondaryContainer = Color(0xFFE2ECE4),
+        onSecondaryContainer = Color(0xFF1D2F22),
+        tertiary = Color(0xFF4A6C67),
         onTertiary = Color(0xFFFFFFFF),
-        tertiaryContainer = Color(0xFFEEE0E7),
-        onTertiaryContainer = Color(0xFF452E3A),
-        error = Color(0xFFB25666),
+        tertiaryContainer = Color(0xFFDCECE9),
+        onTertiaryContainer = Color(0xFF14302C),
+        error = Color(0xFFB04846),
         onError = Color(0xFFFFFFFF),
-        errorContainer = Color(0xFFF3DFE3),
-        onErrorContainer = Color(0xFF58222C),
-        inversePrimary = Color(0xFFB9B5DA),
+        errorContainer = Color(0xFFF6E1E1),
+        onErrorContainer = Color(0xFF4D1514),
+        inversePrimary = Color(0xFF98C4A0)
     ),
     dark = darkScheme(
-        primary = Color(0xFFB9B5DA),
-        onPrimary = Color(0xFF25223D),
-        primaryContainer = Color(0xFF3C3859),
-        onPrimaryContainer = Color(0xFFE2E0F0),
-        secondary = Color(0xFFBBC0DC),
-        onSecondary = Color(0xFF262A40),
-        secondaryContainer = Color(0xFF3E4259),
-        onSecondaryContainer = Color(0xFFE3E5F0),
-        tertiary = Color(0xFFD2B4C3),
-        onTertiary = Color(0xFF3A2530),
-        tertiaryContainer = Color(0xFF533A47),
-        onTertiaryContainer = Color(0xFFEEE0E7),
-        error = Color(0xFFE49AA6),
-        onError = Color(0xFF471921),
-        errorContainer = Color(0xFF5F2832),
-        onErrorContainer = Color(0xFFF3DFE3),
-        inversePrimary = Color(0xFF706C92),
+        undertone = Color(0xFF52735B),
+        primary = Color(0xFF98C4A0),
+        onPrimary = Color(0xFF15331D),
+        primaryContainer = Color(0xFF2A4B32),
+        onPrimaryContainer = Color(0xFFDDEEE0),
+        secondary = Color(0xFFADC4B2),
+        onSecondary = Color(0xFF1C2E21),
+        secondaryContainer = Color(0xFF324537),
+        onSecondaryContainer = Color(0xFFE2ECE4),
+        tertiary = Color(0xFF9DC4BE),
+        onTertiary = Color(0xFF13302C),
+        tertiaryContainer = Color(0xFF284743),
+        onTertiaryContainer = Color(0xFFDCECE9),
+        error = Color(0xFFE69392),
+        onError = Color(0xFF471514),
+        errorContainer = Color(0xFF612423),
+        onErrorContainer = Color(0xFFF6E1E1),
+        inversePrimary = Color(0xFF466F51)
     )
 )
 
-// ④ 晨曦麦草（Haystack Warm Sand）—— 温暖奶油燕麦、浅杏灰与干草棕
-private val HAYSTACK = Palette(
-    id = "haystack",
-    nameRes = R.string.palette_haystack,
-    subtitleRes = R.string.palette_haystack_sub,
-    swatch = Color(0xFF8B745C),
-    cardLightColors = listOf(Color(0xFF8B745C), Color(0xFF9E8973), Color(0xFFC5B4A0), Color(0xFFEBE2D7)),
-    cardDarkColors = listOf(Color(0xFFCFB9A0), Color(0xFFD8C7B3), Color(0xFF826E58), Color(0xFF41362A)),
+// ④ 枯玫瑰 · Rosé Pine —— 雾灰蔷薇、藕荷烟粉与晨曦微光（亮暗统一高级灰玫瑰调）
+private val ROSE_PINE = Palette(
+    id = "rosepine",
+    nameRes = R.string.palette_rosepine,
+    subtitleRes = R.string.palette_rosepine_sub,
+    swatch = Color(0xFF8C5A6B),
+    cardLightColors = listOf(Color(0xFF8C5A6B), Color(0xFFAA7C8C), Color(0xFFCDAAB6), Color(0xFFF2E6EA)),
+    cardDarkColors = listOf(Color(0xFFDAA4B5), Color(0xFFA67283), Color(0xFF6E4755), Color(0xFF3D2730)),
     light = lightScheme(
-        primary = Color(0xFF8B745C),
+        undertone = Color(0xFFE3CDD4),
+        primary = Color(0xFF875566),
         onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFEBE2D7),
-        onPrimaryContainer = Color(0xFF3F3224),
-        secondary = Color(0xFF9E8973),
+        primaryContainer = Color(0xFFF4E2E8),
+        onPrimaryContainer = Color(0xFF3B1925),
+        secondary = Color(0xFF6E5860),
         onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFEEE6DD),
-        onSecondaryContainer = Color(0xFF45392C),
-        tertiary = Color(0xFF7E8570),
+        secondaryContainer = Color(0xFFEEE4E8),
+        onSecondaryContainer = Color(0xFF2B1D23),
+        tertiary = Color(0xFF755B75),
         onTertiary = Color(0xFFFFFFFF),
-        tertiaryContainer = Color(0xFFE4E7DD),
-        onTertiaryContainer = Color(0xFF343A2A),
-        error = Color(0xFFB55E4E),
+        tertiaryContainer = Color(0xFFEFE3EF),
+        onTertiaryContainer = Color(0xFF2E1B2E),
+        error = Color(0xFFB34458),
         onError = Color(0xFFFFFFFF),
-        errorContainer = Color(0xFFF3E0DC),
-        onErrorContainer = Color(0xFF5B271D),
-        inversePrimary = Color(0xFFCFB9A0),
+        errorContainer = Color(0xFFF7E0E5),
+        onErrorContainer = Color(0xFF4F1320),
+        inversePrimary = Color(0xFFDEA8B9)
     ),
     dark = darkScheme(
-        primary = Color(0xFFCFB9A0),
-        onPrimary = Color(0xFF34271A),
-        primaryContainer = Color(0xFF4D3E2F),
-        onPrimaryContainer = Color(0xFFEBE2D7),
-        secondary = Color(0xFFD8C7B3),
-        onSecondary = Color(0xFF392E22),
-        secondaryContainer = Color(0xFF524436),
-        onSecondaryContainer = Color(0xFFEEE6DD),
-        tertiary = Color(0xFFB7BFB0),
-        onTertiary = Color(0xFF282E21),
-        tertiaryContainer = Color(0xFF3E4536),
-        onTertiaryContainer = Color(0xFFE4E7DD),
-        error = Color(0xFFE6A195),
-        onError = Color(0xFF471C14),
-        errorContainer = Color(0xFF602C23),
-        onErrorContainer = Color(0xFFF3E0DC),
-        inversePrimary = Color(0xFF8B745C),
+        undertone = Color(0xFF7A5864),
+        primary = Color(0xFFDEA8B9),
+        onPrimary = Color(0xFF3E1926),
+        primaryContainer = Color(0xFF592D3C),
+        onPrimaryContainer = Color(0xFFF4E2E8),
+        secondary = Color(0xFFCBB3BC),
+        onSecondary = Color(0xFF332228),
+        secondaryContainer = Color(0xFF4A373E),
+        onSecondaryContainer = Color(0xFFEEE4E8),
+        tertiary = Color(0xFFD1B3D1),
+        onTertiary = Color(0xFF362036),
+        tertiaryContainer = Color(0xFF4E354E),
+        onTertiaryContainer = Color(0xFFEFE3EF),
+        error = Color(0xFFEB91A2),
+        onError = Color(0xFF4A131E),
+        errorContainer = Color(0xFF642230),
+        onErrorContainer = Color(0xFFF7E0E5),
+        inversePrimary = Color(0xFF875566)
     )
 )
 
-// ⑤ 花园鼠尾草（Garden Sage）—— 柔和莫兰迪绿、苔藓灰与浅亚麻
-private val GARDEN_SAGE = Palette(
-    id = "sage",
-    nameRes = R.string.palette_sage,
-    subtitleRes = R.string.palette_sage_sub,
-    swatch = Color(0xFF5E7C64),
-    cardLightColors = listOf(Color(0xFF5E7C64), Color(0xFF748A71), Color(0xFFA2B9A6), Color(0xFFDCE7DE)),
-    cardDarkColors = listOf(Color(0xFFA5C3AB), Color(0xFFB5C7B2), Color(0xFF5B7560), Color(0xFF2A3B2E)),
+// ⑤ 薰衣草 · Catppuccin —— 雾霭蓝紫、云母柔紫与月白薄雾（洗去刺眼荧光，温雅柔和）
+private val CATPPUCCIN = Palette(
+    id = "catppuccin",
+    nameRes = R.string.palette_catppuccin,
+    subtitleRes = R.string.palette_catppuccin_sub,
+    swatch = Color(0xFF5C659E),
+    cardLightColors = listOf(Color(0xFF5C659E), Color(0xFF7F87BA), Color(0xFFAAB0D6), Color(0xFFE8EAF6)),
+    cardDarkColors = listOf(Color(0xFFB3BAEA), Color(0xFF8189BF), Color(0xFF525A8A), Color(0xFF2D324F)),
     light = lightScheme(
-        primary = Color(0xFF5E7C64),
+        undertone = Color(0xFFD0D4EB),
+        primary = Color(0xFF565F99),
         onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFDCE7DE),
-        onPrimaryContainer = Color(0xFF233828),
-        secondary = Color(0xFF748A71),
+        primaryContainer = Color(0xFFE3E6F8),
+        onPrimaryContainer = Color(0xFF1D234D),
+        secondary = Color(0xFF5E6078),
         onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFE2EAE1),
-        onSecondaryContainer = Color(0xFF2B3A29),
-        tertiary = Color(0xFF8C8469),
+        secondaryContainer = Color(0xFFE6E7F2),
+        onSecondaryContainer = Color(0xFF212336),
+        tertiary = Color(0xFF6D5D82),
         onTertiary = Color(0xFFFFFFFF),
-        tertiaryContainer = Color(0xFFECE9DD),
-        onTertiaryContainer = Color(0xFF3D3827),
-        error = Color(0xFFB66055),
+        tertiaryContainer = Color(0xFFECE4F5),
+        onTertiaryContainer = Color(0xFF291D38),
+        error = Color(0xFFB34456),
         onError = Color(0xFFFFFFFF),
-        errorContainer = Color(0xFFF4E1DE),
-        onErrorContainer = Color(0xFF5B2821),
-        inversePrimary = Color(0xFFA5C3AB),
+        errorContainer = Color(0xFFF7E1E5),
+        onErrorContainer = Color(0xFF4F131E),
+        inversePrimary = Color(0xFFB5BCEB)
     ),
     dark = darkScheme(
-        primary = Color(0xFFA5C3AB),
-        onPrimary = Color(0xFF1A301F),
-        primaryContainer = Color(0xFF304835),
-        onPrimaryContainer = Color(0xFFDCE7DE),
-        secondary = Color(0xFFB5C7B2),
-        onSecondary = Color(0xFF213120),
-        secondaryContainer = Color(0xFF374936),
-        onSecondaryContainer = Color(0xFFE2EAE1),
-        tertiary = Color(0xFFC6BEA4),
-        onTertiary = Color(0xFF322E1E),
-        tertiaryContainer = Color(0xFF4A4431),
-        onTertiaryContainer = Color(0xFFECE9DD),
-        error = Color(0xFFE7A399),
-        onError = Color(0xFF481D17),
-        errorContainer = Color(0xFF612E27),
-        onErrorContainer = Color(0xFFF4E1DE),
-        inversePrimary = Color(0xFF5E7C64),
+        undertone = Color(0xFF5E648C),
+        primary = Color(0xFFB5BCEB),
+        onPrimary = Color(0xFF202754),
+        primaryContainer = Color(0xFF38406E),
+        onPrimaryContainer = Color(0xFFE3E6F8),
+        secondary = Color(0xFFBEC0D6),
+        onSecondary = Color(0xFF27293D),
+        secondaryContainer = Color(0xFF3D4057),
+        onSecondaryContainer = Color(0xFFE6E7F2),
+        tertiary = Color(0xFFCCBBE0),
+        onTertiary = Color(0xFF312342),
+        tertiaryContainer = Color(0xFF48395C),
+        onTertiaryContainer = Color(0xFFECE4F5),
+        error = Color(0xFFEB92A0),
+        onError = Color(0xFF4A141D),
+        errorContainer = Color(0xFF64232E),
+        onErrorContainer = Color(0xFFF7E1E5),
+        inversePrimary = Color(0xFF565F99)
     )
 )
 
-// ⑥ 日落蔷薇（Dusk Rose）—— 莫奈鲁昂大教堂黄昏的干枯玫瑰粉、藕荷灰与暖沙
-private val DUSK_ROSE = Palette(
-    id = "rose",
-    nameRes = R.string.palette_rose,
-    subtitleRes = R.string.palette_rose_sub,
-    swatch = Color(0xFF936872),
-    cardLightColors = listOf(Color(0xFF936872), Color(0xFF89717F), Color(0xFFC8A7B0), Color(0xFFEEDEE2)),
-    cardDarkColors = listOf(Color(0xFFD7AFB8), Color(0xFFCAB6C3), Color(0xFF865F69), Color(0xFF452E34)),
+// ⑥ 暮夜海 · Tokyo Dusk —— 深海晴青、暮色天青与水波银蓝
+private val TOKYO_NIGHT = Palette(
+    id = "tokyonight",
+    nameRes = R.string.palette_tokyonight,
+    subtitleRes = R.string.palette_tokyonight_sub,
+    swatch = Color(0xFF31668A),
+    cardLightColors = listOf(Color(0xFF31668A), Color(0xFF5888A8), Color(0xFF91B4CC), Color(0xFFE2EDF5)),
+    cardDarkColors = listOf(Color(0xFF82BCE0), Color(0xFF568CAD), Color(0xFF355E78), Color(0xFF1E3747)),
     light = lightScheme(
-        primary = Color(0xFF936872),
+        undertone = Color(0xFFC2D7E8),
+        primary = Color(0xFF2D6285),
         onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFEEDEE2),
-        onPrimaryContainer = Color(0xFF43272F),
-        secondary = Color(0xFF89717F),
+        primaryContainer = Color(0xFFDBEAF5),
+        onPrimaryContainer = Color(0xFF0E2C40),
+        secondary = Color(0xFF4E6475),
         onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFECE2E8),
-        onSecondaryContainer = Color(0xFF3D2C36),
-        tertiary = Color(0xFF987F6D),
+        secondaryContainer = Color(0xFFE1EAF0),
+        onSecondaryContainer = Color(0xFF1A2B38),
+        tertiary = Color(0xFF3D6B78),
         onTertiary = Color(0xFFFFFFFF),
-        tertiaryContainer = Color(0xFFEFE5DE),
-        onTertiaryContainer = Color(0xFF453428),
-        error = Color(0xFFB04F5E),
+        tertiaryContainer = Color(0xFFD9ECF2),
+        onTertiaryContainer = Color(0xFF103038),
+        error = Color(0xFFB04552),
         onError = Color(0xFFFFFFFF),
-        errorContainer = Color(0xFFF3DDE1),
-        onErrorContainer = Color(0xFF571E27),
-        inversePrimary = Color(0xFFD7AFB8),
+        errorContainer = Color(0xFFF6E0E3),
+        onErrorContainer = Color(0xFF4D141C),
+        inversePrimary = Color(0xFF84BEE3)
     ),
     dark = darkScheme(
-        primary = Color(0xFFD7AFB8),
-        onPrimary = Color(0xFF381F26),
-        primaryContainer = Color(0xFF52343C),
-        onPrimaryContainer = Color(0xFFEEDEE2),
-        secondary = Color(0xFFCAB6C3),
-        onSecondary = Color(0xFF31222B),
-        secondaryContainer = Color(0xFF4A3843),
-        onSecondaryContainer = Color(0xFFECE2E8),
-        tertiary = Color(0xFFD1BAAB),
-        onTertiary = Color(0xFF38291F),
-        tertiaryContainer = Color(0xFF503F33),
-        onTertiaryContainer = Color(0xFFEFE5DE),
-        error = Color(0xFFE294A0),
-        onError = Color(0xFF46171F),
-        errorContainer = Color(0xFF5D252F),
-        onErrorContainer = Color(0xFFF3DDE1),
-        inversePrimary = Color(0xFF936872),
+        undertone = Color(0xFF496B85),
+        primary = Color(0xFF84BEE3),
+        onPrimary = Color(0xFF0C2E45),
+        primaryContainer = Color(0xFF214861),
+        onPrimaryContainer = Color(0xFFDBEAF5),
+        secondary = Color(0xFFAABFCA),
+        onSecondary = Color(0xFF192C38),
+        secondaryContainer = Color(0xFF2F4350),
+        onSecondaryContainer = Color(0xFFE1EAF0),
+        tertiary = Color(0xFF96C4D1),
+        onTertiary = Color(0xFF0F313B),
+        tertiaryContainer = Color(0xFF254852),
+        onTertiaryContainer = Color(0xFFD9ECF2),
+        error = Color(0xFFE8929D),
+        onError = Color(0xFF48141B),
+        errorContainer = Color(0xFF62232B),
+        onErrorContainer = Color(0xFFF6E0E3),
+        inversePrimary = Color(0xFF2D6285)
+    )
+)
+
+// ⑦ 浮世波 · Kanagawa —— 远山黛蓝、砚石蓝灰与浪沫微白
+private val KANAGAWA = Palette(
+    id = "kanagawa",
+    nameRes = R.string.palette_kanagawa,
+    subtitleRes = R.string.palette_kanagawa_sub,
+    swatch = Color(0xFF465A7D),
+    cardLightColors = listOf(Color(0xFF465A7D), Color(0xFF6B7E9E), Color(0xFF9EACC4), Color(0xFFE5E9F2)),
+    cardDarkColors = listOf(Color(0xFF9BB0D6), Color(0xFF6D82A8), Color(0xFF455675), Color(0xFF263042)),
+    light = lightScheme(
+        undertone = Color(0xFFCAD2E3),
+        primary = Color(0xFF43577A),
+        onPrimary = Color(0xFFFFFFFF),
+        primaryContainer = Color(0xFFDFE5F2),
+        onPrimaryContainer = Color(0xFF16233B),
+        secondary = Color(0xFF566073),
+        onSecondary = Color(0xFFFFFFFF),
+        secondaryContainer = Color(0xFFE4E7F0),
+        onSecondaryContainer = Color(0xFF1F2636),
+        tertiary = Color(0xFF5F5B78),
+        onTertiary = Color(0xFFFFFFFF),
+        tertiaryContainer = Color(0xFFE7E5F2),
+        onTertiaryContainer = Color(0xFF242038),
+        error = Color(0xFFAE464B),
+        onError = Color(0xFFFFFFFF),
+        errorContainer = Color(0xFFF5E1E2),
+        onErrorContainer = Color(0xFF4D1518),
+        inversePrimary = Color(0xFF9EB3D9)
+    ),
+    dark = darkScheme(
+        undertone = Color(0xFF53607A),
+        primary = Color(0xFF9EB3D9),
+        onPrimary = Color(0xFF172742),
+        primaryContainer = Color(0xFF2E3F5E),
+        onPrimaryContainer = Color(0xFFDFE5F2),
+        secondary = Color(0xFFB5BFD1),
+        onSecondary = Color(0xFF212938),
+        secondaryContainer = Color(0xFF374052),
+        onSecondaryContainer = Color(0xFFE4E7F0),
+        tertiary = Color(0xFFC1BCE0),
+        onTertiary = Color(0xFF292540),
+        tertiaryContainer = Color(0xFF403B59),
+        onTertiaryContainer = Color(0xFFE7E5F2),
+        error = Color(0xFFE69397),
+        onError = Color(0xFF471518),
+        errorContainer = Color(0xFF612427),
+        onErrorContainer = Color(0xFFF5E1E2),
+        inversePrimary = Color(0xFF43577A)
+    )
+)
+
+// ⑧ 暖琥珀 · Warm Sand —— 晨光茶珀、亚麻胡桃与暖瓷微光（洗去浑浊土黄，干净温润）
+private val GRUVBOX = Palette(
+    id = "gruvbox",
+    nameRes = R.string.palette_gruvbox,
+    subtitleRes = R.string.palette_gruvbox_sub,
+    swatch = Color(0xFF876046),
+    cardLightColors = listOf(Color(0xFF876046), Color(0xFFA6836A), Color(0xFFCBB19E), Color(0xFFF2EAE4)),
+    cardDarkColors = listOf(Color(0xFFD9B396), Color(0xFFA68065), Color(0xFF6E513D), Color(0xFF3D2D22)),
+    light = lightScheme(
+        undertone = Color(0xFFE3D5C8),
+        primary = Color(0xFF825B41),
+        onPrimary = Color(0xFFFFFFFF),
+        primaryContainer = Color(0xFFF3E5DC),
+        onPrimaryContainer = Color(0xFF382010),
+        secondary = Color(0xFF6B5D53),
+        onSecondary = Color(0xFFFFFFFF),
+        secondaryContainer = Color(0xFFEDE6E1),
+        onSecondaryContainer = Color(0xFF29201A),
+        tertiary = Color(0xFF66664F),
+        onTertiary = Color(0xFFFFFFFF),
+        tertiaryContainer = Color(0xFFEAEAE0),
+        onTertiaryContainer = Color(0xFF252616),
+        error = Color(0xFFAD433B),
+        onError = Color(0xFFFFFFFF),
+        errorContainer = Color(0xFFF5E0DE),
+        onErrorContainer = Color(0xFF4B1410),
+        inversePrimary = Color(0xFFDDB79A)
+    ),
+    dark = darkScheme(
+        undertone = Color(0xFF756050),
+        primary = Color(0xFFDDB79A),
+        onPrimary = Color(0xFF3B2210),
+        primaryContainer = Color(0xFF573822),
+        onPrimaryContainer = Color(0xFFF3E5DC),
+        secondary = Color(0xFFC9BBB0),
+        onSecondary = Color(0xFF30261F),
+        secondaryContainer = Color(0xFF473B33),
+        onSecondaryContainer = Color(0xFFEDE6E1),
+        tertiary = Color(0xFFC4C4AA),
+        onTertiary = Color(0xFF2C2E1B),
+        tertiaryContainer = Color(0xFF434530),
+        onTertiaryContainer = Color(0xFFEAEAE0),
+        error = Color(0xFFE8938C),
+        onError = Color(0xFF471510),
+        errorContainer = Color(0xFF61231E),
+        onErrorContainer = Color(0xFFF5E0DE),
+        inversePrimary = Color(0xFF825B41)
     )
 )
 
 object PaletteCatalog {
+    const val DYNAMIC_WALLPAPER_ID = "dynamic"
+
     val ordered: List<Palette> = listOf(
-        WATERLILY,
-        MORNING_SEINE,
-        GIVERNY,
-        HAYSTACK,
-        GARDEN_SAGE,
-        DUSK_ROSE
+        FLEXOKI,
+        NORD,
+        EVERFOREST,
+        ROSE_PINE,
+        CATPPUCCIN,
+        TOKYO_NIGHT,
+        KANAGAWA,
+        GRUVBOX
     )
 
-    val default: Palette = WATERLILY
+    val default: Palette = FLEXOKI
 
+    // 无损兼容升级前旧版配色 ID，自动映射到气韵最贴近的全新主题
     private val legacyMapping: Map<String, Palette> = mapOf(
-        "beige" to HAYSTACK,
-        "slate" to MORNING_SEINE,
-        "terracotta" to DUSK_ROSE,
-        "indigo" to GIVERNY,
-        "graphite" to WATERLILY
+        "waterlily" to FLEXOKI,
+        "graphite" to FLEXOKI,
+        "seine" to NORD,
+        "slate" to NORD,
+        "giverny" to CATPPUCCIN,
+        "indigo" to TOKYO_NIGHT,
+        "haystack" to GRUVBOX,
+        "beige" to KANAGAWA,
+        "sage" to EVERFOREST,
+        "rose" to ROSE_PINE,
+        "terracotta" to ROSE_PINE
     )
+
+    fun isDynamicId(id: String?): Boolean =
+        id == DYNAMIC_WALLPAPER_ID && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
 
     fun fromId(id: String?): Palette {
-        if (id.isNullOrBlank()) return default
+        if (id.isNullOrBlank() || id == DYNAMIC_WALLPAPER_ID) return default
         return ordered.firstOrNull { it.id == id } ?: legacyMapping[id] ?: default
     }
 }
 
 object ThemeState {
+    var selectedId: String by mutableStateOf(PaletteCatalog.default.id)
+        private set
+
     var palette: Palette by mutableStateOf(PaletteCatalog.default)
         private set
+
+    val isDynamicWallpaper: Boolean
+        get() = PaletteCatalog.isDynamicId(selectedId)
 
     var liquidGlassEnabled: Boolean by mutableStateOf(true)
         private set
 
+    var customBgPath: String by mutableStateOf("")
+        private set
+
+    var customBgBlurDp: Float by mutableStateOf(PreferencesRepository.DEFAULT_CUSTOM_BG_BLUR_DP)
+        private set
+
+    var customBgMaskAlpha: Float by mutableStateOf(PreferencesRepository.DEFAULT_CUSTOM_BG_MASK_ALPHA)
+        private set
+
+    var customBgMaskStyle: CustomBgMaskStyle by mutableStateOf(PreferencesRepository.DEFAULT_CUSTOM_BG_MASK_STYLE)
+        private set
+
     fun select(id: String?) {
-        palette = PaletteCatalog.fromId(id)
+        val clean = id?.trim().orEmpty()
+        selectedId = if (PaletteCatalog.isDynamicId(clean)) {
+            PaletteCatalog.DYNAMIC_WALLPAPER_ID
+        } else {
+            PaletteCatalog.fromId(clean).id
+        }
+        palette = PaletteCatalog.fromId(clean)
     }
 
     fun setLiquidGlass(enabled: Boolean) {
         liquidGlassEnabled = enabled
+    }
+
+    fun updateCustomBackground(
+        path: String,
+        blurDp: Float,
+        maskAlpha: Float,
+        maskStyle: CustomBgMaskStyle
+    ) {
+        customBgPath = path
+        customBgBlurDp = blurDp.coerceIn(0f, 28f)
+        customBgMaskAlpha = maskAlpha.coerceIn(0.08f, 0.88f)
+        customBgMaskStyle = maskStyle
     }
 }

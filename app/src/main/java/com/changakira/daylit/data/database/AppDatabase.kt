@@ -7,21 +7,24 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.changakira.daylit.data.dao.DeletedPhotoDao
+import com.changakira.daylit.data.dao.MediaNoteDao
 import com.changakira.daylit.data.dao.PhotoInfoDao
 import com.changakira.daylit.data.dao.ReviewedPhotoDao
 import com.changakira.daylit.data.model.DeletedPhotoRecord
+import com.changakira.daylit.data.model.MediaNote
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.model.ReviewedPhoto
 
 @Database(
-    entities = [PhotoInfo::class, DeletedPhotoRecord::class, ReviewedPhoto::class],
-    version = 3,
+    entities = [PhotoInfo::class, DeletedPhotoRecord::class, ReviewedPhoto::class, MediaNote::class],
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun photoInfoDao(): PhotoInfoDao
     abstract fun deletedPhotoDao(): DeletedPhotoDao
     abstract fun reviewedPhotoDao(): ReviewedPhotoDao
+    abstract fun mediaNoteDao(): MediaNoteDao
 
     companion object {
         @Volatile
@@ -35,6 +38,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `media_notes` (
+                        `uri` TEXT NOT NULL,
+                        `mediaId` INTEGER NOT NULL,
+                        `fingerprint` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `note` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`uri`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_notes_fingerprint` ON `media_notes` (`fingerprint`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_notes_mediaId` ON `media_notes` (`mediaId`)")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -42,7 +65,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "photos_manager_database"
                 )
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

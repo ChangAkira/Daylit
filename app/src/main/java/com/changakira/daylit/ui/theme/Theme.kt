@@ -1,28 +1,44 @@
 package com.changakira.daylit.ui.theme
 
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 
 /**
- * 深浅色跟着系统设置走，不在应用里单独放一个开关：
- * 用户在系统里开了深色模式，应用就该是深色的，悬浮窗也一样，不然亮屏时突然一块白板更刺眼。
- * 配色（米白/青灰/陶土/靛蓝/石墨）由 ThemeState 提供，切换时对控件色做平滑过渡，
- * 中性底色与文字色保持不变（与 PaletteNeutralityTest 约定一致）。
+ * 深浅色跟随系统自动切换；支持 Android 12+ 动态壁纸取色以及 8 套 GitHub 精选开源色盘，
+ * 背景与卡片表面均带入 2.5%~4% 轻微冷暖主题底色，并在切色时提供平滑动画过渡。
  */
 @Composable
 fun PHOTOSMANAGERTheme(
     content: @Composable () -> Unit
 ) {
+    val isDark = isSystemInDarkTheme()
+    val context = LocalContext.current
     val palette = ThemeState.palette
-    val target = if (isSystemInDarkTheme()) palette.dark else palette.light
-    val colorScheme = animateControlColors(target)
+    val useDynamic = ThemeState.isDynamicWallpaper && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    val target = if (useDynamic) {
+        val rawDynamic = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        applySubtleUndertone(
+            baseScheme = rawDynamic,
+            undertone = rawDynamic.primary,
+            isDark = isDark
+        )
+    } else {
+        if (isDark) palette.dark else palette.light
+    }
+
+    val colorScheme = animateThemeColors(target)
 
     MaterialTheme(
         colorScheme = colorScheme,
@@ -32,8 +48,8 @@ fun PHOTOSMANAGERTheme(
 }
 
 @Composable
-private fun animateControlColors(target: ColorScheme): ColorScheme {
-    val spec = tween<Color>(durationMillis = 280, easing = FastOutSlowInEasing)
+private fun animateThemeColors(target: ColorScheme): ColorScheme {
+    val spec = tween<Color>(durationMillis = 260, easing = FastOutSlowInEasing)
     val primary by animateColorAsState(target.primary, spec, label = "primary")
     val onPrimary by animateColorAsState(target.onPrimary, spec, label = "onPrimary")
     val primaryContainer by animateColorAsState(target.primaryContainer, spec, label = "primaryContainer")
@@ -51,6 +67,12 @@ private fun animateControlColors(target: ColorScheme): ColorScheme {
     val errorContainer by animateColorAsState(target.errorContainer, spec, label = "errorContainer")
     val onErrorContainer by animateColorAsState(target.onErrorContainer, spec, label = "onErrorContainer")
     val inversePrimary by animateColorAsState(target.inversePrimary, spec, label = "inversePrimary")
+    val background by animateColorAsState(target.background, spec, label = "background")
+    val surface by animateColorAsState(target.surface, spec, label = "surface")
+    val surfaceContainerLow by animateColorAsState(target.surfaceContainerLow, spec, label = "surfaceContainerLow")
+    val surfaceContainer by animateColorAsState(target.surfaceContainer, spec, label = "surfaceContainer")
+    val surfaceContainerHigh by animateColorAsState(target.surfaceContainerHigh, spec, label = "surfaceContainerHigh")
+    val surfaceContainerHighest by animateColorAsState(target.surfaceContainerHighest, spec, label = "surfaceContainerHighest")
 
     return target.copy(
         primary = primary,
@@ -69,6 +91,12 @@ private fun animateControlColors(target: ColorScheme): ColorScheme {
         onError = onError,
         errorContainer = errorContainer,
         onErrorContainer = onErrorContainer,
-        inversePrimary = inversePrimary
+        inversePrimary = inversePrimary,
+        background = background,
+        surface = surface,
+        surfaceContainerLow = surfaceContainerLow,
+        surfaceContainer = surfaceContainer,
+        surfaceContainerHigh = surfaceContainerHigh,
+        surfaceContainerHighest = surfaceContainerHighest
     )
 }

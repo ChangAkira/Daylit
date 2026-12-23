@@ -9,6 +9,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -19,6 +20,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.videoFrameMillis
 import com.changakira.daylit.ui.components.pressScale
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.res.painterResource
@@ -49,8 +53,16 @@ import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.ReviewRepository
 import com.changakira.daylit.data.session.SessionPreloader
+import com.changakira.daylit.ui.components.LiquidGlass
+import com.changakira.daylit.ui.components.LiquidGlassAmbientBackdropBox
+import com.changakira.daylit.ui.components.LiquidGlassButton
+import com.changakira.daylit.ui.components.LiquidGlassButtonVariant
+import com.changakira.daylit.ui.components.LiquidGlassCheckbox
+import com.changakira.daylit.ui.components.LiquidGlassTopBar
 import com.changakira.daylit.ui.components.ThumbnailSize
+import com.changakira.daylit.ui.components.liquidGlassSurface
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
+import com.changakira.daylit.ui.theme.ThemeState
 import com.changakira.daylit.util.NotificationHelper
 import com.changakira.daylit.util.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +75,7 @@ class ConfirmDeleteActivity : ComponentActivity() {
     companion object {
         const val EXTRA_PHOTOS_TO_DELETE = "photos_to_delete"
         const val EXTRA_PHOTOS_TO_MOVE_JSON = "photos_to_move_json"
+        const val EXTRA_AUTO_EXECUTE = "extra_auto_execute"
 
         private const val TAG = "ConfirmDeleteActivity"
         private const val REQUEST_DELETE_BATCH = 1001
@@ -95,8 +108,15 @@ class ConfirmDeleteActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         if (requestedDeletes.isEmpty() && requestedMoves.isEmpty()) {
             finishAndRemoveTask()
+            return
+        }
+        val autoExecute = intent.getBooleanExtra(EXTRA_AUTO_EXECUTE, false)
+        if (autoExecute) {
+            // 弹窗内最后一页已完成用户核对确认：此处仅作为透明无界面宿主直接拉起系统 MediaStore 授权框
+            startExecution(requestedDeletes, requestedMoves)
             return
         }
         setContent {
@@ -433,65 +453,99 @@ fun ConfirmActionsScreen(
         label = "confirmFgColor"
     )
 
+    val isDark = isSystemInDarkTheme()
+    val glassEnabled = ThemeState.liquidGlassEnabled
+    LiquidGlassAmbientBackdropBox { pageBackdrop ->
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(title = { Text(titleText) })
+            LiquidGlassTopBar(title = { Text(titleText) })
         },
         bottomBar = {
-            BottomAppBar(
-                containerColor = MaterialTheme.colorScheme.surface
+            val bottomTint = LiquidGlass.floatingChromeColor(
+                chromeBase = MaterialTheme.colorScheme.surface,
+                isDark = isDark,
+                enabled = glassEnabled
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (glassEnabled) {
+                            Modifier.liquidGlassSurface(
+                                backdrop = pageBackdrop,
+                                shape = RectangleShape,
+                                tint = bottomTint,
+                                isDark = isDark,
+                                enabled = true,
+                                cornerRadius = 0.dp,
+                                blurRadius = 20.dp,
+                                flatSheet = true
+                            )
+                        } else {
+                            Modifier.background(MaterialTheme.colorScheme.surface)
+                        }
+                    )
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                if (glassEnabled) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.65f)
+                    )
+                }
+                BottomAppBar(
+                    containerColor = Color.Transparent
                 ) {
-                    val cancelInteraction = remember { MutableInteractionSource() }
-                    OutlinedButton(
-                        onClick = onCancel,
-                        enabled = !isProcessing,
-                        interactionSource = cancelInteraction,
-                        shape = RoundedCornerShape(12.dp),
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .pressScale(cancelInteraction)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(stringResource(R.string.confirm_cancel))
-                    }
-                    val confirmInteraction = remember { MutableInteractionSource() }
-                    Button(
-                        onClick = {
-                            val chosenDeletes = photosToDelete.filter { it in selectedDeletes }
-                            val chosenMoves = photosToMove.filter { it.uri in selectedMoveUris }
-                            onConfirm(chosenDeletes, chosenMoves)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .pressScale(confirmInteraction),
-                        interactionSource = confirmInteraction,
-                        enabled = !isProcessing && totalSelected > 0,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = confirmBgColor,
-                            contentColor = confirmFgColor
-                        )
-                    ) {
-                        AnimatedContent(
-                            targetState = isProcessing to confirmButtonText,
-                            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
-                            label = "confirmBtnContent"
-                        ) { (processing, label) ->
-                            if (processing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = confirmFgColor
-                                )
+                        LiquidGlassButton(
+                            onClick = onCancel,
+                            enabled = !isProcessing,
+                            variant = LiquidGlassButtonVariant.NEUTRAL,
+                            cornerRadius = 12.dp,
+                            backdrop = pageBackdrop,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                        ) {
+                            Text(stringResource(R.string.confirm_cancel), fontWeight = FontWeight.Medium)
+                        }
+                        LiquidGlassButton(
+                            onClick = {
+                                val chosenDeletes = photosToDelete.filter { it in selectedDeletes }
+                                val chosenMoves = photosToMove.filter { it.uri in selectedMoveUris }
+                                onConfirm(chosenDeletes, chosenMoves)
+                            },
+                            enabled = !isProcessing && totalSelected > 0,
+                            variant = if (selectedDeletes.isNotEmpty()) {
+                                LiquidGlassButtonVariant.DANGER
                             } else {
-                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                LiquidGlassButtonVariant.PRIMARY
+                            },
+                            cornerRadius = 12.dp,
+                            backdrop = pageBackdrop,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                        ) {
+                            AnimatedContent(
+                                targetState = isProcessing to confirmButtonText,
+                                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                                label = "confirmBtnContent"
+                            ) { (processing, label) ->
+                                if (processing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = LocalContentColor.current
+                                    )
+                                } else {
+                                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
@@ -565,6 +619,7 @@ fun ConfirmActionsScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -617,6 +672,7 @@ fun PhotoMoveItem(
     val imageRequest = remember(pendingMove.uri, context) {
         ImageRequest.Builder(context)
             .data(Uri.parse(pendingMove.uri))
+            .videoFrameMillis(0L)
             .crossfade(180)
             .build()
     }
@@ -700,7 +756,7 @@ fun PhotoMoveItem(
                     )
                 }
             }
-            Checkbox(
+            LiquidGlassCheckbox(
                 checked = isSelected,
                 enabled = enabled,
                 onCheckedChange = { onToggle() }
@@ -714,6 +770,8 @@ fun PhotoDeleteItem(
     uri: String,
     isSelected: Boolean,
     enabled: Boolean = true,
+    displayName: String = "",
+    sourceAlbum: String = "",
     modifier: Modifier = Modifier,
     onToggle: () -> Unit
 ) {
@@ -732,6 +790,7 @@ fun PhotoDeleteItem(
     val imageRequest = remember(uri, context) {
         ImageRequest.Builder(context)
             .data(Uri.parse(uri))
+            .videoFrameMillis(0L)
             .crossfade(180)
             .build()
     }
@@ -780,19 +839,38 @@ fun PhotoDeleteItem(
                     }
                 }
             }
-            Text(
-                text = Uri.parse(uri).lastPathSegment ?: uri,
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .graphicsLayer { alpha = itemAlpha }
-                    .padding(horizontal = 12.dp),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Checkbox(
+                    .padding(horizontal = 12.dp)
+            ) {
+                Text(
+                    text = displayName.ifBlank { Uri.parse(uri).lastPathSegment ?: uri },
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (sourceAlbum.isNotBlank()) 1 else 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (sourceAlbum.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.float_album_from, sourceAlbum),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            LiquidGlassCheckbox(
                 checked = isSelected,
                 enabled = enabled,
                 onCheckedChange = { onToggle() }

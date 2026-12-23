@@ -4,15 +4,18 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +29,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,8 +45,8 @@ import com.changakira.daylit.ui.theme.ThemeState
  */
 
 /**
- * 卡片：背景钉死成中性的 colorScheme.surface（每套配色里都是同一个 #EEEDEB / #2F2E30），
- * 搭配 16dp 柔和圆角与极细轮廓线，层次更清晰，同时不破坏换色时的中性观感。
+ * 卡片：开启液态玻璃时自动连接 [LocalLiquidGlassBackdrop]，对底层环境光或用户自定义背景图片执行
+ * 实时高斯模糊 + 圆角 SDF 凸透镜边缘折射 + 双高光菲涅尔镜面细边。
  */
 @Composable
 fun PaletteCard(
@@ -52,6 +57,8 @@ fun PaletteCard(
 ) {
     val isDark = isSystemInDarkTheme()
     val glassEnabled = ThemeState.liquidGlassEnabled
+    val backdrop = LocalLiquidGlassBackdrop.current
+    val useLiveGlass = glassEnabled && backdrop != null
     val shape = RoundedCornerShape(16.dp)
     val border = LiquidGlass.rimBorder(
         primary = MaterialTheme.colorScheme.primary,
@@ -60,33 +67,71 @@ fun PaletteCard(
         enabled = glassEnabled,
         width = if (glassEnabled) 0.9.dp else 0.5.dp
     )
+    val glassTint = LiquidGlass.cardContainerColor(
+        surface = MaterialTheme.colorScheme.surface,
+        primary = MaterialTheme.colorScheme.primary,
+        isDark = isDark,
+        enabled = glassEnabled
+    )
     val colors = CardDefaults.cardColors(
-        containerColor = LiquidGlass.cardContainerColor(
-            surface = MaterialTheme.colorScheme.surface,
-            primary = MaterialTheme.colorScheme.primary,
-            isDark = isDark,
-            enabled = glassEnabled
-        ),
+        containerColor = if (useLiveGlass) Color.Transparent else glassTint,
         contentColor = MaterialTheme.colorScheme.onSurface
     )
+    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    val cardModifier = modifier
+        .clip(shape)
+        .then(
+            if (useLiveGlass) {
+                Modifier.liquidGlassSurface(
+                    backdrop = backdrop,
+                    shape = shape,
+                    tint = glassTint,
+                    isDark = isDark,
+                    enabled = true,
+                    cornerRadius = 16.dp,
+                    blurRadius = 18.dp,
+                    refraction = 9.5.dp,
+                    dispersion = 1.25.dp
+                )
+            } else {
+                Modifier
+            }
+        )
     val body: @Composable ColumnScope.() -> Unit = {
-        Column(modifier = Modifier.padding(contentPadding), content = content)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            if (glassEnabled) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .background(
+                            LiquidGlass.glassSheenBrush(
+                                isDark = isDark,
+                                primary = MaterialTheme.colorScheme.primary
+                            )
+                        )
+                )
+            }
+            Column(modifier = Modifier.padding(contentPadding), content = content)
+        }
     }
     if (onClick == null) {
         Card(
-            modifier = modifier,
+            modifier = cardModifier,
             shape = shape,
             border = border,
             colors = colors,
+            elevation = elevation,
             content = body
         )
     } else {
         Card(
-            modifier = modifier,
+            modifier = cardModifier,
             onClick = onClick,
             shape = shape,
             border = border,
             colors = colors,
+            elevation = elevation,
             content = body
         )
     }

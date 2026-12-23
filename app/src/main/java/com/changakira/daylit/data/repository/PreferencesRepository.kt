@@ -5,30 +5,53 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "photos_manager_prefs")
 
 /**
- * 弹窗页点击「删除」时的视觉反馈样式（按用户约定顺序：见光成尘 -> 褪色沉降 -> 折收吸入，均无震动）。
+ * 弹窗页点击「删除」时的视觉反馈样式（见光成尘 -> 褪色沉降 -> 折收吸入 -> 无，均无震动）。
  */
 enum class DeleteEffect(val id: String) {
     DUST("dust"),
     FADE("fade"),
-    FOLD("fold");
+    FOLD("fold"),
+    NONE("none");
 
     companion object {
-        val ordered: List<DeleteEffect> = listOf(DUST, FADE, FOLD)
+        val ordered: List<DeleteEffect> = listOf(DUST, FADE, FOLD, NONE)
         val default: DeleteEffect = DUST
 
         fun fromId(id: String?): DeleteEffect {
+            if (id.isNullOrBlank()) return default
+            return ordered.firstOrNull { it.id == id } ?: default
+        }
+    }
+}
+
+/**
+ * 主页与设置页自定义背景图的清晰度蒙版色调：
+ * - [PALE_WHITE]：轻微淡白柔光蒙版（暗色模式自动切换为深灰柔光雾幕以保白字清晰）
+ * - [THEME_TINT]：融合当前主题色调的轻微染色蒙版
+ */
+enum class CustomBgMaskStyle(val id: String) {
+    PALE_WHITE("white"),
+    THEME_TINT("theme");
+
+    companion object {
+        val ordered: List<CustomBgMaskStyle> = listOf(PALE_WHITE, THEME_TINT)
+        val default: CustomBgMaskStyle = PALE_WHITE
+
+        fun fromId(id: String?): CustomBgMaskStyle {
             if (id.isNullOrBlank()) return default
             return ordered.firstOrNull { it.id == id } ?: default
         }
@@ -139,41 +162,20 @@ enum class DeferUnit {
 }
 
 /**
- * 「延迟处理」等待时长选项：支持按轮数、按天数，以及随缘搞笑选项（1 年 / 5 年，不保证可靠性）。
+ * 「延迟处理」等待时长选项：仅保留 3 轮、1 天、3 天三档，在弹窗页按住延迟按钮呼出左半圆轮盘选择。
  */
 enum class DeferOption(
     val id: String,
     val unit: DeferUnit,
-    val amount: Int,
-    val isJokeOption: Boolean = false
+    val amount: Int
 ) {
-    ROUNDS_1("r1", DeferUnit.ROUNDS, 1),
     ROUNDS_3("r3", DeferUnit.ROUNDS, 3),
-    ROUNDS_5("r5", DeferUnit.ROUNDS, 5),
-    ROUNDS_7("r7", DeferUnit.ROUNDS, 7),
-    ROUNDS_10("r10", DeferUnit.ROUNDS, 10),
-    ROUNDS_15("r15", DeferUnit.ROUNDS, 15),
     DAYS_1("d1", DeferUnit.DAYS, 1),
-    DAYS_3("d3", DeferUnit.DAYS, 3),
-    DAYS_5("d5", DeferUnit.DAYS, 5),
-    DAYS_7("d7", DeferUnit.DAYS, 7),
-    DAYS_10("d10", DeferUnit.DAYS, 10),
-    DAYS_15("d15", DeferUnit.DAYS, 15),
-    YEAR_1("y1", DeferUnit.DAYS, 365, isJokeOption = true),
-    YEARS_5("y5", DeferUnit.DAYS, 365 * 5, isJokeOption = true);
+    DAYS_3("d3", DeferUnit.DAYS, 3);
 
     companion object {
-        val roundOptions: List<DeferOption> = listOf(
-            ROUNDS_1, ROUNDS_3, ROUNDS_5, ROUNDS_7, ROUNDS_10, ROUNDS_15
-        )
-        val dayOptions: List<DeferOption> = listOf(
-            DAYS_1, DAYS_3, DAYS_5, DAYS_7, DAYS_10, DAYS_15
-        )
-        val jokeOptions: List<DeferOption> = listOf(
-            YEAR_1, YEARS_5
-        )
-        val ordered: List<DeferOption> = roundOptions + dayOptions + jokeOptions
-        val default: DeferOption = ROUNDS_1
+        val ordered: List<DeferOption> = listOf(ROUNDS_3, DAYS_1, DAYS_3)
+        val default: DeferOption = ROUNDS_3
 
         fun fromId(id: String?): DeferOption {
             if (id.isNullOrBlank()) return default
@@ -210,6 +212,7 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_ACTIVE_SESSION = stringPreferencesKey("active_session")
         private val KEY_THEME_PALETTE = stringPreferencesKey("theme_palette")
         private val KEY_DND_ENABLED = booleanPreferencesKey("dnd_enabled")
+        private val KEY_TEMP_DND_ENABLED = booleanPreferencesKey("temp_dnd_enabled")
         private val KEY_DND_START = intPreferencesKey("dnd_start_minute")
         private val KEY_DND_END = intPreferencesKey("dnd_end_minute")
         private val KEY_FLAGGED_ALBUMS = stringSetPreferencesKey("flagged_albums")
@@ -218,6 +221,12 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_LAST_SEEN_CHANGELOG_VERSION = stringPreferencesKey("last_seen_changelog_version")
         private val KEY_LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
         private val KEY_DELETE_EFFECT = stringPreferencesKey("delete_effect")
+        private val KEY_DEFER_ANIMATION_ENABLED = booleanPreferencesKey("defer_animation_enabled")
+        private val KEY_UNLIMITED_INCREMENTAL = booleanPreferencesKey("unlimited_incremental")
+        private val KEY_CUSTOM_BG_PATH = stringPreferencesKey("custom_bg_path")
+        private val KEY_CUSTOM_BG_BLUR_DP = floatPreferencesKey("custom_bg_blur_dp")
+        private val KEY_CUSTOM_BG_MASK_ALPHA = floatPreferencesKey("custom_bg_mask_alpha")
+        private val KEY_CUSTOM_BG_MASK_STYLE = stringPreferencesKey("custom_bg_mask_style")
         private val KEY_LIKED_PHOTOS = stringPreferencesKey("liked_photos_ordered")
         private val KEY_ALBUM_COVER_OVERRIDES = stringPreferencesKey("album_cover_overrides")
         private val KEY_ALBUM_SORT_ORDER = stringPreferencesKey("album_sort_order")
@@ -238,6 +247,7 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_LOCKED_PHOTO_URIS = stringSetPreferencesKey("locked_photo_uris")
         private val KEY_LOCKED_ALBUMS = stringSetPreferencesKey("locked_albums")
         private val KEY_LIGHT_DUST_BEST_SCORE = intPreferencesKey("light_dust_best_score")
+        private val KEY_AUTOSTART_REMINDER_DISMISSED = booleanPreferencesKey("autostart_reminder_dismissed")
 
         fun isItemLocked(
             uri: String,
@@ -250,9 +260,14 @@ class PreferencesRepository(private val context: Context) {
         const val DEFAULT_NEARBY_PHOTOS_COUNT = 4
         const val DEFAULT_DND_START = 22 * 60
         const val DEFAULT_DND_END = 7 * 60
-        const val DEFAULT_THEME_PALETTE = "waterlily"
+        const val DEFAULT_THEME_PALETTE = "flexoki"
         const val DEFAULT_LIQUID_GLASS_ENABLED = true
         val DEFAULT_DELETE_EFFECT = DeleteEffect.default
+        const val DEFAULT_DEFER_ANIMATION_ENABLED = true
+        const val DEFAULT_UNLIMITED_INCREMENTAL = true
+        const val DEFAULT_CUSTOM_BG_BLUR_DP = 10f
+        const val DEFAULT_CUSTOM_BG_MASK_ALPHA = 0.42f
+        val DEFAULT_CUSTOM_BG_MASK_STYLE = CustomBgMaskStyle.PALE_WHITE
         const val DELETED_MILESTONE_STEP = 50
         const val MAX_RECENT_MOVE_TARGETS = 7
         const val DEFAULT_INCREMENTAL_ENABLED = false
@@ -435,43 +450,71 @@ class PreferencesRepository(private val context: Context) {
 
     val photosPerSession: Flow<Int> = context.dataStore.data.map { preferences ->
         preferences[KEY_PHOTOS_PER_SESSION] ?: DEFAULT_PHOTOS_PER_SESSION
-    }
+    }.distinctUntilChanged()
 
     val nearbyPhotosCount: Flow<Int> = context.dataStore.data.map { preferences ->
         preferences[KEY_NEARBY_PHOTOS_COUNT] ?: DEFAULT_NEARBY_PHOTOS_COUNT
-    }
+    }.distinctUntilChanged()
 
     val enabledAlbums: Flow<Set<String>> = context.dataStore.data.map { preferences ->
         preferences[KEY_ENABLED_ALBUMS] ?: emptySet()
-    }
+    }.distinctUntilChanged()
 
     val isFirstLaunch: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[KEY_FIRST_LAUNCH] ?: true
-    }
+    }.distinctUntilChanged()
+
+    val autostartReminderDismissed: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_AUTOSTART_REMINDER_DISMISSED] ?: false
+    }.distinctUntilChanged()
 
     val isServiceEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[KEY_SERVICE_ENABLED] ?: false
-    }
+    }.distinctUntilChanged()
 
     val activeSessionJson: Flow<String?> = context.dataStore.data.map { preferences ->
         preferences[KEY_ACTIVE_SESSION]
-    }
+    }.distinctUntilChanged()
 
     val themePaletteId: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[KEY_THEME_PALETTE] ?: DEFAULT_THEME_PALETTE
-    }
+    }.distinctUntilChanged()
 
     val liquidGlassEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[KEY_LIQUID_GLASS_ENABLED] ?: DEFAULT_LIQUID_GLASS_ENABLED
-    }
+    }.distinctUntilChanged()
 
     val deleteEffect: Flow<DeleteEffect> = context.dataStore.data.map { preferences ->
         DeleteEffect.fromId(preferences[KEY_DELETE_EFFECT])
-    }
+    }.distinctUntilChanged()
+
+    val deferAnimationEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_DEFER_ANIMATION_ENABLED] ?: DEFAULT_DEFER_ANIMATION_ENABLED
+    }.distinctUntilChanged()
+
+    val unlimitedIncremental: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_UNLIMITED_INCREMENTAL] ?: DEFAULT_UNLIMITED_INCREMENTAL
+    }.distinctUntilChanged()
+
+    val customBgPath: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[KEY_CUSTOM_BG_PATH].orEmpty()
+    }.distinctUntilChanged()
+
+    val customBgBlurDp: Flow<Float> = context.dataStore.data.map { preferences ->
+        (preferences[KEY_CUSTOM_BG_BLUR_DP] ?: DEFAULT_CUSTOM_BG_BLUR_DP).coerceIn(0f, 28f)
+    }.distinctUntilChanged()
+
+    val customBgMaskAlpha: Flow<Float> = context.dataStore.data.map { preferences ->
+        (preferences[KEY_CUSTOM_BG_MASK_ALPHA] ?: DEFAULT_CUSTOM_BG_MASK_ALPHA).coerceIn(0.08f, 0.88f)
+    }.distinctUntilChanged()
+
+    val customBgMaskStyle: Flow<CustomBgMaskStyle> = context.dataStore.data.map { preferences ->
+        CustomBgMaskStyle.fromId(preferences[KEY_CUSTOM_BG_MASK_STYLE])
+    }.distinctUntilChanged()
 
     val lastSeenChangelogVersion: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[KEY_LAST_SEEN_CHANGELOG_VERSION].orEmpty()
-    }
+    }.distinctUntilChanged()
 
     suspend fun setLastSeenChangelogVersion(versionName: String) {
         context.dataStore.edit { preferences ->
@@ -481,29 +524,33 @@ class PreferencesRepository(private val context: Context) {
 
     val dndEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[KEY_DND_ENABLED] ?: false
-    }
+    }.distinctUntilChanged()
+
+    val tempDndEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_TEMP_DND_ENABLED] ?: false
+    }.distinctUntilChanged()
 
     val dndStartMinute: Flow<Int> = context.dataStore.data.map { preferences ->
         preferences[KEY_DND_START] ?: DEFAULT_DND_START
-    }
+    }.distinctUntilChanged()
 
     val dndEndMinute: Flow<Int> = context.dataStore.data.map { preferences ->
         preferences[KEY_DND_END] ?: DEFAULT_DND_END
-    }
+    }.distinctUntilChanged()
 
     val flaggedAlbums: Flow<Set<String>> = context.dataStore.data.map { preferences ->
         preferences[KEY_FLAGGED_ALBUMS] ?: emptySet()
-    }
+    }.distinctUntilChanged()
 
     val totalDeletedPhotos: Flow<Int> = context.dataStore.data.map { preferences ->
         preferences[KEY_TOTAL_DELETED] ?: 0
-    }
+    }.distinctUntilChanged()
 
     val recentMoveTargets: Flow<List<String>> = context.dataStore.data.map { preferences ->
         val raw = preferences[KEY_RECENT_MOVE_TARGETS].orEmpty()
         if (raw.isBlank()) emptyList()
         else raw.split(RECENT_MOVE_DELIMITER).map { it.trim() }.filter { it.isNotEmpty() }
-    }
+    }.distinctUntilChanged()
 
     suspend fun recordRecentMoveTarget(relativePath: String) {
         if (relativePath.isBlank()) return
@@ -562,6 +609,12 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setAutostartReminderDismissed(dismissed: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_AUTOSTART_REMINDER_DISMISSED] = dismissed
+        }
+    }
+
     suspend fun setServiceEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[KEY_SERVICE_ENABLED] = enabled
@@ -598,10 +651,66 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setDeferAnimationEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_DEFER_ANIMATION_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setUnlimitedIncremental(unlimited: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_UNLIMITED_INCREMENTAL] = unlimited
+        }
+    }
+
+    suspend fun setCustomBgPath(path: String?) {
+        context.dataStore.edit { preferences ->
+            val clean = path?.trim().orEmpty()
+            if (clean.isEmpty()) {
+                preferences.remove(KEY_CUSTOM_BG_PATH)
+            } else {
+                preferences[KEY_CUSTOM_BG_PATH] = clean
+            }
+        }
+    }
+
+    suspend fun setCustomBgBlurDp(blurDp: Float) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_CUSTOM_BG_BLUR_DP] = blurDp.coerceIn(0f, 28f)
+        }
+    }
+
+    suspend fun setCustomBgMaskAlpha(alpha: Float) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_CUSTOM_BG_MASK_ALPHA] = alpha.coerceIn(0.08f, 0.88f)
+        }
+    }
+
+    suspend fun setCustomBgMaskStyle(style: CustomBgMaskStyle) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_CUSTOM_BG_MASK_STYLE] = style.id
+        }
+    }
+
     suspend fun setDndEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[KEY_DND_ENABLED] = enabled
         }
+    }
+
+    suspend fun setTempDndEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_TEMP_DND_ENABLED] = enabled
+        }
+    }
+
+    suspend fun toggleTempDnd(): Boolean {
+        var next = false
+        context.dataStore.edit { preferences ->
+            next = !(preferences[KEY_TEMP_DND_ENABLED] ?: false)
+            preferences[KEY_TEMP_DND_ENABLED] = next
+        }
+        return next
     }
 
     suspend fun setDndStartMinute(minute: Int) {
@@ -624,21 +733,21 @@ class PreferencesRepository(private val context: Context) {
         val raw = preferences[KEY_LIKED_PHOTOS].orEmpty()
         if (raw.isBlank()) emptyList()
         else raw.split(LINE_DELIMITER).map { it.trim() }.filter { it.isNotEmpty() }
-    }
+    }.distinctUntilChanged()
 
     val albumCoverOverrides: Flow<Map<String, String>> = context.dataStore.data.map { preferences ->
         parseCoverOverrides(preferences[KEY_ALBUM_COVER_OVERRIDES])
-    }
+    }.distinctUntilChanged()
 
     val albumSortOrder: Flow<AlbumSortOrder> = context.dataStore.data.map { preferences ->
         AlbumSortOrder.fromId(preferences[KEY_ALBUM_SORT_ORDER])
-    }
+    }.distinctUntilChanged()
 
     val customAlbumOrder: Flow<List<String>> = context.dataStore.data.map { preferences ->
         val raw = preferences[KEY_CUSTOM_ALBUM_ORDER].orEmpty()
         if (raw.isBlank()) emptyList()
         else raw.split(LINE_DELIMITER).map { it.trim() }.filter { it.isNotEmpty() }
-    }
+    }.distinctUntilChanged()
 
     suspend fun toggleLike(uri: String): Boolean {
         var nowLiked = false
@@ -757,7 +866,7 @@ class PreferencesRepository(private val context: Context) {
         val raw = preferences[KEY_CREATED_ALBUMS].orEmpty()
         if (raw.isBlank()) emptyList()
         else normalizeCreatedAlbumPaths(raw.split(LINE_DELIMITER))
-    }
+    }.distinctUntilChanged()
 
     suspend fun addCreatedAlbum(relativePath: String) {
         val norm = PhotoRepository.normalizeRelativePath(relativePath)
@@ -786,29 +895,29 @@ class PreferencesRepository(private val context: Context) {
 
     val incrementalEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[KEY_INCREMENTAL_ENABLED] ?: DEFAULT_INCREMENTAL_ENABLED
-    }
+    }.distinctUntilChanged()
 
     val incrementalScope: Flow<IncrementalScope> = context.dataStore.data.map { preferences ->
         IncrementalScope.fromId(preferences[KEY_INCREMENTAL_SCOPE])
-    }
+    }.distinctUntilChanged()
 
     val incrementalAlbums: Flow<Set<String>> = context.dataStore.data.map { preferences ->
         preferences[KEY_INCREMENTAL_ALBUMS] ?: emptySet()
-    }
+    }.distinctUntilChanged()
 
     val incrementalWatermarkSec: Flow<Long> = context.dataStore.data.map { preferences ->
         preferences[KEY_INCREMENTAL_WATERMARK_SEC] ?: 0L
-    }
+    }.distinctUntilChanged()
 
     val incrementalSeenIds: Flow<List<Long>> = context.dataStore.data.map { preferences ->
         parseSeenIds(preferences[KEY_INCREMENTAL_SEEN_IDS])
-    }
+    }.distinctUntilChanged()
 
     val pendingIncrementalUris: Flow<List<String>> = context.dataStore.data.map { preferences ->
         val raw = preferences[KEY_PENDING_INCREMENTAL_URIS].orEmpty()
         if (raw.isBlank()) emptyList()
         else raw.split(LINE_DELIMITER).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-    }
+    }.distinctUntilChanged()
 
     suspend fun setIncrementalEnabled(enabled: Boolean, nowSec: Long = System.currentTimeMillis() / 1000L) {
         context.dataStore.edit { preferences ->
@@ -876,17 +985,26 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun clearPendingIncrementalUris(advanceWatermarkToSec: Long? = null) {
+        context.dataStore.edit { preferences ->
+            preferences.remove(KEY_PENDING_INCREMENTAL_URIS)
+            if (advanceWatermarkToSec != null && advanceWatermarkToSec > 0L) {
+                preferences[KEY_INCREMENTAL_WATERMARK_SEC] = advanceWatermarkToSec
+            }
+        }
+    }
+
     val sortingMode: Flow<SortingMode> = context.dataStore.data.map { preferences ->
         SortingMode.resolve(
             storedModeId = preferences[KEY_SORTING_MODE],
             legacyIncrementalEnabled = preferences[KEY_INCREMENTAL_ENABLED] ?: DEFAULT_INCREMENTAL_ENABLED,
             legacyScope = IncrementalScope.fromId(preferences[KEY_INCREMENTAL_SCOPE])
         )
-    }
+    }.distinctUntilChanged()
 
     val incrementalOnlyScope: Flow<IncrementalScope> = context.dataStore.data.map { preferences ->
         IncrementalScope.fromId(preferences[KEY_INCREMENTAL_ONLY_SCOPE])
-    }
+    }.distinctUntilChanged()
 
     suspend fun setSortingMode(mode: SortingMode, nowSec: Long = System.currentTimeMillis() / 1000L) {
         context.dataStore.edit { preferences ->
@@ -918,7 +1036,7 @@ class PreferencesRepository(private val context: Context) {
 
     val incrementalFlaggedAlbums: Flow<Set<String>> = context.dataStore.data.map { preferences ->
         preferences[KEY_INCREMENTAL_FLAGGED_ALBUMS] ?: emptySet()
-    }
+    }.distinctUntilChanged()
 
     suspend fun setIncrementalFlaggedAlbums(albums: Set<String>) {
         context.dataStore.edit { preferences ->
@@ -928,7 +1046,7 @@ class PreferencesRepository(private val context: Context) {
 
     val deferOption: Flow<DeferOption> = context.dataStore.data.map { preferences ->
         DeferOption.fromId(preferences[KEY_DEFER_OPTION])
-    }
+    }.distinctUntilChanged()
 
     suspend fun setDeferOption(option: DeferOption) {
         context.dataStore.edit { preferences ->
@@ -938,7 +1056,7 @@ class PreferencesRepository(private val context: Context) {
 
     val sessionRoundSeq: Flow<Long> = context.dataStore.data.map { preferences ->
         preferences[KEY_SESSION_ROUND_SEQ] ?: 0L
-    }
+    }.distinctUntilChanged()
 
     suspend fun incrementSessionRoundSeq(): Long {
         var next = 0L
@@ -951,7 +1069,7 @@ class PreferencesRepository(private val context: Context) {
 
     val deferredPhotos: Flow<List<DeferredPhotoRecord>> = context.dataStore.data.map { preferences ->
         decodeDeferredRecords(preferences[KEY_DEFERRED_PHOTOS])
-    }
+    }.distinctUntilChanged()
 
     suspend fun deferPhoto(
         uri: String,
@@ -990,11 +1108,11 @@ class PreferencesRepository(private val context: Context) {
 
     val lockedPhotoUris: Flow<Set<String>> = context.dataStore.data.map { preferences ->
         preferences[KEY_LOCKED_PHOTO_URIS] ?: emptySet()
-    }
+    }.distinctUntilChanged()
 
     val lockedAlbums: Flow<Set<String>> = context.dataStore.data.map { preferences ->
         preferences[KEY_LOCKED_ALBUMS] ?: emptySet()
-    }
+    }.distinctUntilChanged()
 
     suspend fun togglePhotoLock(uri: String): Boolean {
         val clean = uri.trim()
@@ -1062,7 +1180,7 @@ class PreferencesRepository(private val context: Context) {
 
     val lightDustBestScore: Flow<Int> = context.dataStore.data.map { preferences ->
         preferences[KEY_LIGHT_DUST_BEST_SCORE] ?: 0
-    }
+    }.distinctUntilChanged()
 
     suspend fun updateLightDustBestScore(score: Int) {
         if (score <= 0) return

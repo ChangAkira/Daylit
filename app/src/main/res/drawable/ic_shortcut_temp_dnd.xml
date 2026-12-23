@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- 桌面长按/固定快捷方式圆形图标：柔和睡莲青雾底盘 + 新月免打扰标志 -->
+    <path
+        android:fillColor="#FFD7E5E2"
+        android:pathData="M24,2C11.85,2 2,11.85 2,24s9.85,22 22,22s22,-9.85 22,-22S36.15,2 24,2z" />
+    <path
+        android:fillColor="#FF557975"
+        android:pathData="M24,13c-6.08,0 -11,4.92 -11,11s4.92,11 11,11s11,-4.92 11,-11c0,-0.56 -0.05,-1.12 -0.13,-1.66c-1.2,1.67 -3.15,2.76 -5.37,2.76c-3.64,0 -6.6,-2.96 -6.6,-6.6c0,-2.22 1.09,-4.18 2.76,-5.37C25.12,13.05 24.56,13 24,13z" />
+</vector>

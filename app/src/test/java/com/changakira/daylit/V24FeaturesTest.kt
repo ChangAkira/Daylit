@@ -15,13 +15,14 @@ class V24FeaturesTest {
     @Test
     fun deleteEffectOrderAndDefaultMatchSpec() {
         assertEquals(
-            listOf(DeleteEffect.DUST, DeleteEffect.FADE, DeleteEffect.FOLD),
+            listOf(DeleteEffect.DUST, DeleteEffect.FADE, DeleteEffect.FOLD, DeleteEffect.NONE),
             DeleteEffect.ordered
         )
         assertEquals(DeleteEffect.DUST, DeleteEffect.default)
         assertEquals(DeleteEffect.DUST, PreferencesRepository.DEFAULT_DELETE_EFFECT)
         assertEquals(DeleteEffect.FADE, DeleteEffect.fromId("fade"))
         assertEquals(DeleteEffect.FOLD, DeleteEffect.fromId("fold"))
+        assertEquals(DeleteEffect.NONE, DeleteEffect.fromId("none"))
         assertEquals(DeleteEffect.DUST, DeleteEffect.fromId(null))
         assertEquals(DeleteEffect.DUST, DeleteEffect.fromId("unknown"))
     }

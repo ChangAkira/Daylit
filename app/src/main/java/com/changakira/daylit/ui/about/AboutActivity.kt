@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.pm.PackageInfoCompat
 import com.changakira.daylit.R
+import com.changakira.daylit.ui.components.LiquidGlassAmbientBackdropBox
+import com.changakira.daylit.ui.components.LiquidGlassTopBar
 import com.changakira.daylit.ui.components.PaletteCard
 import com.changakira.daylit.ui.components.SectionDivider
 import com.changakira.daylit.ui.components.SettingRow
@@ -47,6 +51,7 @@ private const val GITHUB_RELEASES_URL = "https://github.com/ChangAkira/Daylit/re
 class AboutActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
             PHOTOSMANAGERTheme {
                 AboutScreen(onBack = { finish() })
@@ -64,9 +69,11 @@ fun AboutScreen(onBack: () -> Unit) {
         context.versionName(),
         context.versionCode()
     )
+    LiquidGlassAmbientBackdropBox { _ ->
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
+            LiquidGlassTopBar(
                 title = { Text(stringResource(R.string.about_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -140,6 +147,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 )
             }
         }
+    }
     }
 }
 

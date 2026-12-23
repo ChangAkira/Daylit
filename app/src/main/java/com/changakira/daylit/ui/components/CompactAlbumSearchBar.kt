@@ -1,6 +1,7 @@
 package com.changakira.daylit.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,15 +24,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.changakira.daylit.R
+import com.changakira.daylit.ui.theme.ThemeState
 
 /**
- * 全应用统一的紧凑相册搜索框（固定高度 40dp），用于全部相册页、相册设置页与移动目标相册选择器。
+ * 全应用统一的紧凑搜索框（固定高度 40dp），开启液态玻璃时自动对底层背景施加实时光学折射。
  */
 @Composable
 fun CompactAlbumSearchBar(
@@ -41,13 +45,56 @@ fun CompactAlbumSearchBar(
     placeholder: String = stringResource(R.string.album_search_hint),
     onFocusChanged: ((Boolean) -> Unit)? = null
 ) {
+    val isDark = isSystemInDarkTheme()
+    val glassEnabled = ThemeState.liquidGlassEnabled
+    val backdrop = LocalLiquidGlassBackdrop.current
+    val useLiveGlass = glassEnabled && backdrop != null
+    val shape = RoundedCornerShape(12.dp)
+    val glassTint = LiquidGlass.floatingOrbTint(
+        surfaceBase = MaterialTheme.colorScheme.surfaceContainerLow,
+        primary = MaterialTheme.colorScheme.primary,
+        isDark = isDark,
+        enabled = glassEnabled
+    )
+    val border = if (glassEnabled) {
+        LiquidGlass.rimBorder(
+            primary = MaterialTheme.colorScheme.primary,
+            outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+            isDark = isDark,
+            enabled = true,
+            width = 0.85.dp
+        )
+    } else {
+        BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+    }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+            .height(40.dp)
+            .clip(shape)
+            .then(
+                if (useLiveGlass) {
+                    Modifier.liquidGlassSurface(
+                        backdrop = backdrop,
+                        shape = shape,
+                        tint = glassTint,
+                        isDark = isDark,
+                        enabled = true,
+                        cornerRadius = 12.dp,
+                        blurRadius = 15.dp,
+                        refraction = 7.5.dp,
+                        dispersion = 1.0.dp
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+        shape = shape,
+        color = if (useLiveGlass) Color.Transparent
+        else if (glassEnabled) glassTint.copy(alpha = 0.82f)
+        else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = border
     ) {
         Row(
             modifier = Modifier

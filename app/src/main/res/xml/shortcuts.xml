@@ -11,4 +11,15 @@
             android:targetPackage="com.changakira.daylit"
             android:targetClass="com.changakira.daylit.ui.trigger.TriggerSessionActivity" />
     </shortcut>
+    <shortcut
+        android:shortcutId="toggle_temp_dnd"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_temp_dnd"
+        android:shortcutShortLabel="@string/temp_dnd_label"
+        android:shortcutLongLabel="@string/temp_dnd_long_label">
+        <intent
+            android:action="com.changakira.daylit.action.TOGGLE_TEMP_DND"
+            android:targetPackage="com.changakira.daylit"
+            android:targetClass="com.changakira.daylit.ui.trigger.TriggerSessionActivity" />
+    </shortcut>
 </shortcuts>

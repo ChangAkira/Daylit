@@ -237,6 +237,7 @@ class FloatingWindowManager(private val context: Context) {
             if (photosToMove.isNotEmpty()) {
                 putExtra(ConfirmDeleteActivity.EXTRA_PHOTOS_TO_MOVE_JSON, PendingMove.toJson(photosToMove))
             }
+            putExtra(ConfirmDeleteActivity.EXTRA_AUTO_EXECUTE, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         }
         context.startActivity(intent)

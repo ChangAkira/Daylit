@@ -50,6 +50,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -64,7 +66,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import android.app.ActivityManager
@@ -72,7 +77,18 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import com.changakira.daylit.ui.components.InlineVideoPlayer
 import com.changakira.daylit.ui.components.LiquidGlass
+import com.changakira.daylit.ui.components.LiquidGlassAmbientBackdropBox
+import com.changakira.daylit.ui.components.LiquidGlassBackdrop
+import com.changakira.daylit.ui.components.LiquidGlassButton
+import com.changakira.daylit.ui.components.LiquidGlassButtonVariant
+import com.changakira.daylit.ui.components.LiquidGlassCapsule
+import com.changakira.daylit.ui.components.LiquidGlassIconOrb
+import com.changakira.daylit.ui.components.LocalLiquidGlassBackdrop
+import com.changakira.daylit.ui.components.MediaNoteEditDialog
 import com.changakira.daylit.ui.components.VideoDurationBadge
+import com.changakira.daylit.ui.components.liquidGlassSource
+import com.changakira.daylit.ui.components.liquidGlassSurface
+import com.changakira.daylit.ui.components.rememberLiquidGlassBackdrop
 import com.changakira.daylit.ui.theme.ThemeState
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.items
@@ -96,6 +112,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -132,6 +149,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -155,6 +173,7 @@ import coil.imageLoader
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.request.videoFrameMillis
 import coil.size.Dimension
 import coil.size.Size as CoilSize
 import com.changakira.daylit.R
@@ -162,6 +181,8 @@ import com.changakira.daylit.data.model.AlbumInfo
 import com.changakira.daylit.data.model.MoveTarget
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.repository.AlbumSortOrder
+import com.changakira.daylit.data.repository.MediaNoteRepository
+import com.changakira.daylit.data.repository.NotedMediaHit
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.session.SessionPreloader
@@ -472,6 +493,9 @@ class GalleryBrowserActivity : ComponentActivity() {
         private const val EXTRA_FILE_SIZE = "extra_file_size"
         private const val EXTRA_WIDTH = "extra_width"
         private const val EXTRA_HEIGHT = "extra_height"
+        private const val EXTRA_IS_VIDEO = "extra_is_video"
+        private const val EXTRA_DURATION_MS = "extra_duration_ms"
+        private const val EXTRA_MIME_TYPE = "extra_mime_type"
 
         fun createIntent(context: Context, photoInfo: PhotoInfo): Intent {
             return Intent(context, GalleryBrowserActivity::class.java).apply {
@@ -485,6 +509,9 @@ class GalleryBrowserActivity : ComponentActivity() {
                 putExtra(EXTRA_FILE_SIZE, photoInfo.size)
                 putExtra(EXTRA_WIDTH, photoInfo.width)
                 putExtra(EXTRA_HEIGHT, photoInfo.height)
+                putExtra(EXTRA_IS_VIDEO, photoInfo.isVideo)
+                putExtra(EXTRA_DURATION_MS, photoInfo.durationMs)
+                putExtra(EXTRA_MIME_TYPE, photoInfo.mimeType)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             }
         }
@@ -564,7 +591,10 @@ class GalleryBrowserActivity : ComponentActivity() {
                 width = intent.getIntExtra(EXTRA_WIDTH, 0),
                 height = intent.getIntExtra(EXTRA_HEIGHT, 0),
                 displayName = intent.getStringExtra(EXTRA_DISPLAY_NAME).orEmpty(),
-                bucketId = intent.getLongExtra(EXTRA_BUCKET_ID, -1L)
+                bucketId = intent.getLongExtra(EXTRA_BUCKET_ID, -1L),
+                isVideo = intent.getBooleanExtra(EXTRA_IS_VIDEO, uri.contains("/video/", ignoreCase = true)),
+                durationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L),
+                mimeType = intent.getStringExtra(EXTRA_MIME_TYPE).orEmpty()
             )
         }
 
@@ -608,6 +638,12 @@ private fun GalleryBrowserScreen(
     val scope = rememberCoroutineScope()
     val photoRepository = remember(context) { PhotoRepository(context) }
     val preferencesRepository = remember(context) { PreferencesRepository(context) }
+    val mediaNoteRepository = remember(context) { MediaNoteRepository(context) }
+    val notesMap by mediaNoteRepository.notesMapFlow.collectAsState(initial = emptyMap())
+    val allExistingTags = remember(notesMap) {
+        MediaNoteRepository.collectDistinctTags(notesMap.values)
+    }
+    var editingNoteTarget by remember { mutableStateOf<PhotoInfo?>(null) }
     val recentTargets by preferencesRepository.recentMoveTargets.collectAsState(initial = emptyList())
     val flaggedAlbums by preferencesRepository.flaggedAlbums.collectAsState(initial = emptySet())
     val incrementalFlaggedAlbums by preferencesRepository.incrementalFlaggedAlbums.collectAsState(initial = emptySet())
@@ -635,7 +671,8 @@ private fun GalleryBrowserScreen(
         )
     }
 
-    // 最初长按打开的那张照片是否仍存在于原相册中（首页直接进入或原图被删/移出时为 false）
+    // 动态定位锚点：初始来自浮窗长按定位，也可由「备注搜索 -> 定位/打开」动态更新
+    var anchorPhoto by remember { mutableStateOf(originPhoto) }
     var originAvailable by remember { mutableStateOf(originPhoto != null) }
 
     val albumPhotosCache = remember { mutableStateMapOf<String, List<PhotoInfo>>() }
@@ -686,6 +723,16 @@ private fun GalleryBrowserScreen(
     // 只有首次从长按定位退回原相册时自动定位并跳动；此后翻动后进入大图再返回均保持上次滚动位置
     val albumListGridState = rememberLazyGridState()
     var albumListSearchQuery by remember { mutableStateOf("") }
+    var noteSearchHits by remember { mutableStateOf<List<NotedMediaHit>>(emptyList()) }
+    LaunchedEffect(albumListSearchQuery, notesMap) {
+        val q = albumListSearchQuery.trim()
+        noteSearchHits = if (q.isEmpty()) {
+            emptyList()
+        } else {
+            runCatching { mediaNoteRepository.searchByNote(q, photoRepository) }
+                .getOrDefault(emptyList())
+        }
+    }
     var hasInitializedAlbumList by remember { mutableStateOf(originPhoto == null) }
     val albumGridStates = remember { mutableMapOf<String, LazyGridState>() }
     val initializedAlbumGridKeys = remember { mutableSetOf<String>() }
@@ -716,6 +763,7 @@ private fun GalleryBrowserScreen(
             if (isFirstLoad) loadingAlbumKey = key
             val loaded = photoRepository.getPhotosByUris(likedPhotoUris)
             albumPhotosCache[key] = loaded
+            runCatching { mediaNoteRepository.reconcileAgainstPhotos(loaded) }
             if (loadingAlbumKey == key) {
                 loadingAlbumKey = null
             }
@@ -723,12 +771,14 @@ private fun GalleryBrowserScreen(
             loadingAlbumKey = key
             val loaded = photoRepository.getAlbumPhotos(bucketId, albumName)
             albumPhotosCache[key] = loaded
-            if (originPhoto != null &&
-                isSameAlbum(bucketId, albumName, originPhoto.bucketId, originPhoto.albumName)
+            runCatching { mediaNoteRepository.reconcileAgainstPhotos(loaded) }
+            val currentAnchor = anchorPhoto
+            if (currentAnchor != null &&
+                isSameAlbum(bucketId, albumName, currentAnchor.bucketId, currentAnchor.albumName)
             ) {
-                val originId = parseMediaIdOrNull(originPhoto.uri)
+                val originId = parseMediaIdOrNull(currentAnchor.uri)
                 val stillExists = loaded.any {
-                    it.uri == originPhoto.uri || (originId != null && parseMediaIdOrNull(it.uri) == originId)
+                    it.uri == currentAnchor.uri || (originId != null && parseMediaIdOrNull(it.uri) == originId)
                 }
                 if (!stillExists) {
                     originAvailable = false
@@ -767,10 +817,11 @@ private fun GalleryBrowserScreen(
         }
 
         if (isDelete) {
-            // 同步从特殊「喜欢」相册与上锁列表中移除已删除媒体
+            // 同步从特殊「喜欢」相册、上锁列表与媒体备注表中移除已删除媒体
             scope.launch {
                 preferencesRepository.removeLikedUris(removedUris)
                 preferencesRepository.removeLockedUris(removedUris)
+                mediaNoteRepository.removeNotesForUris(removedUris)
             }
             // 同步清理内存缩略图缓存，避免残留已删图片
             context.imageLoader.memoryCache?.let { mem ->
@@ -794,8 +845,9 @@ private fun GalleryBrowserScreen(
             }
         }
 
-        // 删除或移走「当前」原始照片时，立即取消原图高亮与定位入口
-        if (originPhoto != null && matchesRemoved(originPhoto.uri)) {
+        // 删除或移走「当前」定位锚点照片时，立即取消原图高亮与定位入口
+        val currentAnchor = anchorPhoto
+        if (currentAnchor != null && matchesRemoved(currentAnchor.uri)) {
             originAvailable = false
             val cur = destination
             if (cur is GalleryDestination.AlbumGrid && cur.highlightUri != null && matchesRemoved(cur.highlightUri)) {
@@ -808,14 +860,14 @@ private fun GalleryBrowserScreen(
         if (cur is GalleryDestination.PhotoViewer) {
             val curKey = albumCacheKey(cur.bucketId, cur.albumName)
             val remaining = albumPhotosCache[curKey]
-            val noFallback = originPhoto == null || !originAvailable || matchesRemoved(cur.initialUri)
+            val noFallback = currentAnchor == null || !originAvailable || matchesRemoved(cur.initialUri)
             if ((remaining != null && remaining.isEmpty()) || (remaining == null && noFallback)) {
-                val isOrigin = originPhoto != null &&
-                    isSameAlbum(cur.bucketId, cur.albumName, originPhoto.bucketId, originPhoto.albumName)
+                val isOrigin = currentAnchor != null &&
+                    isSameAlbum(cur.bucketId, cur.albumName, currentAnchor.bucketId, currentAnchor.albumName)
                 destination = GalleryDestination.AlbumGrid(
                     bucketId = cur.bucketId,
                     albumName = cur.albumName,
-                    highlightUri = if (originAvailable && isOrigin) originPhoto?.uri else null
+                    highlightUri = if (originAvailable && isOrigin) currentAnchor?.uri else null
                 )
             }
         }
@@ -1051,6 +1103,9 @@ private fun GalleryBrowserScreen(
         isMutating = true
         scope.launch {
             try {
+                if (target.bucketId <= 0L) {
+                    preferencesRepository.addCreatedAlbum(target.relativePath)
+                }
                 preferencesRepository.recordRecentMoveTarget(target.relativePath)
                 val needsBatchWrite = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                     !PermissionHelper.canDeleteWithoutConfirm(context)
@@ -1257,18 +1312,23 @@ private fun GalleryBrowserScreen(
     }
 
     fun handleBack() {
+        if (editingNoteTarget != null) {
+            editingNoteTarget = null
+            return
+        }
         if (pendingMovePhotos != null) {
             pendingMovePhotos = null
             return
         }
         val cur = destination
-        val isOriginAlbum = originPhoto != null && when (cur) {
-            is GalleryDestination.PhotoViewer -> isSameAlbum(cur.bucketId, cur.albumName, originPhoto.bucketId, originPhoto.albumName)
+        val currentAnchor = anchorPhoto
+        val isOriginAlbum = currentAnchor != null && when (cur) {
+            is GalleryDestination.PhotoViewer -> isSameAlbum(cur.bucketId, cur.albumName, currentAnchor.bucketId, currentAnchor.albumName)
             else -> false
         }
         val prev = galleryPopDestination(
             current = cur,
-            originUri = if (isOriginAlbum) originPhoto?.uri else null,
+            originUri = if (isOriginAlbum) currentAnchor?.uri else null,
             originAvailable = originAvailable && isOriginAlbum
         )
         if (prev != null) {
@@ -1282,6 +1342,7 @@ private fun GalleryBrowserScreen(
         handleBack()
     }
 
+    LiquidGlassAmbientBackdropBox { _ ->
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = destination,
@@ -1294,11 +1355,12 @@ private fun GalleryBrowserScreen(
                 is GalleryDestination.PhotoViewer -> {
                     val key = albumCacheKey(dest.bucketId, dest.albumName)
                     val cachedPhotos = albumPhotosCache[key].orEmpty()
+                    val currentAnchor = anchorPhoto
                     val fallbackPhoto = if (
-                        originPhoto != null &&
-                        dest.initialUri == originPhoto.uri &&
+                        currentAnchor != null &&
+                        dest.initialUri == currentAnchor.uri &&
                         originAvailable
-                    ) originPhoto else null
+                    ) currentAnchor else null
                     GalleryPhotoViewerLayer(
                         albumName = dest.albumName,
                         initialUri = dest.initialUri,
@@ -1307,12 +1369,14 @@ private fun GalleryBrowserScreen(
                         likedUris = likedUriSet,
                         lockedUris = lockedPhotoUris,
                         lockedAlbums = lockedAlbums,
+                        notesMap = notesMap,
                         isMutating = isMutating,
                         onBackToGrid = { handleBack() },
                         onOpenInSystemGallery = { photo ->
                             PhotoLocator.openPhotoInSystemGallery(context, photo)
                         },
                         onSharePhoto = { photo -> sharePhoto(context, photo) },
+                        onEditNote = { photo -> editingNoteTarget = photo },
                         onToggleLike = { photo ->
                             scope.launch {
                                 preferencesRepository.toggleLike(photo.uri)
@@ -1353,12 +1417,13 @@ private fun GalleryBrowserScreen(
                     val hasCustomCover = albumCoverOverrides.containsKey(stableKey)
                     val photos = albumPhotosCache[key].orEmpty()
                     val isLoading = loadingAlbumKey == key && photos.isEmpty()
-                    val isOriginAlbum = !isLikeAlbum && originPhoto != null && isSameAlbum(
+                    val currentAnchor = anchorPhoto
+                    val isOriginAlbum = !isLikeAlbum && currentAnchor != null && isSameAlbum(
                         dest.bucketId, dest.albumName,
-                        originPhoto.bucketId, originPhoto.albumName
+                        currentAnchor.bucketId, currentAnchor.albumName
                     )
-                    val activeHighlightUri = if (originAvailable && isOriginAlbum) {
-                        originPhoto?.uri
+                    val activeHighlightUri = dest.highlightUri ?: if (originAvailable && isOriginAlbum) {
+                        currentAnchor?.uri
                     } else {
                         null
                     }
@@ -1372,6 +1437,7 @@ private fun GalleryBrowserScreen(
                         likedUris = likedUriSet,
                         lockedUris = lockedPhotoUris,
                         lockedAlbums = lockedAlbums,
+                        notesMap = notesMap,
                         isLoading = isLoading,
                         gridState = rememberedGridState,
                         hasInitializedLocation = key in initializedAlbumGridKeys,
@@ -1435,6 +1501,7 @@ private fun GalleryBrowserScreen(
                 }
 
                 GalleryDestination.AlbumList -> {
+                    val currentAnchor = anchorPhoto
                     GalleryAlbumListLayer(
                         albums = displayAlbums,
                         sortOrder = albumSortOrder,
@@ -1442,14 +1509,37 @@ private fun GalleryBrowserScreen(
                         gridState = albumListGridState,
                         searchQuery = albumListSearchQuery,
                         onSearchQueryChange = { albumListSearchQuery = it },
+                        noteSearchHits = noteSearchHits,
+                        onOpenNotedPhoto = { hit ->
+                            val hitKey = albumCacheKey(hit.photoInfo.bucketId, hit.photoInfo.albumName)
+                            anchorPhoto = hit.photoInfo
+                            originAvailable = true
+                            initializedAlbumGridKeys.remove(hitKey)
+                            destination = GalleryDestination.PhotoViewer(
+                                bucketId = hit.photoInfo.bucketId,
+                                albumName = hit.photoInfo.albumName,
+                                initialUri = hit.photoInfo.uri
+                            )
+                        },
+                        onLocateNotedPhoto = { hit ->
+                            val hitKey = albumCacheKey(hit.photoInfo.bucketId, hit.photoInfo.albumName)
+                            anchorPhoto = hit.photoInfo
+                            originAvailable = true
+                            initializedAlbumGridKeys.remove(hitKey)
+                            destination = GalleryDestination.AlbumGrid(
+                                bucketId = hit.photoInfo.bucketId,
+                                albumName = hit.photoInfo.albumName,
+                                highlightUri = hit.photoInfo.uri
+                            )
+                        },
                         hasInitializedLocation = hasInitializedAlbumList,
                         onMarkLocationInitialized = { hasInitializedAlbumList = true },
-                        hasOriginAnchor = originPhoto != null,
+                        hasOriginAnchor = currentAnchor != null && originAvailable,
                         flaggedAlbums = flaggedAlbums,
                         incrementalFlaggedAlbums = incrementalFlaggedAlbums,
                         lockedAlbums = lockedAlbums,
-                        originBucketId = originPhoto?.bucketId ?: -1L,
-                        originAlbumName = originPhoto?.albumName.orEmpty(),
+                        originBucketId = currentAnchor?.bucketId ?: -1L,
+                        originAlbumName = currentAnchor?.albumName.orEmpty(),
                         onSelectSortOrder = { order ->
                             scope.launch { preferencesRepository.setAlbumSortOrder(order) }
                         },
@@ -1480,14 +1570,14 @@ private fun GalleryBrowserScreen(
                         },
                         onAlbumClick = { album ->
                             val isOrigin = album.bucketId != PhotoRepository.LIKE_ALBUM_BUCKET_ID &&
-                                originPhoto != null && isSameAlbum(
+                                currentAnchor != null && isSameAlbum(
                                     album.bucketId, album.name,
-                                    originPhoto.bucketId, originPhoto.albumName
+                                    currentAnchor.bucketId, currentAnchor.albumName
                                 )
                             destination = GalleryDestination.AlbumGrid(
                                 bucketId = album.bucketId,
                                 albumName = album.name,
-                                highlightUri = if (originAvailable && isOrigin) originPhoto?.uri else null
+                                highlightUri = if (originAvailable && isOrigin) currentAnchor?.uri else null
                             )
                         },
                         onToggleAlbumLock = { album ->
@@ -1578,9 +1668,34 @@ private fun GalleryBrowserScreen(
                 }
             )
         }
+
+        val noteTarget = editingNoteTarget
+        if (noteTarget != null) {
+            MediaNoteEditDialog(
+                initialNote = notesMap[noteTarget.uri].orEmpty(),
+                existingTags = allExistingTags,
+                onDismiss = { editingNoteTarget = null },
+                onSave = { updatedText ->
+                    editingNoteTarget = null
+                    scope.launch {
+                        mediaNoteRepository.setNote(noteTarget, updatedText)
+                        Toast.makeText(
+                            context.applicationContext,
+                            context.getString(
+                                if (updatedText.isBlank()) R.string.note_cleared_toast
+                                else R.string.note_saved_toast
+                            ),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            )
+        }
+    }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GalleryPhotoViewerLayer(
     albumName: String,
@@ -1590,10 +1705,12 @@ private fun GalleryPhotoViewerLayer(
     likedUris: Set<String>,
     lockedUris: Set<String>,
     lockedAlbums: Set<String>,
+    notesMap: Map<String, String>,
     isMutating: Boolean,
     onBackToGrid: () -> Unit,
     onOpenInSystemGallery: (PhotoInfo) -> Unit,
     onSharePhoto: (PhotoInfo) -> Unit,
+    onEditNote: (PhotoInfo) -> Unit,
     onToggleLike: (PhotoInfo) -> Unit,
     onToggleLock: (PhotoInfo) -> Unit,
     onSetAsWallpaper: (PhotoInfo) -> Unit,
@@ -1651,6 +1768,9 @@ private fun GalleryPhotoViewerLayer(
 
         val safePage = pagerState.currentPage.coerceIn(0, (displayPhotos.size - 1).coerceAtLeast(0))
         val currentPhoto = displayPhotos[safePage]
+        val currentNote = notesMap[currentPhoto.uri].orEmpty()
+        val currentTags = remember(currentNote) { MediaNoteRepository.parseTags(currentNote) }
+        val hasCurrentNote = currentTags.isNotEmpty()
 
         Column(
             modifier = Modifier
@@ -1665,6 +1785,28 @@ private fun GalleryPhotoViewerLayer(
             )
 
             // 固定尺寸图片画布区：顶栏与右下角浮钮均以叠加形式显隐，收起/展开时图片尺寸完全不变
+            val glassEnabled = ThemeState.liquidGlassEnabled
+            val photoBackdrop = rememberLiquidGlassBackdrop()
+            val glassOrbTint = LiquidGlass.floatingOrbTint(
+                surfaceBase = MaterialTheme.colorScheme.surface,
+                primary = MaterialTheme.colorScheme.primary,
+                isDark = isDark,
+                enabled = glassEnabled
+            )
+            val fabContainerColor = LiquidGlass.floatingOrbTint(
+                surfaceBase = MaterialTheme.colorScheme.surface,
+                primary = MaterialTheme.colorScheme.primary,
+                isDark = isDark,
+                enabled = false
+            )
+            val fabBorder = LiquidGlass.rimBorder(
+                primary = MaterialTheme.colorScheme.primary,
+                outlineVariant = barDividerColor,
+                isDark = isDark,
+                enabled = glassEnabled,
+                width = if (glassEnabled) 0.85.dp else 0.55.dp
+            )
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1672,7 +1814,13 @@ private fun GalleryPhotoViewerLayer(
             ) {
                 HorizontalPager(
                     state = pagerState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .liquidGlassSource(
+                            backdrop = photoBackdrop,
+                            enabled = glassEnabled,
+                            backgroundColor = canvasBg
+                        ),
                     beyondViewportPageCount = 1,
                     key = { index -> displayPhotos[index].uri }
                 ) { page ->
@@ -1684,7 +1832,7 @@ private fun GalleryPhotoViewerLayer(
                     )
                 }
 
-                // 顶部栏：允许单击图片收起/展开，低饱和度莫奈主题色调，移除右上角关闭按钮
+                // 顶部栏：使用 flatSheet 纯净磨砂模式，彻底消除四边泛白光晕与透明黑底变灰问题
                 androidx.compose.animation.AnimatedVisibility(
                     visible = chromeVisible,
                     enter = fadeIn(tween(170)) + slideInVertically(tween(190)) { -it / 2 },
@@ -1694,14 +1842,25 @@ private fun GalleryPhotoViewerLayer(
                         .fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        val glassEnabled = ThemeState.liquidGlassEnabled
+                        val topChromeTint = LiquidGlass.floatingChromeColor(
+                            chromeBase = chromeBarBg,
+                            isDark = isDark,
+                            enabled = glassEnabled
+                        )
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = LiquidGlass.floatingChromeColor(
-                                chromeBase = chromeBarBg,
-                                isDark = isDark,
-                                enabled = glassEnabled
-                            )
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .liquidGlassSurface(
+                                    backdrop = photoBackdrop,
+                                    shape = RectangleShape,
+                                    tint = topChromeTint,
+                                    isDark = isDark,
+                                    enabled = glassEnabled,
+                                    cornerRadius = 0.dp,
+                                    blurRadius = 20.dp,
+                                    flatSheet = true
+                                ),
+                            color = if (glassEnabled) Color.Transparent else topChromeTint
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1751,7 +1910,77 @@ private fun GalleryPhotoViewerLayer(
                     }
                 }
 
-                // 右下角竖排三个圆形图标浮钮（信息 / 移动 / 删除）
+                // 左下角多标签液态玻璃胶囊组（每个分号分割标签独立成胶囊，轻点即可编辑标签）
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = chromeVisible && hasCurrentNote,
+                    enter = fadeIn(tween(170)) + slideInVertically(tween(180)) { it / 3 },
+                    exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { it / 3 },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .navigationBarsPadding()
+                        .padding(
+                            start = 16.dp,
+                            end = 72.dp,
+                            bottom = if (currentPhoto.isVideo) 68.dp else 22.dp
+                        )
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val displayedTags = currentTags.take(5)
+                        displayedTags.forEach { tag ->
+                            LiquidGlassCapsule(
+                                backdrop = photoBackdrop,
+                                glassEnabled = glassEnabled,
+                                isDark = isDark,
+                                tint = glassOrbTint,
+                                solidFallbackColor = fabContainerColor,
+                                border = fabBorder,
+                                cornerRadius = 14.dp,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                onClick = { onEditNote(currentPhoto) }
+                            ) {
+                                Text(
+                                    text = "#",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = tag,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (currentTags.size > displayedTags.size) {
+                            LiquidGlassCapsule(
+                                backdrop = photoBackdrop,
+                                glassEnabled = glassEnabled,
+                                isDark = isDark,
+                                tint = glassOrbTint,
+                                solidFallbackColor = fabContainerColor,
+                                border = fabBorder,
+                                cornerRadius = 14.dp,
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
+                                onClick = { onEditNote(currentPhoto) }
+                            ) {
+                                Text(
+                                    text = "+${currentTags.size - displayedTags.size}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 右下角竖排精巧圆形图标浮钮（统一收敛为 40dp 精准圆径，消除 48dp 放大与双圆环）
                 androidx.compose.animation.AnimatedVisibility(
                     visible = chromeVisible,
                     enter = fadeIn(tween(170)) + scaleIn(tween(180), initialScale = 0.90f),
@@ -1759,15 +1988,13 @@ private fun GalleryPhotoViewerLayer(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
-                        .padding(end = 16.dp, bottom = 22.dp)
+                        .padding(end = 15.dp, bottom = 22.dp)
                 ) {
+                    val viewerOrbSize = 40.dp
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // 右下角浮动圆形按钮采用克制干净的柔和半透明底色（取消液态玻璃对角高光细边）
-                        val fabContainerColor = chromeBarBg.copy(alpha = if (isDark) 0.86f else 0.90f)
-                        val fabBorder = BorderStroke(0.6.dp, barDividerColor)
                         val isLiked = currentPhoto.uri in likedUris
                         val isLocked = PreferencesRepository.isItemLocked(
                             currentPhoto.uri,
@@ -1785,8 +2012,39 @@ private fun GalleryPhotoViewerLayer(
                             iconTint = MaterialTheme.colorScheme.onSurface,
                             border = fabBorder,
                             enabled = true,
+                            backdrop = photoBackdrop,
+                            glassEnabled = glassEnabled,
+                            glassTint = glassOrbTint,
+                            isDark = isDark,
                             onClick = { showPhotoInfo = true }
                         )
+                        val noteBtnTint = if (hasCurrentNote) {
+                            lerp(glassOrbTint, MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.80f), 0.45f)
+                        } else {
+                            glassOrbTint
+                        }
+                        LiquidGlassIconOrb(
+                            size = viewerOrbSize,
+                            backdrop = photoBackdrop,
+                            glassEnabled = glassEnabled,
+                            isDark = isDark,
+                            tint = noteBtnTint,
+                            solidFallbackColor = if (hasCurrentNote) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+                            } else {
+                                fabContainerColor
+                            },
+                            border = fabBorder,
+                            enabled = !isMutating,
+                            onClick = { onEditNote(currentPhoto) }
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_note_edit),
+                                contentDescription = stringResource(R.string.note_action_label),
+                                tint = if (hasCurrentNote) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                         FloatingCircleActionButton(
                             icon = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                             contentDescription = stringResource(R.string.gallery_like),
@@ -1794,31 +2052,38 @@ private fun GalleryPhotoViewerLayer(
                             iconTint = if (isLiked) heartRoseColor else MaterialTheme.colorScheme.onSurface,
                             border = fabBorder,
                             enabled = !isMutating,
+                            backdrop = photoBackdrop,
+                            glassEnabled = glassEnabled,
+                            glassTint = glassOrbTint,
+                            isDark = isDark,
                             onClick = { onToggleLike(currentPhoto) }
                         )
-                        Surface(
-                            onClick = { onToggleLock(currentPhoto) },
-                            enabled = !isMutating,
-                            shape = CircleShape,
-                            color = fabContainerColor,
+                        val lockOrbTint = if (isLocked) {
+                            lerp(glassOrbTint, lockAmberColor.copy(alpha = 0.40f), 0.45f)
+                        } else {
+                            glassOrbTint
+                        }
+                        LiquidGlassIconOrb(
+                            size = viewerOrbSize,
+                            backdrop = photoBackdrop,
+                            glassEnabled = glassEnabled,
+                            isDark = isDark,
+                            tint = lockOrbTint,
+                            solidFallbackColor = fabContainerColor,
                             border = fabBorder,
-                            shadowElevation = 3.dp,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .alpha(if (!isMutating) 1f else 0.45f)
+                            enabled = !isMutating,
+                            onClick = { onToggleLock(currentPhoto) }
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    painter = painterResource(
-                                        if (isLocked) R.drawable.ic_lock_closed else R.drawable.ic_lock_open
-                                    ),
-                                    contentDescription = stringResource(
-                                        if (isLocked) R.string.lock_action_unlock else R.string.lock_action_lock
-                                    ),
-                                    tint = if (isLocked) lockAmberColor else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
+                            Icon(
+                                painter = painterResource(
+                                    if (isLocked) R.drawable.ic_lock_closed else R.drawable.ic_lock_open
+                                ),
+                                contentDescription = stringResource(
+                                    if (isLocked) R.string.lock_action_unlock else R.string.lock_action_lock
+                                ),
+                                tint = if (isLocked) lockAmberColor else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                         FloatingCircleActionButton(
                             icon = MoveFolderIcon,
@@ -1827,6 +2092,10 @@ private fun GalleryPhotoViewerLayer(
                             iconTint = MaterialTheme.colorScheme.primary,
                             border = fabBorder,
                             enabled = !isMutating,
+                            backdrop = photoBackdrop,
+                            glassEnabled = glassEnabled,
+                            glassTint = glassOrbTint,
+                            isDark = isDark,
                             onClick = { onMovePhoto(currentPhoto) }
                         )
                         FloatingCircleActionButton(
@@ -1836,6 +2105,10 @@ private fun GalleryPhotoViewerLayer(
                             iconTint = MaterialTheme.colorScheme.error,
                             border = fabBorder,
                             enabled = !isMutating,
+                            backdrop = photoBackdrop,
+                            glassEnabled = glassEnabled,
+                            glassTint = glassOrbTint,
+                            isDark = isDark,
                             onClick = { onDeletePhoto(currentPhoto) }
                         )
                     }
@@ -1846,6 +2119,11 @@ private fun GalleryPhotoViewerLayer(
         if (showPhotoInfo) {
             PhotoInfoDialog(
                 photo = currentPhoto,
+                note = currentNote,
+                onEditNote = {
+                    showPhotoInfo = false
+                    onEditNote(currentPhoto)
+                },
                 onSetAsWallpaper = {
                     showPhotoInfo = false
                     onSetAsWallpaper(currentPhoto)
@@ -1864,33 +2142,38 @@ private fun FloatingCircleActionButton(
     iconTint: Color,
     border: BorderStroke,
     enabled: Boolean,
+    backdrop: LiquidGlassBackdrop? = null,
+    glassEnabled: Boolean = false,
+    glassTint: Color = containerColor,
+    isDark: Boolean = false,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = CircleShape,
-        color = containerColor,
+    LiquidGlassIconOrb(
+        size = 40.dp,
+        backdrop = backdrop,
+        glassEnabled = glassEnabled,
+        isDark = isDark,
+        tint = glassTint,
+        solidFallbackColor = containerColor,
         border = border,
-        shadowElevation = 3.dp,
-        modifier = Modifier
-            .size(44.dp)
-            .alpha(if (enabled) 1f else 0.45f)
+        enabled = enabled,
+        onClick = onClick
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = iconTint,
-                modifier = Modifier.size(21.dp)
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = iconTint,
+            modifier = Modifier.size(19.dp)
+        )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PhotoInfoDialog(
     photo: PhotoInfo,
+    note: String,
+    onEditNote: () -> Unit,
     onSetAsWallpaper: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1950,6 +2233,63 @@ private fun PhotoInfoDialog(
                         label = stringResource(R.string.gallery_info_size),
                         value = sizeLabel
                     )
+                }
+                val infoTags = remember(note) { MediaNoteRepository.parseTags(note) }
+                Surface(
+                    onClick = onEditNote,
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.gallery_info_note),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (infoTags.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.gallery_info_note_empty),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                )
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    infoTags.forEach { tag ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                        ) {
+                                            Text(
+                                                text = "# $tag",
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Icon(
+                            painter = painterResource(R.drawable.ic_note_edit),
+                            contentDescription = stringResource(R.string.note_action_label),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         },
@@ -2232,6 +2572,7 @@ private fun GalleryAlbumGridLayer(
     likedUris: Set<String>,
     lockedUris: Set<String>,
     lockedAlbums: Set<String>,
+    notesMap: Map<String, String>,
     isLoading: Boolean,
     gridState: LazyGridState,
     hasInitializedLocation: Boolean,
@@ -2251,10 +2592,26 @@ private fun GalleryAlbumGridLayer(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val highlightIndex = remember(photos, highlightUri) {
+    var showInAlbumSearch by remember(albumKey) { mutableStateOf(false) }
+    var inAlbumSearchQuery by remember(albumKey) { mutableStateOf("") }
+    val displayedPhotos = remember(photos, inAlbumSearchQuery, notesMap) {
+        val q = inAlbumSearchQuery.trim()
+        if (q.isEmpty()) {
+            photos
+        } else {
+            photos.filter { item ->
+                MediaNoteRepository.matchesNoteQuery(notesMap[item.uri].orEmpty(), q) ||
+                    AlbumSearchMatcher.matches(item.displayName, q)
+            }
+        }
+    }
+    val highlightIndexInAll = remember(photos, highlightUri) {
         if (highlightUri.isNullOrBlank()) -1 else photos.indexOfFirst { it.uri == highlightUri }
     }
-    val photoUris = remember(photos) { photos.map { it.uri } }
+    val highlightIndex = remember(displayedPhotos, highlightUri) {
+        if (highlightUri.isNullOrBlank()) -1 else displayedPhotos.indexOfFirst { it.uri == highlightUri }
+    }
+    val photoUris = remember(displayedPhotos) { displayedPhotos.map { it.uri } }
     val latestPhotoUris by rememberUpdatedState(photoUris)
 
     // 定位滚动中 / 快速拖动滚动条时完全暂停新缩略图解码（已命中内存缓存的仍瞬时显示）
@@ -2350,16 +2707,48 @@ private fun GalleryAlbumGridLayer(
         selectedUris = emptySet()
     }
 
+    BackHandler(enabled = showInAlbumSearch && !inSelectionMode && !isPickingCover) {
+        showInAlbumSearch = false
+        inAlbumSearchQuery = ""
+    }
+
+    val gridIsDark = isSystemInDarkTheme()
+    val gridGlassEnabled = ThemeState.liquidGlassEnabled
+    val ambientBackdrop = LocalLiquidGlassBackdrop.current
+    val gridTopTint = LiquidGlass.floatingChromeColor(
+        chromeBase = MaterialTheme.colorScheme.surface,
+        isDark = gridIsDark,
+        enabled = gridGlassEnabled
+    )
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
+        color = if (gridGlassEnabled) Color.Transparent else MaterialTheme.colorScheme.background
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // 顶部栏：普通模式（定位按钮 + 三点相册设置）/ 选择封面模式 / 多选模式平滑切换
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (gridGlassEnabled && ambientBackdrop != null) {
+                            Modifier.liquidGlassSurface(
+                                backdrop = ambientBackdrop,
+                                shape = RectangleShape,
+                                tint = gridTopTint,
+                                isDark = gridIsDark,
+                                enabled = true,
+                                cornerRadius = 0.dp,
+                                blurRadius = 20.dp,
+                                flatSheet = true
+                            )
+                        } else {
+                            Modifier.background(MaterialTheme.colorScheme.surface)
+                        }
+                    )
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
                     .statusBarsPadding()
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -2404,10 +2793,16 @@ private fun GalleryAlbumGridLayer(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    val allSelected = selectedUris.size == photos.size && photos.isNotEmpty()
+                    val allSelected = displayedPhotos.isNotEmpty() &&
+                        displayedPhotos.all { it.uri in selectedUris }
                     TextButton(
                         onClick = {
-                            selectedUris = if (allSelected) emptySet() else photos.map { it.uri }.toSet()
+                            val visibleSet = displayedPhotos.map { it.uri }.toSet()
+                            selectedUris = if (allSelected) {
+                                selectedUris - visibleSet
+                            } else {
+                                selectedUris + visibleSet
+                            }
                         }
                     ) {
                         Text(
@@ -2439,14 +2834,43 @@ private fun GalleryAlbumGridLayer(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    // 本相册内按备注或文件名搜索切换按钮
+                    IconButton(
+                        enabled = photos.isNotEmpty(),
+                        onClick = {
+                            if (showInAlbumSearch) {
+                                showInAlbumSearch = false
+                                inAlbumSearchQuery = ""
+                            } else {
+                                showInAlbumSearch = true
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = stringResource(R.string.gallery_search_in_album_btn),
+                            tint = if (showInAlbumSearch || inAlbumSearchQuery.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
                     // 定位按钮前移至三点菜单左侧：无定位锚点或原图已删时禁用
                     IconButton(
-                        enabled = highlightIndex >= 0,
+                        enabled = highlightIndexInAll >= 0,
                         onClick = {
-                            if (highlightIndex >= 0) {
+                            if (highlightIndexInAll >= 0) {
                                 scope.launch {
+                                    val targetIdx = if (highlightIndex >= 0) {
+                                        highlightIndex
+                                    } else {
+                                        inAlbumSearchQuery = ""
+                                        delay(30L)
+                                        highlightIndexInAll
+                                    }
                                     gridState.smoothLocateTo(
-                                        targetAnchor = computeGridScrollAnchor(highlightIndex, columns = 4),
+                                        targetAnchor = computeGridScrollAnchor(targetIdx, columns = 4),
                                         maxAnimatedItems = 48,
                                         onProgrammaticScrollingChanged = { isProgrammaticScrolling = it }
                                     )
@@ -2458,7 +2882,7 @@ private fun GalleryAlbumGridLayer(
                         Icon(
                             imageVector = LocatePinIcon,
                             contentDescription = stringResource(R.string.gallery_locate_btn),
-                            tint = if (highlightIndex >= 0) {
+                            tint = if (highlightIndexInAll >= 0) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
@@ -2514,7 +2938,84 @@ private fun GalleryAlbumGridLayer(
                     }
                 }
             }
+            if (gridGlassEnabled) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = if (gridIsDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.65f)
+                )
+            }
+            }
 
+            val albumDistinctTags = remember(photos, notesMap) {
+                MediaNoteRepository.collectDistinctTags(
+                    photos.mapNotNull { notesMap[it.uri] },
+                    limit = 20
+                )
+            }
+            AnimatedVisibility(
+                visible = showInAlbumSearch && !inSelectionMode && !isPickingCover
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    CompactAlbumSearchBar(
+                        query = inAlbumSearchQuery,
+                        onQueryChange = { inAlbumSearchQuery = it },
+                        placeholder = stringResource(R.string.gallery_search_in_album_hint),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                    if (albumDistinctTags.isNotEmpty()) {
+                        val activeQueryLowerSet = remember(inAlbumSearchQuery) {
+                            MediaNoteRepository.parseTags(inAlbumSearchQuery)
+                                .map { it.lowercase(Locale.ROOT) }
+                                .toSet()
+                        }
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            lazyRowItems(albumDistinctTags, key = { it }) { tag ->
+                                val selected = tag.lowercase(Locale.ROOT) in activeQueryLowerSet
+                                Surface(
+                                    onClick = {
+                                        inAlbumSearchQuery = MediaNoteRepository.toggleTagInInput(
+                                            inAlbumSearchQuery,
+                                            tag
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f)
+                                    },
+                                    border = BorderStroke(
+                                        0.6.dp,
+                                        if (selected) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                        }
+                                    )
+                                ) {
+                                    Text(
+                                        text = "# $tag",
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val gridSelectionBackdrop = rememberLiquidGlassBackdrop()
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2532,13 +3033,26 @@ private fun GalleryAlbumGridLayer(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    displayedPhotos.isEmpty() -> {
+                        Text(
+                            text = stringResource(R.string.gallery_search_all_empty),
+                            modifier = Modifier.align(Alignment.Center),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     else -> {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(4),
                             state = gridState,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .then(if (inSelectionMode) Modifier else Modifier.navigationBarsPadding())
+                                .liquidGlassSource(
+                                    backdrop = gridSelectionBackdrop,
+                                    enabled = gridGlassEnabled && inSelectionMode && !isPickingCover,
+                                    backgroundColor = MaterialTheme.colorScheme.background
+                                )
+                                .navigationBarsPadding()
                                 .onSizeChanged { gridHeightPx = it.height.toFloat() }
                                 .pointerInput(albumKey) {
                                     detectDragGesturesAfterLongPress(
@@ -2598,11 +3112,16 @@ private fun GalleryAlbumGridLayer(
                                         }
                                     )
                                 },
-                            contentPadding = PaddingValues(3.dp),
+                            contentPadding = PaddingValues(
+                                start = 3.dp,
+                                end = 3.dp,
+                                top = 3.dp,
+                                bottom = if (inSelectionMode && !isPickingCover) 74.dp else 3.dp
+                            ),
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            itemsIndexed(photos, key = { _, it -> it.uri }) { index, photo ->
+                            itemsIndexed(displayedPhotos, key = { _, it -> it.uri }) { index, photo ->
                                 val isHighlighted = photo.uri == highlightUri
                                 val isSelected = photo.uri in selectedUris
 
@@ -2709,6 +3228,7 @@ private fun GalleryAlbumGridLayer(
                                             ImageRequest.Builder(context)
                                                 .data(Uri.parse(photo.uri))
                                                 .memoryCacheKey(cacheKey)
+                                                .videoFrameMillis(0L)
                                                 .size(CoilSize(200, 200))
                                                 .bitmapConfig(Bitmap.Config.RGB_565)
                                                 .memoryCachePolicy(CachePolicy.ENABLED)
@@ -2732,22 +3252,46 @@ private fun GalleryAlbumGridLayer(
                                         lockedUris,
                                         lockedAlbums
                                     )
-                                    if (isThumbLocked) {
-                                        Box(
+                                    val hasThumbNote = !notesMap[photo.uri].isNullOrBlank()
+                                    if (isThumbLocked || hasThumbNote) {
+                                        Row(
                                             modifier = Modifier
                                                 .align(Alignment.TopStart)
-                                                .padding(5.dp)
-                                                .size(20.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.Black.copy(alpha = 0.56f)),
-                                            contentAlignment = Alignment.Center
+                                                .padding(5.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_lock_closed),
-                                                contentDescription = null,
-                                                tint = Color(0xFFFFD166),
-                                                modifier = Modifier.size(12.dp)
-                                            )
+                                            if (isThumbLocked) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.Black.copy(alpha = 0.56f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        painter = painterResource(R.drawable.ic_lock_closed),
+                                                        contentDescription = null,
+                                                        tint = Color(0xFFFFD166),
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (hasThumbNote) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.Black.copy(alpha = 0.56f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        painter = painterResource(R.drawable.ic_note_edit),
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(11.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                     if (photo.isVideo) {
@@ -2809,73 +3353,91 @@ private fun GalleryAlbumGridLayer(
                         // 右侧可拖拽加宽快速滑动条
                         GalleryFastScrollbar(
                             gridState = gridState,
-                            totalItems = photos.size,
+                            totalItems = displayedPhotos.size,
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .fillMaxHeight()
-                                .then(if (inSelectionMode) Modifier else Modifier.navigationBarsPadding()),
+                                .navigationBarsPadding()
+                                .padding(bottom = if (inSelectionMode && !isPickingCover) 68.dp else 0.dp),
                             onDraggingChange = { isScrollbarDragging = it }
                         )
                     }
                 }
-            }
 
-            // 多选模式底部操作栏：批量喜欢（图标） / 批量移动 / 批量删除
-            AnimatedVisibility(
-                visible = inSelectionMode && !isPickingCover,
-                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(tween(160)),
-                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(tween(140))
-            ) {
-                val chosenPhotos = remember(photos, selectedUris) {
-                    photos.filter { it.uri in selectedUris }
-                }
-                val allChosenLiked = chosenPhotos.isNotEmpty() && chosenPhotos.all { it.uri in likedUris }
-                val allChosenLocked = chosenPhotos.isNotEmpty() && chosenPhotos.all { it.uri in lockedUris }
-                val heartRoseColor = Color(0xFFE05A6D)
-                val lockAmberColor = Color(0xFFD99A2B)
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 2.dp
+                // 多选模式底部液态玻璃悬浮操作栏：实时折射底层照片缩略图
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = inSelectionMode && !isPickingCover,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    enter = slideInVertically(initialOffsetY = { it }) + fadeIn(tween(160)),
+                    exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(tween(140))
                 ) {
-                    Row(
+                    val chosenPhotos = remember(photos, selectedUris) {
+                        photos.filter { it.uri in selectedUris }
+                    }
+                    val allChosenLiked = chosenPhotos.isNotEmpty() && chosenPhotos.all { it.uri in likedUris }
+                    val allChosenLocked = chosenPhotos.isNotEmpty() && chosenPhotos.all { it.uri in lockedUris }
+                    val heartRoseColor = Color(0xFFE05A6D)
+                    val lockAmberColor = Color(0xFFD99A2B)
+                    val barEnabled = !isMutating && chosenPhotos.isNotEmpty()
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .then(
+                                if (gridGlassEnabled) {
+                                    Modifier.liquidGlassSurface(
+                                        backdrop = gridSelectionBackdrop,
+                                        shape = RectangleShape,
+                                        tint = gridTopTint,
+                                        isDark = gridIsDark,
+                                        enabled = true,
+                                        cornerRadius = 0.dp,
+                                        blurRadius = 20.dp,
+                                        flatSheet = true
+                                    )
+                                } else {
+                                    Modifier.background(MaterialTheme.colorScheme.surface)
+                                }
+                            )
                     ) {
-                        Surface(
-                            onClick = { onBatchSetLike(chosenPhotos, !allChosenLiked) },
-                            enabled = !isMutating && chosenPhotos.isNotEmpty(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        if (gridGlassEnabled) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = if (gridIsDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.72f)
+                            )
+                        }
+                        Row(
                             modifier = Modifier
-                                .width(52.dp)
-                                .height(44.dp)
-                                .alpha(if (!isMutating && chosenPhotos.isNotEmpty()) 1f else 0.45f)
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            LiquidGlassButton(
+                                onClick = { onBatchSetLike(chosenPhotos, !allChosenLiked) },
+                                enabled = barEnabled,
+                                variant = LiquidGlassButtonVariant.NEUTRAL,
+                                cornerRadius = 12.dp,
+                                backdrop = gridSelectionBackdrop,
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.size(44.dp)
+                            ) {
                                 Icon(
                                     imageVector = if (allChosenLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                     contentDescription = stringResource(R.string.gallery_like),
                                     tint = if (allChosenLiked) heartRoseColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
-                        }
-                        Surface(
-                            onClick = { onBatchSetLock(chosenPhotos, !allChosenLocked) },
-                            enabled = !isMutating && chosenPhotos.isNotEmpty(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier
-                                .width(52.dp)
-                                .height(44.dp)
-                                .alpha(if (!isMutating && chosenPhotos.isNotEmpty()) 1f else 0.45f)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            LiquidGlassButton(
+                                onClick = { onBatchSetLock(chosenPhotos, !allChosenLocked) },
+                                enabled = barEnabled,
+                                variant = LiquidGlassButtonVariant.NEUTRAL,
+                                cornerRadius = 12.dp,
+                                backdrop = gridSelectionBackdrop,
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.size(44.dp)
+                            ) {
                                 Icon(
                                     painter = painterResource(
                                         if (allChosenLocked) R.drawable.ic_lock_closed else R.drawable.ic_lock_open
@@ -2884,45 +3446,49 @@ private fun GalleryAlbumGridLayer(
                                         if (allChosenLocked) R.string.lock_action_unlock else R.string.lock_action_lock
                                     ),
                                     tint = if (allChosenLocked) lockAmberColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(21.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
-                        }
-                        Button(
-                            onClick = { onMoveSelected(chosenPhotos) },
-                            enabled = !isMutating && chosenPhotos.isNotEmpty(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            ),
-                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.gallery_move_n, chosenPhotos.size),
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        Button(
-                            onClick = { onDeleteSelected(chosenPhotos) },
-                            enabled = !isMutating && chosenPhotos.isNotEmpty(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer
-                            ),
-                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.gallery_delete_n, chosenPhotos.size),
-                                fontWeight = FontWeight.Medium
-                            )
+                            LiquidGlassButton(
+                                onClick = { onMoveSelected(chosenPhotos) },
+                                enabled = barEnabled,
+                                variant = LiquidGlassButtonVariant.SECONDARY,
+                                cornerRadius = 12.dp,
+                                backdrop = gridSelectionBackdrop,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.gallery_move_n, chosenPhotos.size),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            LiquidGlassButton(
+                                onClick = { onDeleteSelected(chosenPhotos) },
+                                enabled = barEnabled,
+                                variant = LiquidGlassButtonVariant.DANGER,
+                                cornerRadius = 12.dp,
+                                backdrop = gridSelectionBackdrop,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.gallery_delete_n, chosenPhotos.size),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -2992,6 +3558,9 @@ private fun GalleryAlbumListLayer(
     gridState: LazyGridState,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
+    noteSearchHits: List<NotedMediaHit>,
+    onOpenNotedPhoto: (NotedMediaHit) -> Unit,
+    onLocateNotedPhoto: (NotedMediaHit) -> Unit,
     hasInitializedLocation: Boolean,
     onMarkLocationInitialized: () -> Unit,
     flaggedAlbums: Set<String>,
@@ -3054,15 +3623,42 @@ private fun GalleryAlbumListLayer(
         }
     }
 
+    val listIsDark = isSystemInDarkTheme()
+    val listGlassEnabled = ThemeState.liquidGlassEnabled
+    val listAmbientBackdrop = LocalLiquidGlassBackdrop.current
+    val listTopTint = LiquidGlass.floatingChromeColor(
+        chromeBase = MaterialTheme.colorScheme.surface,
+        isDark = listIsDark,
+        enabled = listGlassEnabled
+    )
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
+        color = if (listGlassEnabled) Color.Transparent else MaterialTheme.colorScheme.background
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (listGlassEnabled && listAmbientBackdrop != null) {
+                            Modifier.liquidGlassSurface(
+                                backdrop = listAmbientBackdrop,
+                                shape = RectangleShape,
+                                tint = listTopTint,
+                                isDark = listIsDark,
+                                enabled = true,
+                                cornerRadius = 0.dp,
+                                blurRadius = 20.dp,
+                                flatSheet = true
+                            )
+                        } else {
+                            Modifier.background(MaterialTheme.colorScheme.surface)
+                        }
+                    )
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
                     .statusBarsPadding()
                     .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -3173,10 +3769,18 @@ private fun GalleryAlbumListLayer(
                     }
                 }
             }
+            if (listGlassEnabled) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = if (listIsDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.65f)
+                )
+            }
+            }
 
             CompactAlbumSearchBar(
                 query = searchQuery,
                 onQueryChange = onSearchQueryChange,
+                placeholder = stringResource(R.string.gallery_search_albums_or_notes_hint),
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
             )
 
@@ -3189,11 +3793,11 @@ private fun GalleryAlbumListLayer(
                     isLoading -> {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                     }
-                    filteredAlbums.isEmpty() -> {
+                    filteredAlbums.isEmpty() && noteSearchHits.isEmpty() -> {
                         Text(
                             text = stringResource(
                                 if (searchQuery.isBlank()) R.string.gallery_empty_all
-                                else R.string.album_search_empty
+                                else R.string.gallery_search_all_empty
                             ),
                             modifier = Modifier.align(Alignment.Center),
                             style = MaterialTheme.typography.bodyMedium,
@@ -3201,6 +3805,7 @@ private fun GalleryAlbumListLayer(
                         )
                     }
                     else -> {
+                        val hasNoteSection = searchQuery.isNotBlank() && noteSearchHits.isNotEmpty()
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2),
                             state = gridState,
@@ -3211,6 +3816,52 @@ private fun GalleryAlbumListLayer(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
+                            if (hasNoteSection) {
+                                item(
+                                    key = "section_note_matches_header",
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.gallery_note_matches_section,
+                                            noteSearchHits.size
+                                        ),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                                    )
+                                }
+                                items(
+                                    items = noteSearchHits,
+                                    key = { "note_hit_${it.photoInfo.uri}" },
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) { hit ->
+                                    NotedMediaSearchCard(
+                                        hit = hit,
+                                        activeQuery = searchQuery,
+                                        onOpen = { onOpenNotedPhoto(hit) },
+                                        onLocate = { onLocateNotedPhoto(hit) }
+                                    )
+                                }
+                                if (filteredAlbums.isNotEmpty()) {
+                                    item(
+                                        key = "section_album_matches_header",
+                                        span = { GridItemSpan(maxLineSpan) }
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.gallery_albums_section,
+                                                filteredAlbums.size
+                                            ),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
                             itemsIndexed(filteredAlbums, key = { _, it -> "${it.bucketId}_${it.relativePath}" }) { index, album ->
                                 val isOrigin = hasOriginAnchor && isSameAlbum(
                                     album.bucketId, album.name,
@@ -3310,6 +3961,7 @@ private fun GalleryAlbumListLayer(
                                                 ImageRequest.Builder(context)
                                                     .data(Uri.parse(coverUri))
                                                     .memoryCacheKey(cacheKey)
+                                                    .videoFrameMillis(0L)
                                                     .size(CoilSize(320, 320))
                                                     .bitmapConfig(Bitmap.Config.RGB_565)
                                                     .memoryCachePolicy(CachePolicy.ENABLED)
@@ -3464,7 +4116,8 @@ private fun GalleryAlbumListLayer(
                         // 右侧可拖拽加宽快速滑动条
                         GalleryFastScrollbar(
                             gridState = gridState,
-                            totalItems = filteredAlbums.size,
+                            totalItems = filteredAlbums.size +
+                                if (hasNoteSection) noteSearchHits.size + (if (filteredAlbums.isNotEmpty()) 2 else 1) else 0,
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .fillMaxHeight()
@@ -3664,6 +4317,163 @@ private fun GalleryAlbumListLayer(
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NotedMediaSearchCard(
+    hit: NotedMediaHit,
+    activeQuery: String = "",
+    onOpen: () -> Unit,
+    onLocate: () -> Unit
+) {
+    val context = LocalContext.current
+    val isDark = isSystemInDarkTheme()
+    val glassEnabled = ThemeState.liquidGlassEnabled
+    val shape = RoundedCornerShape(14.dp)
+    val thumbReq = remember(hit.photoInfo.uri, context) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(hit.photoInfo.uri))
+            .memoryCacheKey("thumb_${hit.photoInfo.uri}")
+            .videoFrameMillis(0L)
+            .size(CoilSize(200, 200))
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .crossfade(false)
+            .build()
+    }
+    Surface(
+        onClick = onOpen,
+        shape = shape,
+        color = LiquidGlass.cardContainerColor(
+            surface = MaterialTheme.colorScheme.surface,
+            primary = MaterialTheme.colorScheme.primary,
+            isDark = isDark,
+            enabled = glassEnabled
+        ),
+        border = LiquidGlass.rimBorder(
+            primary = MaterialTheme.colorScheme.primary,
+            outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+            isDark = isDark,
+            enabled = glassEnabled,
+            width = if (glassEnabled) 0.9.dp else 0.5.dp
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            ) {
+                AsyncImage(
+                    model = thumbReq,
+                    contentDescription = hit.photoInfo.displayName,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                if (hit.photoInfo.isVideo) {
+                    VideoDurationBadge(
+                        durationMs = hit.photoInfo.durationMs,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(3.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                val hitTags = hit.tags
+                if (hitTags.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        hitTags.take(6).forEach { tag ->
+                            val matched = MediaNoteRepository.isTagMatchedByQuery(tag, activeQuery)
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = if (matched) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f)
+                                }
+                            ) {
+                                Text(
+                                    text = "# $tag",
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (matched) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (matched) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = hit.note,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val metaText = if (hit.photoInfo.displayName.isNotBlank()) {
+                    "${hit.photoInfo.albumName} · ${hit.photoInfo.displayName}"
+                } else {
+                    hit.photoInfo.albumName
+                }
+                Text(
+                    text = metaText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                onClick = onLocate,
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = LocatePinIcon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.gallery_locate_btn),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        }
     }
 }
 

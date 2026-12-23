@@ -22,6 +22,7 @@ import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.data.incremental.IncrementalPhotoTracker
 import com.changakira.daylit.data.session.SessionPreloader
+import com.changakira.daylit.util.TempDndManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,9 +77,10 @@ internal fun isSystemDndFilterActive(interruptionFilter: Int): Boolean {
 internal fun shouldSuppressForDnd(
     appDndEnabled: Boolean,
     inAppDndWindow: Boolean,
-    systemDndActive: Boolean
+    systemDndActive: Boolean,
+    tempDndEnabled: Boolean = false
 ): Boolean {
-    return (appDndEnabled && inAppDndWindow) || systemDndActive
+    return tempDndEnabled || (appDndEnabled && inAppDndWindow) || systemDndActive
 }
 
 /**
@@ -98,10 +100,12 @@ class BackgroundService : Service() {
     private var pendingShowJob: Job? = null
     private var unlockWatchJob: Job? = null
     private var mediaSyncJob: Job? = null
+    private var prefPrepareJob: Job? = null
 
     // 内存镜像偏好设置：解锁瞬间零挂起读取
     @Volatile private var cachedServiceEnabled: Boolean = true
     @Volatile private var cachedDndEnabled: Boolean = false
+    @Volatile private var cachedTempDndEnabled: Boolean = TempDndManager.isEnabled
     @Volatile private var cachedDndStart: Int = PreferencesRepository.DEFAULT_DND_START
     @Volatile private var cachedDndEnd: Int = PreferencesRepository.DEFAULT_DND_END
     @Volatile private var cachedSortingMode: SortingMode = SortingMode.default
@@ -109,6 +113,7 @@ class BackgroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
+        cachedTempDndEnabled = TempDndManager.isEnabled
         createNotificationChannel()
         try {
             startForeground(NOTIFICATION_ID, createNotification())
@@ -122,9 +127,14 @@ class BackgroundService : Service() {
         registerMediaObserver()
         SessionPreloader.prepareAsync(this, forceSync = true)
         QuickSortTileService.requestSync(this)
+        TempDndTileService.requestSync(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_TOGGLE_TEMP_DND) {
+            TempDndManager.toggleAsync(this, showToast = true)
+            return START_STICKY or START_REDELIVER_INTENT
+        }
         registerScreenReceiver()
         registerMediaObserver()
         SessionPreloader.prepareAsync(this, forceSync = false)
@@ -151,14 +161,20 @@ class BackgroundService : Service() {
                 preferencesRepository.isServiceEnabled,
                 preferencesRepository.dndEnabled,
                 preferencesRepository.dndStartMinute,
-                preferencesRepository.dndEndMinute
-            ) { enabled, dnd, start, end ->
-                arrayOf(enabled, dnd, start, end)
+                preferencesRepository.dndEndMinute,
+                preferencesRepository.tempDndEnabled
+            ) { enabled, dnd, start, end, tempDnd ->
+                arrayOf(enabled, dnd, start, end, tempDnd)
             }.collect { values ->
                 cachedServiceEnabled = values[0] as Boolean
                 cachedDndEnabled = values[1] as Boolean
                 cachedDndStart = values[2] as Int
                 cachedDndEnd = values[3] as Int
+                val nextTempDnd = values[4] as Boolean
+                if (cachedTempDndEnabled != nextTempDnd) {
+                    cachedTempDndEnabled = nextTempDnd
+                    refreshOngoingNotification()
+                }
             }
         }
         serviceScope.launch(Dispatchers.IO) {
@@ -166,18 +182,25 @@ class BackgroundService : Service() {
                 preferencesRepository.enabledAlbums,
                 preferencesRepository.photosPerSession,
                 preferencesRepository.nearbyPhotosCount,
-                preferencesRepository.sortingMode
-            ) { albums, sessionCount, nearby, mode ->
-                arrayOf(albums, sessionCount, nearby, mode)
+                preferencesRepository.sortingMode,
+                preferencesRepository.unlimitedIncremental
+            ) { albums, sessionCount, nearby, mode, unlimitedInc ->
+                arrayOf(albums, sessionCount, nearby, mode, unlimitedInc)
             }.collect { values ->
                 @Suppress("UNCHECKED_CAST")
                 val albums = values[0] as Set<String>
                 val sessionCount = values[1] as Int
                 val nearby = values[2] as Int
                 val mode = values[3] as SortingMode
+                val unlimitedInc = values[4] as Boolean
                 cachedSortingMode = mode
-                SessionPreloader.updateCachedPrefs(albums, sessionCount, nearby, mode)
-                SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
+                SessionPreloader.updateCachedPrefs(albums, sessionCount, nearby, mode, unlimitedInc)
+                // 防抖 650ms 预加载，避免用户在设置页连续拨动旋钮或切换开关时反复并发扫描数万张 MediaStore 媒体造成主界面卡顿
+                prefPrepareJob?.cancel()
+                prefPrepareJob = serviceScope.launch(Dispatchers.IO) {
+                    delay(650L)
+                    SessionPreloader.prepareInBackground(this@BackgroundService, forceSync = false)
+                }
             }
         }
     }
@@ -202,6 +225,20 @@ class BackgroundService : Service() {
         OBSOLETE_CHANNEL_IDS.forEach { notificationManager.deleteNotificationChannel(it) }
     }
 
+    private fun refreshOngoingNotification() {
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIFICATION_ID, createNotification())
+        }
+    }
+
+    private fun onTempDndChanged(enabled: Boolean) {
+        if (cachedTempDndEnabled != enabled) {
+            cachedTempDndEnabled = enabled
+            refreshOngoingNotification()
+        }
+    }
+
     private fun createNotification(): android.app.Notification {
         val quickSortPendingIntent = PendingIntent.getActivity(
             this,
@@ -209,9 +246,26 @@ class BackgroundService : Service() {
             TriggerSessionActivity.createIntent(this),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val toggleTempDndPendingIntent = PendingIntent.getService(
+            this,
+            102,
+            Intent(this, BackgroundService::class.java).apply {
+                action = ACTION_TOGGLE_TEMP_DND
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val tempDndActive = cachedTempDndEnabled
+        val bodyText = getString(
+            if (tempDndActive) R.string.notif_background_body_temp_dnd
+            else R.string.notif_background_body
+        )
+        val tempDndActionText = getString(
+            if (tempDndActive) R.string.temp_dnd_notif_action_off
+            else R.string.temp_dnd_label
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(getString(R.string.notif_background_body))
+            .setContentText(bodyText)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(
                 PendingIntent.getActivity(
@@ -225,6 +279,11 @@ class BackgroundService : Service() {
                 R.drawable.ic_tile_daylit,
                 getString(R.string.quick_sort_label),
                 quickSortPendingIntent
+            )
+            .addAction(
+                R.drawable.ic_tile_temp_dnd,
+                tempDndActionText,
+                toggleTempDndPendingIntent
             )
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -274,7 +333,8 @@ class BackgroundService : Service() {
         return shouldSuppressForDnd(
             appDndEnabled = cachedDndEnabled,
             inAppDndWindow = inAppWindow,
-            systemDndActive = isSystemDoNotDisturbActive()
+            systemDndActive = isSystemDoNotDisturbActive(),
+            tempDndEnabled = cachedTempDndEnabled
         )
     }
 
@@ -494,6 +554,7 @@ class BackgroundService : Service() {
         pendingShowJob?.cancel()
         unlockWatchJob?.cancel()
         mediaSyncJob?.cancel()
+        prefPrepareJob?.cancel()
         serviceScope.cancel()
         screenReceiver?.let {
             try {
@@ -514,6 +575,7 @@ class BackgroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "background_service_channel"
         private const val NOTIFICATION_ID = 1003
+        const val ACTION_TOGGLE_TEMP_DND = "com.changakira.daylit.action.NOTIF_TOGGLE_TEMP_DND"
 
         private val OBSOLETE_CHANNEL_IDS = listOf("screen_monitor_channel", "floating_window_channel")
 
@@ -522,6 +584,10 @@ class BackgroundService : Service() {
 
         fun notifyOverlayDismissed() {
             activeInstance?.onOverlayDismissed()
+        }
+
+        fun notifyTempDndChanged(enabled: Boolean) {
+            activeInstance?.onTempDndChanged(enabled)
         }
     }
 }

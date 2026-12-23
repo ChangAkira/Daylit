@@ -9,10 +9,12 @@ import coil.decode.ImageDecoderDecoder
 import coil.decode.VideoFrameDecoder
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.ui.theme.ThemeState
+import com.changakira.daylit.util.TempDndManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class PhotosManagerApp : Application(), ImageLoaderFactory {
@@ -33,10 +35,8 @@ class PhotosManagerApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         val repository = PreferencesRepository(applicationContext)
-        // 配色要在整个进程里跟着 DataStore 走：悬浮窗服务、设置页都不是同一个 Activity，
-        // 只在某个页面里读一次的话，冷启动弹出的悬浮窗会退回默认米白。
-        // 这个 scope 和应用进程同生命周期，不需要取消。
-        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        // 在主线程立即同步收集已去重的主题、液态玻璃与自定义背景状态，避免后台线程并发写入 Compose Snapshot 状态引发锁竞争与重绘抖动
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         appScope.launch {
             repository.themePaletteId
                 .catch { emit(PreferencesRepository.DEFAULT_THEME_PALETTE) }
@@ -47,5 +47,25 @@ class PhotosManagerApp : Application(), ImageLoaderFactory {
                 .catch { emit(PreferencesRepository.DEFAULT_LIQUID_GLASS_ENABLED) }
                 .collect { ThemeState.setLiquidGlass(it) }
         }
+        appScope.launch {
+            combine(
+                repository.customBgPath,
+                repository.customBgBlurDp,
+                repository.customBgMaskAlpha,
+                repository.customBgMaskStyle
+            ) { path, blur, alpha, style ->
+                Quad(path, blur, alpha, style)
+            }.catch { }.collect { (path, blur, alpha, style) ->
+                ThemeState.updateCustomBackground(
+                    path = path,
+                    blurDp = blur,
+                    maskAlpha = alpha,
+                    maskStyle = style
+                )
+            }
+        }
+        TempDndManager.startObserving(applicationContext)
     }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 }

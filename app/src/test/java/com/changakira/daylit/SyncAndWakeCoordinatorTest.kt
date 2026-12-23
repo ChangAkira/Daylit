@@ -173,5 +173,13 @@ class SyncAndWakeCoordinatorTest {
         assertTrue(shouldSuppressForDnd(appDndEnabled = true, inAppDndWindow = true, systemDndActive = false))
         assertTrue(shouldSuppressForDnd(appDndEnabled = false, inAppDndWindow = false, systemDndActive = true))
         assertTrue(shouldSuppressForDnd(appDndEnabled = true, inAppDndWindow = false, systemDndActive = true))
+        assertTrue(
+            shouldSuppressForDnd(
+                appDndEnabled = false,
+                inAppDndWindow = false,
+                systemDndActive = false,
+                tempDndEnabled = true
+            )
+        )
     }
 }

@@ -7,11 +7,14 @@ import com.changakira.daylit.data.model.MoveTarget
 import com.changakira.daylit.data.model.PhotoAction
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.model.PhotoSelection
+import com.changakira.daylit.data.repository.DeferOption
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,6 +30,7 @@ object SessionStore {
 
     private val lock = Any()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var persistJob: Job? = null
 
     private var photos: MutableList<PhotoSelection> = mutableListOf()
     private var index: Int = 0
@@ -41,6 +45,11 @@ object SessionStore {
 
     val isActive: Boolean
         get() = synchronized(lock) { photos.isNotEmpty() }
+
+    /** 当前活跃队列中尚未被标记删除/移动/延迟的增量照片数量（供「增量释放」统计与释放）。 */
+    fun activeReleasableIncrementalCount(): Int = synchronized(lock) {
+        photos.count { it.fromIncremental && it.action == PhotoAction.KEEP }
+    }
 
     /**
      * 首次启动时从 DataStore 恢复未完成的一轮；之后常驻内存。
@@ -59,7 +68,7 @@ object SessionStore {
         synchronized(lock) {
             if (photos.isEmpty()) {
                 photos = savedPhotos.toMutableList()
-                index = savedIndex.coerceIn(0, savedPhotos.lastIndex)
+                index = savedIndex.coerceIn(0, savedPhotos.size)
                 generation++
             }
         }
@@ -86,11 +95,7 @@ object SessionStore {
         if (snapshotPhotos.isEmpty()) return false
 
         val repo = PhotoRepository(appContext)
-        val lookups = withContext(Dispatchers.IO) {
-            snapshotPhotos.associate { sel ->
-                sel.photoInfo.uri to repo.queryLivePhoto(sel.photoInfo.uri)
-            }
-        }
+        val lookups = repo.queryLivePhotosBatch(snapshotPhotos.map { it.photoInfo.uri })
 
         val reconciled = reconcileQueue(
             currentPhotos = snapshotPhotos,
@@ -101,7 +106,6 @@ object SessionStore {
 
         if (!reconciled.changed) return false
 
-        var jsonToPersist: String? = null
         var shouldClear = false
         var applied = false
 
@@ -117,12 +121,15 @@ object SessionStore {
                 photos = reconciled.photos.toMutableList()
                 index = reconciled.index
                 generation++
-                jsonToPersist = snapshot()
             }
         }
 
         if (applied) {
-            write(appContext, if (shouldClear) null else jsonToPersist)
+            if (shouldClear) {
+                schedulePersist(appContext, clearImmediately = true)
+            } else {
+                schedulePersist(appContext, debounceMs = 0L)
+            }
             Log.d(
                 "SessionStore",
                 "待判断队列已与系统相册同步：${snapshotPhotos.size} -> ${reconciled.photos.size} 张，进度 ${reconciled.index}"
@@ -207,11 +214,16 @@ object SessionStore {
             return ReconcileResult(emptyList(), 0, changed = true)
         }
 
-        val currentUri = currentPhotos.getOrNull(currentIndex)?.photoInfo?.uri
-        val keptPosition = currentUri?.let { uri ->
-            alive.indexOfFirst { it.photoInfo.uri == uri }
-        }?.takeIf { it >= 0 }
-        val nextIndex = keptPosition ?: currentIndex.coerceIn(0, alive.lastIndex)
+        val wasOnConfirmPage = currentIndex >= currentPhotos.size
+        val nextIndex = if (wasOnConfirmPage) {
+            alive.size
+        } else {
+            val currentUri = currentPhotos.getOrNull(currentIndex)?.photoInfo?.uri
+            val keptPosition = currentUri?.let { uri ->
+                alive.indexOfFirst { it.photoInfo.uri == uri }
+            }?.takeIf { it >= 0 }
+            keptPosition ?: currentIndex.coerceIn(0, alive.lastIndex)
+        }
 
         return ReconcileResult(
             photos = alive,
@@ -222,41 +234,57 @@ object SessionStore {
 
     fun startRound(context: Context, selections: List<PhotoSelection>) {
         val appContext = context.applicationContext
-        val json = synchronized(lock) {
+        synchronized(lock) {
             photos = selections.toMutableList()
             index = 0
             restored = true
             generation++
-            snapshot()
         }
-        write(appContext, json)
+        schedulePersist(appContext, debounceMs = 0L)
     }
 
     fun setIndex(context: Context, position: Int) {
         val appContext = context.applicationContext
-        val json = synchronized(lock) {
+        synchronized(lock) {
             if (photos.isEmpty()) return
-            val clamped = position.coerceIn(0, photos.size - 1)
+            val clamped = position.coerceIn(0, photos.size)
             if (index == clamped) return
             index = clamped
-            snapshot()
         }
-        write(appContext, json)
+        // 滑动翻页仅在后台防抖异步序列化，彻底避免主线程拼装大型 JSON 及频繁触发 DataStore 落盘
+        schedulePersist(appContext, debounceMs = 160L)
     }
 
     fun setAction(context: Context, position: Int, action: PhotoAction) {
         val appContext = context.applicationContext
-        val json = synchronized(lock) {
+        synchronized(lock) {
             val target = photos.getOrNull(position) ?: return
             val clearMove = action != PhotoAction.MARK_MOVE && target.moveTarget != null
-            if (target.action == action && !clearMove) return
+            val clearDefer = action != PhotoAction.DEFER && target.deferOptionId != null
+            if (target.action == action && !clearMove && !clearDefer) return
             target.action = action
             if (action != PhotoAction.MARK_MOVE) {
                 target.moveTarget = null
             }
-            snapshot()
+            if (action != PhotoAction.DEFER) {
+                target.deferOptionId = null
+            }
         }
-        write(appContext, json)
+        schedulePersist(appContext, debounceMs = 60L)
+    }
+
+    fun setDefer(context: Context, position: Int, option: DeferOption) {
+        val appContext = context.applicationContext
+        synchronized(lock) {
+            val target = photos.getOrNull(position) ?: return
+            if (target.action == PhotoAction.DEFER && target.deferOptionId == option.id && target.moveTarget == null) {
+                return
+            }
+            target.action = PhotoAction.DEFER
+            target.moveTarget = null
+            target.deferOptionId = option.id
+        }
+        schedulePersist(appContext, debounceMs = 40L)
     }
 
     /**
@@ -270,8 +298,11 @@ object SessionStore {
             if (action != PhotoAction.MARK_MOVE) {
                 target.moveTarget = null
             }
+            if (action != PhotoAction.DEFER) {
+                target.deferOptionId = null
+            }
             if (photos.isNotEmpty()) {
-                index = nextIndex.coerceIn(0, photos.lastIndex)
+                index = nextIndex.coerceIn(0, photos.size)
             }
         }
     }
@@ -279,23 +310,21 @@ object SessionStore {
     /** 将内存队列快照一次性写入磁盘 */
     fun flush(context: Context) {
         val appContext = context.applicationContext
-        val json = synchronized(lock) {
-            if (photos.isEmpty()) return
-            snapshot()
-        }
-        write(appContext, json)
+        val hasItems = synchronized(lock) { photos.isNotEmpty() }
+        if (!hasItems) return
+        schedulePersist(appContext, debounceMs = 0L)
     }
 
     fun setMove(context: Context, position: Int, moveTarget: MoveTarget) {
         val appContext = context.applicationContext
-        val json = synchronized(lock) {
+        synchronized(lock) {
             val target = photos.getOrNull(position) ?: return
             if (target.action == PhotoAction.MARK_MOVE && target.moveTarget == moveTarget) return
             target.action = PhotoAction.MARK_MOVE
             target.moveTarget = moveTarget
-            snapshot()
+            target.deferOptionId = null
         }
-        write(appContext, json)
+        schedulePersist(appContext, debounceMs = 40L)
     }
 
     fun insertAfterCurrent(context: Context, extra: List<PhotoSelection>) {
@@ -314,7 +343,7 @@ object SessionStore {
         if (beforeExtra.isEmpty() && afterExtra.isEmpty()) return currentIndex
         val appContext = context.applicationContext
         var newIndex = 0
-        val json = synchronized(lock) {
+        synchronized(lock) {
             if (photos.isEmpty()) return 0
             val clamped = index.coerceIn(0, photos.lastIndex)
             val before = photos.take(clamped)
@@ -324,20 +353,19 @@ object SessionStore {
             index = clamped + beforeExtra.size
             newIndex = index
             generation++
-            snapshot()
         }
-        write(appContext, json)
+        schedulePersist(appContext, debounceMs = 0L)
         return newIndex
     }
 
     /**
-     * 增量模式专用：在不影响原定整理队列与当前进度的前提下，将新保存照片直接追加到队列末尾（自动去重、不限张数）。
+     * 增量模式（不限张数）：将新保存照片直接追加到活跃队列末尾（自动去重）。
      */
     fun appendIncremental(context: Context, extra: List<PhotoSelection>): Int {
         if (extra.isEmpty()) return 0
         val appContext = context.applicationContext
         var addedCount = 0
-        val json = synchronized(lock) {
+        synchronized(lock) {
             if (photos.isEmpty()) return 0
             val existingUris = photos.map { it.photoInfo.uri }.toHashSet()
             val toAdd = extra.filter { existingUris.add(it.photoInfo.uri) }
@@ -346,10 +374,104 @@ object SessionStore {
             photos.addAll(toAdd)
             addedCount = toAdd.size
             generation++
-            snapshot()
         }
-        write(appContext, json)
+        schedulePersist(appContext, debounceMs = 40L)
         return addedCount
+    }
+
+    /**
+     * 增量模式（受每次显示张数限制）：
+     * 队列总长不超过 [maxQueueSize]；若队列尾部仍有尚未浏览判定的旧存量照片，自动将其退回后续轮次以为新照片腾位，
+     * 仍放不下的新照片返回给调用方暂存至 `pendingIncrementalUris` 留待下一轮继续优先入队。
+     */
+    fun prioritizeIncrementalWithCap(
+        context: Context,
+        extra: List<PhotoSelection>,
+        maxQueueSize: Int
+    ): List<String> {
+        if (extra.isEmpty()) return emptyList()
+        val appContext = context.applicationContext
+        val cap = maxQueueSize.coerceAtLeast(1)
+        val overflowUris = mutableListOf<String>()
+        var changed = false
+
+        synchronized(lock) {
+            if (photos.isEmpty()) {
+                return extra.map { it.photoInfo.uri }.distinct()
+            }
+            val existingUris = photos.map { it.photoInfo.uri }.toHashSet()
+            val uniqueExtra = extra.filter { existingUris.add(it.photoInfo.uri) }
+                .map { it.copy(fromIncremental = true) }
+            if (uniqueExtra.isEmpty()) return emptyList()
+
+            for (item in uniqueExtra) {
+                if (photos.size >= cap) {
+                    // 从队尾查找一张位于当前页之后、尚未做特殊标记的旧存量照片并让位延后
+                    val evictIdx = (photos.lastIndex downTo (index + 1)).firstOrNull { i ->
+                        val p = photos[i]
+                        !p.fromIncremental && !p.fromNearby && p.action == PhotoAction.KEEP
+                    }
+                    if (evictIdx != null) {
+                        photos.removeAt(evictIdx)
+                    }
+                }
+                if (photos.size < cap) {
+                    val insertPos = (index + 1).coerceIn(0, photos.size)
+                    photos.add(insertPos, item)
+                    changed = true
+                } else {
+                    overflowUris.add(item.photoInfo.uri)
+                }
+            }
+            if (changed) {
+                generation++
+            }
+        }
+        if (changed) {
+            schedulePersist(appContext, debounceMs = 40L)
+        }
+        return overflowUris
+    }
+
+    /**
+     * 危险操作「增量释放」：将活跃队列中尚未被标记移动/删除/延迟的增量照片全部释放移出优先队列。
+     * 返回从活跃队列中实际释放的张数。
+     */
+    fun releaseActiveIncremental(context: Context): Int {
+        val appContext = context.applicationContext
+        var removedCount = 0
+        var becameEmpty = false
+        synchronized(lock) {
+            if (photos.isEmpty()) return 0
+            val wasOnConfirmPage = index >= photos.size
+            val anchorUri = photos.getOrNull(index)?.photoInfo?.uri
+            val kept = ArrayList<PhotoSelection>(photos.size)
+            for (sel in photos) {
+                if (sel.fromIncremental && sel.action == PhotoAction.KEEP) {
+                    removedCount++
+                } else {
+                    kept.add(sel)
+                }
+            }
+            if (removedCount == 0) return 0
+            if (kept.isEmpty()) {
+                photos = mutableListOf()
+                index = 0
+                becameEmpty = true
+            } else {
+                photos = kept
+                index = if (wasOnConfirmPage) {
+                    kept.size
+                } else {
+                    val newAnchor = anchorUri?.let { u -> kept.indexOfFirst { it.photoInfo.uri == u } }
+                        ?.takeIf { it >= 0 }
+                    newAnchor ?: index.coerceIn(0, kept.lastIndex)
+                }
+            }
+            generation++
+        }
+        schedulePersist(appContext, clearImmediately = becameEmpty, debounceMs = 0L)
+        return removedCount
     }
 
     fun finish(context: Context) {
@@ -360,14 +482,14 @@ object SessionStore {
             restored = true
             generation++
         }
-        write(appContext, null)
+        schedulePersist(appContext, clearImmediately = true)
         SessionPreloader.invalidatePreparedRound()
         SessionPreloader.prepareAsync(appContext, forceSync = false)
     }
 
-    private fun snapshot(): String {
+    private fun snapshotFrom(items: List<PhotoSelection>, currentIdx: Int): String {
         val array = JSONArray()
-        for (selection in photos) {
+        for (selection in items) {
             val info = selection.photoInfo
             val obj = JSONObject()
                 .put("uri", info.uri)
@@ -385,6 +507,9 @@ object SessionStore {
                 .put("action", selection.action.name)
                 .put("fromNearby", selection.fromNearby)
                 .put("fromIncremental", selection.fromIncremental)
+            if (selection.action == PhotoAction.DEFER && !selection.deferOptionId.isNullOrEmpty()) {
+                obj.put("deferOptionId", selection.deferOptionId)
+            }
             selection.moveTarget?.let { target ->
                 obj.put("moveTargetAlbumName", target.albumName)
                 obj.put("moveTargetRelativePath", target.relativePath)
@@ -397,16 +522,39 @@ object SessionStore {
         }
         return JSONObject()
             .put("version", VERSION)
-            .put("index", index)
+            .put("index", currentIdx)
             .put("photos", array)
             .toString()
     }
 
-    private fun write(context: Context, json: String?) {
-        ioScope.launch {
+    private fun schedulePersist(
+        context: Context,
+        clearImmediately: Boolean = false,
+        debounceMs: Long = 0L
+    ) {
+        persistJob?.cancel()
+        persistJob = ioScope.launch {
             try {
+                if (debounceMs > 0L && !clearImmediately) {
+                    delay(debounceMs)
+                }
                 val repository = PreferencesRepository(context)
-                if (json == null) repository.clearActiveSession() else repository.setActiveSession(json)
+                if (clearImmediately) {
+                    repository.clearActiveSession()
+                } else {
+                    val (copyList, copyIdx) = synchronized(lock) {
+                        if (photos.isEmpty()) emptyList<PhotoSelection>() to 0
+                        else photos.map { it.copy() } to index
+                    }
+                    if (copyList.isEmpty()) {
+                        repository.clearActiveSession()
+                    } else {
+                        val json = snapshotFrom(copyList, copyIdx)
+                        repository.setActiveSession(json)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("SessionStore", "写入会话状态失败", e)
             }
@@ -457,17 +605,23 @@ object SessionStore {
                 } else {
                     parsedAction
                 }
+                val deferOptionId = if (action == PhotoAction.DEFER) {
+                    item.optString("deferOptionId", "").takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
                 selections.add(
                     PhotoSelection(
                         photoInfo = info,
                         action = action,
                         fromNearby = item.optBoolean("fromNearby", false),
                         moveTarget = if (action == PhotoAction.MARK_MOVE) moveTarget else null,
-                        fromIncremental = item.optBoolean("fromIncremental", false)
+                        fromIncremental = item.optBoolean("fromIncremental", false),
+                        deferOptionId = deferOptionId
                     )
                 )
             }
-            val position = root.optInt("index", 0).coerceIn(0, maxOf(0, selections.size - 1))
+            val position = root.optInt("index", 0).coerceIn(0, selections.size)
             selections to position
         } catch (e: Exception) {
             Log.e("SessionStore", "会话数据解析失败，丢弃本轮", e)

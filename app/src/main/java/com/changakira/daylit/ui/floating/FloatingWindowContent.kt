@@ -41,6 +41,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,6 +51,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -78,6 +81,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -85,6 +89,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -100,6 +105,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Path
@@ -139,6 +145,8 @@ import com.changakira.daylit.data.model.PendingMove
 import com.changakira.daylit.data.model.PhotoAction
 import com.changakira.daylit.data.model.PhotoSelection
 import com.changakira.daylit.data.incremental.IncrementalPhotoTracker
+import com.changakira.daylit.data.model.PhotoInfo
+import com.changakira.daylit.data.repository.MediaNoteRepository
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.ReviewRepository
@@ -157,14 +165,40 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.sp
+import androidx.annotation.StringRes
+import com.changakira.daylit.data.repository.DeferOption
 import com.changakira.daylit.data.repository.DeleteEffect
 import com.changakira.daylit.data.repository.SortingMode
+import com.changakira.daylit.ui.components.EmbeddedMediaNoteSheet
 import com.changakira.daylit.ui.components.LiquidGlass
+import com.changakira.daylit.ui.components.LiquidGlassBackdrop
+import com.changakira.daylit.ui.components.LiquidGlassButton
+import com.changakira.daylit.ui.components.LiquidGlassButtonVariant
+import com.changakira.daylit.ui.components.LiquidGlassCapsule
+import com.changakira.daylit.ui.components.LiquidGlassIconOrb
+import com.changakira.daylit.ui.components.LocalLiquidGlassBackdrop
+import com.changakira.daylit.ui.components.liquidGlassSource
+import com.changakira.daylit.ui.components.liquidGlassSurface
+import com.changakira.daylit.ui.components.rememberLiquidGlassBackdrop
+import com.changakira.daylit.ui.confirm.PhotoDeleteItem
+import com.changakira.daylit.ui.confirm.PhotoMoveItem
 import com.changakira.daylit.ui.theme.ThemeState
+import com.changakira.daylit.util.NotificationHelper
+import com.changakira.daylit.util.PermissionHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -230,6 +264,7 @@ fun FloatingWindowContent(
     val photoRepository = remember { PhotoRepository(context) }
     val preferencesRepository = remember { PreferencesRepository(context) }
     val reviewRepository = remember { ReviewRepository(context) }
+    val mediaNoteRepository = remember { MediaNoteRepository(context) }
     val scope = rememberCoroutineScope()
 
     val density = LocalDensity.current
@@ -237,6 +272,8 @@ fun FloatingWindowContent(
     val liquidGlassEnabled = ThemeState.liquidGlassEnabled
     val deleteEffect by preferencesRepository.deleteEffect
         .collectAsState(initial = PreferencesRepository.DEFAULT_DELETE_EFFECT)
+    val deferAnimationEnabled by preferencesRepository.deferAnimationEnabled
+        .collectAsState(initial = PreferencesRepository.DEFAULT_DEFER_ANIMATION_ENABLED)
     val likedPhotoUris by preferencesRepository.likedPhotoUris
         .collectAsState(initial = emptyList())
     val likedUriSet = remember(likedPhotoUris) { likedPhotoUris.toSet() }
@@ -244,6 +281,12 @@ fun FloatingWindowContent(
         .collectAsState(initial = emptySet())
     val lockedAlbums by preferencesRepository.lockedAlbums
         .collectAsState(initial = emptySet())
+    val notesMap by mediaNoteRepository.notesMapFlow
+        .collectAsState(initial = emptyMap())
+    val allExistingTags = remember(notesMap) {
+        MediaNoteRepository.collectDistinctTags(notesMap.values)
+    }
+    var editingNotePhoto by remember { mutableStateOf<PhotoInfo?>(null) }
     var sheetVisible by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
     val sheetDragOffset = remember { Animatable(0f) }
@@ -273,9 +316,9 @@ fun FloatingWindowContent(
     var incrementalFlaggedAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
     val sortingMode by preferencesRepository.sortingMode
         .collectAsState(initial = PreferencesRepository.DEFAULT_SORTING_MODE)
-    val deferOption by preferencesRepository.deferOption
-        .collectAsState(initial = PreferencesRepository.DEFAULT_DEFER_OPTION)
     var isAlbumsLoading by remember { mutableStateOf(false) }
+    var deselectedConfirmUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isConfirmProcessing by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         sheetVisible = true
@@ -319,46 +362,185 @@ fun FloatingWindowContent(
 
     DisposableEffect(onRegisterBackHandler) {
         onRegisterBackHandler {
-            if (showMovePicker) {
-                showMovePicker = false
-            } else {
-                closeWithAnimation(onDismiss)
+            when {
+                editingNotePhoto != null -> editingNotePhoto = null
+                showMovePicker -> showMovePicker = false
+                else -> closeWithAnimation(onDismiss)
             }
         }
         onDispose { }
     }
 
-    fun finishOrAdvance(position: Int) {
+    DisposableEffect(editingNotePhoto != null) {
+        if (editingNotePhoto != null) {
+            onFocusableChange(true)
+        }
+        onDispose {
+            if (!showMovePicker) {
+                onFocusableChange(false)
+            }
+        }
+    }
+
+    LaunchedEffect(photos.size) {
+        if (photos.isNotEmpty()) {
+            runCatching {
+                mediaNoteRepository.reconcileAgainstPhotos(photos.map { it.photoInfo })
+            }
+        }
+    }
+
+    fun advanceToNextOrConfirm(position: Int) {
         val snapshotQueue = SessionStore.queue
         photos = snapshotQueue
-        if (position < snapshotQueue.size - 1) {
-            val next = position + 1
-            currentIndex = next
-            SessionStore.setIndex(context, next)
-        } else {
-            val toDelete = snapshotQueue
-                .filter { it.action == PhotoAction.MARK_DELETE }
-                .map { it.photoInfo.uri }
-            val toMove = snapshotQueue.mapNotNull { sel ->
-                val target = sel.moveTarget
-                if (sel.action == PhotoAction.MARK_MOVE && target != null) {
-                    PendingMove(
-                        uri = sel.photoInfo.uri,
-                        displayName = sel.photoInfo.displayName,
-                        sourceAlbum = sel.photoInfo.albumName,
-                        target = target
-                    )
+        val next = (position + 1).coerceIn(0, snapshotQueue.size)
+        currentIndex = next
+        SessionStore.setIndex(context, next)
+        if (next in snapshotQueue.indices) {
+            SessionPreloader.prefetchAround(context, snapshotQueue, next)
+        }
+    }
+
+    fun cancelConfirmRound() {
+        if (isConfirmProcessing || isClosing) return
+        val snapshotQueue = SessionStore.queue
+        val markedUris = snapshotQueue.mapNotNull { sel ->
+            when {
+                sel.action == PhotoAction.MARK_DELETE -> sel.photoInfo.uri
+                sel.action == PhotoAction.MARK_MOVE && sel.moveTarget != null -> sel.photoInfo.uri
+                else -> null
+            }
+        }
+        if (markedUris.isNotEmpty()) {
+            reviewRepository.releaseAsync(markedUris)
+        }
+        SessionStore.finish(context)
+        closeWithAnimation(onDismiss)
+    }
+
+    fun executeConfirmRound() {
+        if (isConfirmProcessing || isClosing) return
+        val snapshotQueue = SessionStore.queue
+        photos = snapshotQueue
+        val allPendingMoves = snapshotQueue.mapNotNull { sel ->
+            val target = sel.moveTarget
+            if (sel.action == PhotoAction.MARK_MOVE && target != null) {
+                PendingMove(
+                    uri = sel.photoInfo.uri,
+                    displayName = sel.photoInfo.displayName,
+                    sourceAlbum = sel.photoInfo.albumName,
+                    target = target
+                )
+            } else {
+                null
+            }
+        }
+        val allPendingDeleteSelections = snapshotQueue.filter { it.action == PhotoAction.MARK_DELETE }
+        val chosenMoves = allPendingMoves.filter { it.uri !in deselectedConfirmUris }
+        val chosenDeleteSelections = allPendingDeleteSelections.filter { it.photoInfo.uri !in deselectedConfirmUris }
+        val uncheckedMoveUris = allPendingMoves.map { it.uri }.filter { it in deselectedConfirmUris }
+        val uncheckedDeleteUris = allPendingDeleteSelections.map { it.photoInfo.uri }.filter { it in deselectedConfirmUris }
+
+        val (blockedDeletes, safeDeletes) = chosenDeleteSelections.partition { sel ->
+            PreferencesRepository.isItemLocked(
+                sel.photoInfo.uri,
+                sel.photoInfo.albumName,
+                lockedPhotoUris,
+                lockedAlbums
+            )
+        }
+        val safeDeleteUris = safeDeletes.map { it.photoInfo.uri }
+        val blockedDeleteUris = blockedDeletes.map { it.photoInfo.uri }
+        if (blockedDeleteUris.isNotEmpty()) {
+            Toast.makeText(
+                context.applicationContext,
+                context.getString(R.string.lock_delete_skipped_batch, blockedDeleteUris.size),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        val toRelease = uncheckedMoveUris + uncheckedDeleteUris + blockedDeleteUris
+        if (toRelease.isNotEmpty()) {
+            reviewRepository.releaseAsync(toRelease)
+        }
+
+        if (chosenMoves.isEmpty() && safeDeleteUris.isEmpty()) {
+            SessionStore.finish(context)
+            closeWithAnimation(onDismiss)
+            return
+        }
+
+        if (PermissionHelper.canDeleteWithoutConfirm(context)) {
+            isConfirmProcessing = true
+            scope.launch(Dispatchers.IO) {
+                var movedSuccessCount = 0
+                val moveFailedUris = mutableListOf<String>()
+                val fallbackMoves = mutableListOf<PendingMove>()
+                for (item in chosenMoves) {
+                    when (photoRepository.movePhoto(item.uri, item.target)) {
+                        is PhotoRepository.MoveResult.Success -> movedSuccessCount++
+                        is PhotoRepository.MoveResult.NeedsPermission -> fallbackMoves.add(item)
+                        is PhotoRepository.MoveResult.Failure -> moveFailedUris.add(item.uri)
+                    }
+                }
+                if (moveFailedUris.isNotEmpty()) {
+                    reviewRepository.release(moveFailedUris)
+                }
+
+                val deleteFailed = mutableListOf<String>()
+                for (uri in safeDeleteUris) {
+                    if (!photoRepository.deletePhoto(uri)) {
+                        deleteFailed.add(uri)
+                    }
+                }
+                val deletedGoneCount = if (safeDeleteUris.isNotEmpty()) {
+                    photoRepository.countGonePhotos(safeDeleteUris)
                 } else {
-                    null
+                    0
+                }
+                val stillThere = if (deletedGoneCount < safeDeleteUris.size) deleteFailed else emptyList()
+                if (stillThere.isNotEmpty()) {
+                    reviewRepository.release(stillThere)
+                }
+
+                val handledCount = movedSuccessCount + deletedGoneCount
+                if (handledCount > 0) {
+                    val after = preferencesRepository.addHandledPhotos(handledCount)
+                    PreferencesRepository.deletedMilestone(after - handledCount, after)?.let { milestone ->
+                        NotificationHelper.showDeletedMilestone(context.applicationContext, milestone)
+                    }
+                    SessionPreloader.markMediaDirty()
+                    SessionPreloader.prepareAsync(context.applicationContext, forceSync = true)
+                }
+
+                val summaryMessage = when {
+                    movedSuccessCount > 0 && deletedGoneCount > 0 ->
+                        context.getString(R.string.confirm_toast_moved_and_deleted, movedSuccessCount, deletedGoneCount)
+                    movedSuccessCount > 0 && moveFailedUris.isNotEmpty() ->
+                        context.getString(R.string.confirm_toast_moved_partial, movedSuccessCount, moveFailedUris.size)
+                    movedSuccessCount > 0 ->
+                        context.getString(R.string.confirm_toast_moved_only, movedSuccessCount)
+                    moveFailedUris.isNotEmpty() && deletedGoneCount == 0 ->
+                        context.getString(R.string.confirm_toast_move_failed, moveFailedUris.size)
+                    else -> null
+                }
+
+                withContext(Dispatchers.Main) {
+                    isConfirmProcessing = false
+                    SessionStore.finish(context)
+                    if (fallbackMoves.isNotEmpty()) {
+                        closeWithAnimation { onComplete(emptyList(), fallbackMoves) }
+                    } else {
+                        if (summaryMessage != null) {
+                            Toast.makeText(context.applicationContext, summaryMessage, Toast.LENGTH_SHORT).show()
+                        }
+                        closeWithAnimation(onDismiss)
+                    }
                 }
             }
+        } else {
             SessionStore.finish(context)
             closeWithAnimation {
-                if (toDelete.isEmpty() && toMove.isEmpty()) {
-                    onDismiss()
-                } else {
-                    onComplete(toDelete, toMove)
-                }
+                onComplete(safeDeleteUris, chosenMoves)
             }
         }
     }
@@ -373,6 +555,7 @@ fun FloatingWindowContent(
             val sessionCount = preferencesRepository.photosPerSession.first()
             val nearby = preferencesRepository.nearbyPhotosCount.first()
             val activeMode = preferencesRepository.sortingMode.first()
+            val unlimitedInc = preferencesRepository.unlimitedIncremental.first()
             photosPerSession = sessionCount
             nearbyCount = nearby
 
@@ -383,7 +566,7 @@ fun FloatingWindowContent(
                 preferencesRepository.enabledAlbums.first()
             }
             enabledAlbums = albums
-            SessionPreloader.updateCachedPrefs(albums, sessionCount, nearby, activeMode)
+            SessionPreloader.updateCachedPrefs(albums, sessionCount, nearby, activeMode, unlimitedInc)
 
             // 优先捕获尚未入队的增量新照片
             val addedInc = IncrementalPhotoTracker.scanAndEnqueue(context)
@@ -458,56 +641,54 @@ fun FloatingWindowContent(
                 preferencesRepository.removeDeferredUris(missingDueUris)
             }
 
-            val prioritySelections = mutableListOf<PhotoSelection>()
-            val priorityUriSet = HashSet<String>()
-            for (p in incPhotos) {
-                if (priorityUriSet.add(p.uri)) {
-                    prioritySelections.add(PhotoSelection(p, fromIncremental = true))
-                }
-            }
-            for (p in dueDeferredPhotos) {
-                if (priorityUriSet.add(p.uri)) {
-                    val wasInc = dueDeferredByUri[p.uri]?.fromIncremental == true
-                    prioritySelections.add(PhotoSelection(p, fromIncremental = wasInc))
-                }
+            val priorityUriSet = HashSet<String>(incPhotos.size + dueDeferredPhotos.size).apply {
+                incPhotos.forEach { add(it.uri) }
+                dueDeferredPhotos.forEach { add(it.uri) }
             }
 
             val canUseStock = activeMode.includesStockPhotos && albums.isNotEmpty()
-            if (canUseStock || prioritySelections.isNotEmpty()) {
-                val normalToUse = if (canUseStock) {
+            if (canUseStock || priorityUriSet.isNotEmpty()) {
+                val eligibleStock = if (canUseStock) {
                     val uniquePhotos = photoRepository.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
                     val reviewed = reviewRepository.getReviewedUris()
                     val eligible = uniquePhotos.filterNot {
                         it.uri in reviewed || it.uri in priorityUriSet || it.uri in sleepingDeferredUris
                     }
-                    if (prioritySelections.isEmpty() && eligible.isEmpty() && uniquePhotos.isNotEmpty()) {
+                    if (priorityUriSet.isEmpty() && eligible.isEmpty() && uniquePhotos.isNotEmpty()) {
                         photos = emptyList()
                         allReviewed = true
                         reviewedTotal = uniquePhotos.size
                         isLoading = false
                         return@LaunchedEffect
                     }
-                    if (eligible.size < sessionCount) {
-                        eligible
-                    } else {
-                        eligible.shuffled().take(sessionCount)
-                    }
+                    eligible
                 } else {
                     emptyList()
                 }
-                // 增量新照片与到期延迟照片置于最前、不受每次张数限制，原定随机整理队列保持完整不变
-                val selections = prioritySelections + normalToUse.map { PhotoSelection(it) }
-                if (selections.isNotEmpty()) {
-                    SessionStore.startRound(context, selections)
+                val planned = SessionPreloader.planRoundSelections(
+                    pendingIncUris = pendingIncUris,
+                    incPhotos = incPhotos,
+                    dueDeferredUris = dueDeferredUris,
+                    dueDeferredPhotos = dueDeferredPhotos,
+                    dueDeferredByUri = dueDeferredByUri,
+                    eligibleStockPhotos = eligibleStock,
+                    includeStock = canUseStock,
+                    sessionCount = sessionCount,
+                    unlimitedIncremental = unlimitedInc,
+                    shuffleStock = true
+                )
+                if (planned.selections.isNotEmpty()) {
+                    SessionStore.startRound(context, planned.selections)
                     preferencesRepository.incrementSessionRoundSeq()
-                    if (pendingIncUris.isNotEmpty()) {
-                        preferencesRepository.removePendingIncrementalUris(pendingIncUris)
+                    if (planned.consumedIncrementalUris.isNotEmpty()) {
+                        preferencesRepository.removePendingIncrementalUris(planned.consumedIncrementalUris)
                     }
-                    if (dueDeferredUris.isNotEmpty()) {
-                        preferencesRepository.removeDeferredUris(dueDeferredUris)
+                    if (planned.consumedDeferredUris.isNotEmpty()) {
+                        preferencesRepository.removeDeferredUris(planned.consumedDeferredUris)
                     }
                     photos = SessionStore.queue
                     currentIndex = 0
+                    deselectedConfirmUris = emptySet()
                     SessionPreloader.prefetchAround(context, photos, 0)
                 }
                 isLoading = false
@@ -567,14 +748,16 @@ fun FloatingWindowContent(
         animationSpec = tween(200, easing = FastOutSlowInEasing),
         label = "sheetScrimVisibility"
     )
-    val scrimDragFade = (1f - (sheetDragOffset.value / sheetContainerHeightPx.coerceAtLeast(1f)))
-        .coerceIn(0f, 1f)
-    val scrimAlpha = (if (liquidGlassEnabled) 0.22f else 0.28f) * scrimVisibility * scrimDragFade
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = scrimAlpha))
+            .drawBehind {
+                val dragFade = (1f - (sheetDragOffset.value / sheetContainerHeightPx.coerceAtLeast(1f)))
+                    .coerceIn(0f, 1f)
+                val alpha = (if (liquidGlassEnabled) 0.22f else 0.28f) * scrimVisibility * dragFade
+                drawRect(color = Color.Black.copy(alpha = alpha))
+            }
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // 弹窗上方空白区域：点击即平滑收起弹窗
@@ -687,7 +870,17 @@ fun FloatingWindowContent(
                 shadowElevation = if (liquidGlassEnabled) 16.dp else 12.dp,
                 border = sheetBorder
             ) {
+                val sheetBackdrop = rememberLiquidGlassBackdrop()
                 Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .liquidGlassSource(
+                                backdrop = sheetBackdrop,
+                                enabled = liquidGlassEnabled && (showMovePicker || editingNotePhoto != null),
+                                backgroundColor = sheetContainerColor
+                            )
+                    ) {
                     if (liquidGlassEnabled) {
                         Box(
                             modifier = Modifier
@@ -793,7 +986,7 @@ fun FloatingWindowContent(
                                     }
                                 }
                             } else if (photos.isNotEmpty()) {
-                                val safeIndex = currentIndex.coerceIn(0, photos.lastIndex)
+                                val safeIndex = currentIndex.coerceIn(0, photos.size)
                                 // 相比顶部把手（48dp / 450dp/s）适度严格，既稳定防误触又顺手易关
                                 val imageDismissThresholdPx = remember(density) { with(density) { 82.dp.toPx() } }
                                 val imageMinFlickPx = remember(density) { with(density) { 34.dp.toPx() } }
@@ -803,11 +996,27 @@ fun FloatingWindowContent(
                                     photos = photos,
                                     currentIndex = safeIndex,
                                     deleteEffect = deleteEffect,
+                                    deferAnimationEnabled = deferAnimationEnabled,
                                     liquidGlassEnabled = liquidGlassEnabled,
-                                    hideTopActions = showMovePicker,
+                                    hideTopActions = showMovePicker || editingNotePhoto != null,
                                     likedUris = likedUriSet,
                                     lockedUris = lockedPhotoUris,
                                     lockedAlbums = lockedAlbums,
+                                    notesMap = notesMap,
+                                    deselectedConfirmUris = deselectedConfirmUris,
+                                    isConfirmProcessing = isConfirmProcessing,
+                                    onToggleConfirmUri = { uri ->
+                                        deselectedConfirmUris = if (uri in deselectedConfirmUris) {
+                                            deselectedConfirmUris - uri
+                                        } else {
+                                            deselectedConfirmUris + uri
+                                        }
+                                    },
+                                    onExecuteConfirmRound = { executeConfirmRound() },
+                                    onCancelConfirmRound = { cancelConfirmRound() },
+                                    onEditNote = { targetPhoto ->
+                                        editingNotePhoto = targetPhoto
+                                    },
                                     onToggleLike = { uri ->
                                         scope.launch { preferencesRepository.toggleLike(uri) }
                                     },
@@ -823,6 +1032,13 @@ fun FloatingWindowContent(
                                         } else {
                                             scope.launch {
                                                 val nowLocked = preferencesRepository.togglePhotoLock(uri)
+                                                if (nowLocked && target.action == PhotoAction.MARK_DELETE) {
+                                                    val idx = photos.indexOfFirst { it.photoInfo.uri == uri }
+                                                    if (idx >= 0) {
+                                                        SessionStore.setAction(context, idx, PhotoAction.KEEP)
+                                                        photos = SessionStore.queue
+                                                    }
+                                                }
                                                 Toast.makeText(
                                                     context.applicationContext,
                                                     context.getString(
@@ -890,28 +1106,32 @@ fun FloatingWindowContent(
                                         }
                                     },
                                     onAction = { action ->
+                                        if (currentIndex >= photos.size) return@PhotoViewerContent
                                         val position = currentIndex.coerceIn(0, photos.lastIndex)
                                         val activePhoto = photos[position]
                                         when (action) {
                                             PhotoAction.KEEP, PhotoAction.MARK_DELETE -> {
+                                                deselectedConfirmUris = deselectedConfirmUris - activePhoto.photoInfo.uri
                                                 SessionStore.setAction(context, position, action)
                                                 reviewRepository.markReviewedAsync(activePhoto.photoInfo.uri)
                                                 scope.launch {
                                                     preferencesRepository.removeDeferredUris(listOf(activePhoto.photoInfo.uri))
                                                 }
-                                                finishOrAdvance(position)
+                                                advanceToNextOrConfirm(position)
                                             }
                                             PhotoAction.DEFER -> {
-                                                SessionStore.setAction(context, position, PhotoAction.DEFER)
+                                                val chosen = DeferOption.default
+                                                deselectedConfirmUris = deselectedConfirmUris - activePhoto.photoInfo.uri
+                                                SessionStore.setDefer(context, position, chosen)
                                                 scope.launch {
                                                     preferencesRepository.deferPhoto(
                                                         uri = activePhoto.photoInfo.uri,
                                                         fromIncremental = activePhoto.fromIncremental,
-                                                        option = deferOption
+                                                        option = chosen
                                                     )
                                                     SessionPreloader.invalidatePreparedRound()
                                                 }
-                                                finishOrAdvance(position)
+                                                advanceToNextOrConfirm(position)
                                             }
                                             PhotoAction.MARK_MOVE -> {
                                                 showMovePicker = true
@@ -920,18 +1140,25 @@ fun FloatingWindowContent(
                                                     try {
                                                         val deviceAlbums = photoRepository.getAllAlbums()
                                                         val createdPaths = preferencesRepository.createdAlbums.first()
-                                                        val all = PhotoRepository.mergeCreatedMoveAlbums(deviceAlbums, createdPaths)
-                                                        val recents = preferencesRepository.recentMoveTargets.first()
+                                                        val queuedMovePaths = SessionStore.queue.mapNotNull { sel ->
+                                                            if (sel.action == PhotoAction.MARK_MOVE) sel.moveTarget?.relativePath else null
+                                                        }
+                                                        val mergedCreatedPaths = (queuedMovePaths.asReversed() + createdPaths)
+                                                            .distinctBy { PhotoRepository.normalizeRelativePath(it).lowercase() }
+                                                        val all = PhotoRepository.mergeCreatedMoveAlbums(deviceAlbums, mergedCreatedPaths)
+                                                        val storedRecents = preferencesRepository.recentMoveTargets.first()
+                                                        val effectiveRecents = (queuedMovePaths.asReversed() + storedRecents)
+                                                            .distinctBy { PhotoRepository.normalizeRelativePath(it).lowercase() }
                                                         val flagged = preferencesRepository.flaggedAlbums.first()
                                                         val incFlagged = preferencesRepository.incrementalFlaggedAlbums.first()
-                                                        recentTargets = recents
+                                                        recentTargets = effectiveRecents
                                                         flaggedAlbums = flagged
                                                         incrementalFlaggedAlbums = incFlagged
                                                         availableAlbums = PhotoRepository.sortAlbumsForMove(
                                                             albums = all,
                                                             currentBucketId = activePhoto.photoInfo.bucketId,
                                                             currentAlbumName = activePhoto.photoInfo.albumName,
-                                                            recentRelativePaths = recents
+                                                            recentRelativePaths = effectiveRecents
                                                         )
                                                     } catch (e: Exception) {
                                                         android.util.Log.e("FloatingWindowContent", "读取目标相册列表失败", e)
@@ -963,27 +1190,49 @@ fun FloatingWindowContent(
                                             }
                                         }
                                     },
+                                    onDefer = { chosenOption ->
+                                        if (currentIndex >= photos.size) return@PhotoViewerContent
+                                        val position = currentIndex.coerceIn(0, photos.lastIndex)
+                                        val activePhoto = photos[position]
+                                        deselectedConfirmUris = deselectedConfirmUris - activePhoto.photoInfo.uri
+                                        SessionStore.setDefer(context, position, chosenOption)
+                                        scope.launch {
+                                            preferencesRepository.deferPhoto(
+                                                uri = activePhoto.photoInfo.uri,
+                                                fromIncremental = activePhoto.fromIncremental,
+                                                option = chosenOption
+                                            )
+                                            SessionPreloader.invalidatePreparedRound()
+                                        }
+                                        advanceToNextOrConfirm(position)
+                                    },
                                     onDismiss = { closeWithAnimation(onDismiss) },
                                     onPageChanged = { newPage ->
-                                        if (newPage in photos.indices && newPage != currentIndex) {
+                                        if (newPage in 0..photos.size && newPage != currentIndex) {
                                             currentIndex = newPage
                                             SessionStore.setIndex(context, newPage)
-                                            SessionPreloader.prefetchAround(context, photos, newPage)
+                                            if (newPage in photos.indices) {
+                                                SessionPreloader.prefetchAround(context, photos, newPage)
+                                            }
                                         }
                                     },
                                     onRapidPageStep = { newPage ->
-                                        if (newPage in photos.indices) {
+                                        if (newPage in 0..photos.size) {
                                             currentIndex = newPage
                                         }
                                     },
                                     onRapidBatchCommit = { markedUris, reachedEnd, finalIndex ->
                                         SessionStore.flush(context)
-                                        reviewRepository.markReviewedBatchAsync(markedUris)
-                                        scope.launch {
-                                            preferencesRepository.removeDeferredUris(markedUris)
+                                        photos = SessionStore.queue
+                                        if (markedUris.isNotEmpty()) {
+                                            deselectedConfirmUris = deselectedConfirmUris - markedUris.toSet()
+                                            reviewRepository.markReviewedBatchAsync(markedUris)
+                                            scope.launch {
+                                                preferencesRepository.removeDeferredUris(markedUris)
+                                            }
                                         }
                                         if (reachedEnd) {
-                                            finishOrAdvance(finalIndex)
+                                            advanceToNextOrConfirm(finalIndex)
                                         } else if (finalIndex in photos.indices) {
                                             currentIndex = finalIndex
                                             SessionPreloader.prefetchAround(context, photos, finalIndex)
@@ -1004,8 +1253,10 @@ fun FloatingWindowContent(
                             }
                         }
                     }
+                    }
 
-                    // 移动到目标相册浮层：柔和滑入淡入，避免生硬切屏
+                    CompositionLocalProvider(LocalLiquidGlassBackdrop provides sheetBackdrop) {
+                    // 移动到目标相册浮层：柔和滑入淡入，实时毛玻璃折射当前照片
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showMovePicker && currentIndex < photos.size,
                         modifier = Modifier.fillMaxSize(),
@@ -1031,24 +1282,98 @@ fun FloatingWindowContent(
                             onFocusableChange = onFocusableChange,
                             onSelectTarget = { target ->
                                 val position = currentIndex
+                                if (position !in photos.indices) {
+                                    showMovePicker = false
+                                    return@MoveAlbumPickerOverlay
+                                }
                                 val photoUri = photos.getOrNull(position)?.photoInfo?.uri
                                 showMovePicker = false
                                 SessionStore.setMove(context, position, target)
                                 if (photoUri != null) {
+                                    deselectedConfirmUris = deselectedConfirmUris - photoUri
                                     reviewRepository.markReviewedAsync(photoUri)
                                     scope.launch {
                                         preferencesRepository.removeDeferredUris(listOf(photoUri))
                                     }
                                 }
+                                val isNewlyCreatedAlbum = target.bucketId <= 0L || availableAlbums.none {
+                                    it.bucketId > 0L && PhotoRepository.normalizeRelativePath(it.relativePath)
+                                        .equals(PhotoRepository.normalizeRelativePath(target.relativePath), ignoreCase = true)
+                                }
                                 scope.launch {
+                                    if (isNewlyCreatedAlbum) {
+                                        preferencesRepository.addCreatedAlbum(target.relativePath)
+                                    }
                                     preferencesRepository.recordRecentMoveTarget(target.relativePath)
                                 }
-                                finishOrAdvance(position)
+                                advanceToNextOrConfirm(position)
                             },
                             onClose = {
                                 showMovePicker = false
                             }
                         )
+                    }
+
+                    // 悬浮窗内嵌媒体备注编辑面板（不创建子 Dialog Window，兼容 TYPE_APPLICATION_OVERLAY）
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = editingNotePhoto != null,
+                        modifier = Modifier.fillMaxSize(),
+                        enter = fadeIn(tween(160)) + slideInVertically(
+                            animationSpec = spring(
+                                dampingRatio = 0.88f,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            initialOffsetY = { it / 6 }
+                        ),
+                        exit = fadeOut(tween(130)) + slideOutVertically(
+                            animationSpec = tween(150, easing = FastOutSlowInEasing),
+                            targetOffsetY = { it / 6 }
+                        )
+                    ) {
+                        val activeNoteTarget = editingNotePhoto
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.34f))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    editingNotePhoto = null
+                                }
+                                .padding(horizontal = 16.dp, vertical = 20.dp),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            if (activeNoteTarget != null) {
+                                Box(
+                                    modifier = Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { /* 拦截卡片内部点击，防止穿透关闭 */ }
+                                ) {
+                                    EmbeddedMediaNoteSheet(
+                                        initialNote = notesMap[activeNoteTarget.uri].orEmpty(),
+                                        existingTags = allExistingTags,
+                                        onDismiss = { editingNotePhoto = null },
+                                        onSave = { updatedText ->
+                                            editingNotePhoto = null
+                                            scope.launch {
+                                                mediaNoteRepository.setNote(activeNoteTarget, updatedText)
+                                                Toast.makeText(
+                                                    context.applicationContext,
+                                                    context.getString(
+                                                        if (updatedText.isBlank()) R.string.note_cleared_toast
+                                                        else R.string.note_saved_toast
+                                                    ),
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     }
                 }
             }
@@ -1165,44 +1490,62 @@ internal fun MoveAlbumPickerOverlay(
         }
     }
 
+    val overlayBackdrop = LocalLiquidGlassBackdrop.current
+    val useOverlayLiveGlass = embeddedInSheet && pickerGlassEnabled && overlayBackdrop != null
+    val overlayShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    val overlayTint = if (embeddedInSheet) {
+        val baseSurface = if (pickerGlassEnabled) {
+            lerp(
+                MaterialTheme.colorScheme.surface,
+                MaterialTheme.colorScheme.primaryContainer,
+                if (pickerIsDark) 0.12f else 0.14f
+            )
+        } else {
+            MaterialTheme.colorScheme.surface
+        }
+        baseSurface.copy(alpha = if (useOverlayLiveGlass) (if (pickerIsDark) 0.68f else 0.72f) else if (pickerIsDark) 0.86f else 0.88f)
+    } else {
+        LiquidGlass.sheetContainerColor(
+            background = MaterialTheme.colorScheme.background,
+            primary = MaterialTheme.colorScheme.primary,
+            isDark = pickerIsDark,
+            enabled = pickerGlassEnabled
+        )
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { if (it.height > 0) pickerHeightPx = it.height.toFloat() }
             .graphicsLayer {
                 translationY = pickerDragOffset.value.coerceAtLeast(0f)
-            },
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        color = if (embeddedInSheet) {
-            val baseSurface = if (pickerGlassEnabled) {
-                lerp(
-                    MaterialTheme.colorScheme.surface,
-                    MaterialTheme.colorScheme.primaryContainer,
-                    if (pickerIsDark) 0.14f else 0.18f
-                )
-            } else {
-                MaterialTheme.colorScheme.surface
             }
-            baseSurface.copy(alpha = if (pickerIsDark) 0.80f else 0.78f)
-        } else {
-            LiquidGlass.sheetContainerColor(
-                background = MaterialTheme.colorScheme.background,
-                primary = MaterialTheme.colorScheme.primary,
-                isDark = pickerIsDark,
-                enabled = pickerGlassEnabled
-            )
-        },
-        border = if (embeddedInSheet) {
-            null
-        } else {
-            LiquidGlass.rimBorder(
-                primary = MaterialTheme.colorScheme.primary,
-                outlineVariant = MaterialTheme.colorScheme.outlineVariant,
-                isDark = pickerIsDark,
-                enabled = pickerGlassEnabled,
-                width = if (pickerGlassEnabled) 1.dp else 0.5.dp
-            )
-        }
+            .clip(overlayShape)
+            .then(
+                if (useOverlayLiveGlass) {
+                    Modifier.liquidGlassSurface(
+                        backdrop = overlayBackdrop,
+                        shape = overlayShape,
+                        tint = overlayTint,
+                        isDark = pickerIsDark,
+                        enabled = true,
+                        cornerRadius = 24.dp,
+                        blurRadius = 22.dp,
+                        flatSheet = true
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+        shape = overlayShape,
+        color = if (useOverlayLiveGlass) Color.Transparent else overlayTint,
+        border = LiquidGlass.rimBorder(
+            primary = MaterialTheme.colorScheme.primary,
+            outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+            isDark = pickerIsDark,
+            enabled = pickerGlassEnabled,
+            width = if (pickerGlassEnabled) 0.95.dp else 0.5.dp
+        )
     ) {
         // 与主整理卡片保持完全一致的顶部把手与标题行垂直偏移，右上角关闭叉号精确重合
         Column(
@@ -1326,12 +1669,14 @@ internal fun MoveAlbumPickerOverlay(
                                         PhotoRepository.normalizeRelativePath(it.relativePath)
                                             .equals(relPath, ignoreCase = true)
                                     }
-                                    onSelectTarget(
-                                        existing?.toMoveTarget() ?: MoveTarget(
-                                            albumName = sanitized,
-                                            relativePath = relPath
-                                        )
+                                    val target = existing?.toMoveTarget() ?: MoveTarget(
+                                        albumName = sanitized,
+                                        relativePath = relPath
                                     )
+                                    creatingNew = false
+                                    newAlbumName = ""
+                                    nameError = null
+                                    onSelectTarget(target)
                                 }
                             },
                             shape = RoundedCornerShape(10.dp)
@@ -1576,20 +1921,26 @@ fun SessionCompleteContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(24.dp))
-                    Button(
+                    LiquidGlassButton(
                         onClick = onOpenSettings,
-                        modifier = Modifier.fillMaxWidth(0.75f),
-                        shape = RoundedCornerShape(14.dp)
+                        variant = LiquidGlassButtonVariant.PRIMARY,
+                        cornerRadius = 14.dp,
+                        modifier = Modifier
+                            .fillMaxWidth(0.75f)
+                            .height(46.dp)
                     ) {
-                        Text(stringResource(R.string.float_go_settings))
+                        Text(stringResource(R.string.float_go_settings), fontWeight = FontWeight.Medium)
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
+                    LiquidGlassButton(
                         onClick = onRestartCycle,
-                        modifier = Modifier.fillMaxWidth(0.75f),
-                        shape = RoundedCornerShape(14.dp)
+                        variant = LiquidGlassButtonVariant.NEUTRAL,
+                        cornerRadius = 14.dp,
+                        modifier = Modifier
+                            .fillMaxWidth(0.75f)
+                            .height(46.dp)
                     ) {
-                        Text(stringResource(R.string.float_restart_round))
+                        Text(stringResource(R.string.float_restart_round), fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -1597,16 +1948,25 @@ fun SessionCompleteContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PhotoViewerContent(
     photos: List<PhotoSelection>,
     currentIndex: Int,
     deleteEffect: DeleteEffect = PreferencesRepository.DEFAULT_DELETE_EFFECT,
+    deferAnimationEnabled: Boolean = PreferencesRepository.DEFAULT_DEFER_ANIMATION_ENABLED,
     liquidGlassEnabled: Boolean = PreferencesRepository.DEFAULT_LIQUID_GLASS_ENABLED,
     hideTopActions: Boolean = false,
     likedUris: Set<String> = emptySet(),
     lockedUris: Set<String> = emptySet(),
     lockedAlbums: Set<String> = emptySet(),
+    notesMap: Map<String, String> = emptyMap(),
+    deselectedConfirmUris: Set<String> = emptySet(),
+    isConfirmProcessing: Boolean = false,
+    onToggleConfirmUri: (String) -> Unit = {},
+    onExecuteConfirmRound: () -> Unit = {},
+    onCancelConfirmRound: () -> Unit = {},
+    onEditNote: (PhotoInfo) -> Unit = {},
     onToggleLike: (String) -> Unit = {},
     onToggleLock: (PhotoSelection) -> Unit = {},
     onSharePhoto: (PhotoSelection) -> Unit = {},
@@ -1615,6 +1975,7 @@ fun PhotoViewerContent(
     onImagePullOffset: (Float) -> Unit = {},
     onImagePullEnd: (Float) -> Unit = {},
     onAction: (PhotoAction) -> Unit,
+    onDefer: (DeferOption) -> Unit = { onAction(PhotoAction.DEFER) },
     onDismiss: () -> Unit,
     onPageChanged: (Int) -> Unit,
     onRapidPageStep: (Int) -> Unit = {},
@@ -1624,72 +1985,113 @@ fun PhotoViewerContent(
     val context = LocalContext.current
     val viewerScope = rememberCoroutineScope()
     val totalCount = photos.size
-    val safeIndex = currentIndex.coerceIn(0, (totalCount - 1).coerceAtLeast(0))
-    val photoSelection = photos[safeIndex]
+    val confirmPageIndex = totalCount
+    val safePage = currentIndex.coerceIn(0, confirmPageIndex)
+    val isConfirmPage = safePage >= totalCount
+    val safePhotoIndex = safePage.coerceIn(0, (totalCount - 1).coerceAtLeast(0))
+    val photoSelection = photos[safePhotoIndex]
     val activeUri = photoSelection.photoInfo.uri
+    val activeAnchorKey = if (isConfirmPage) "__confirm_page__" else activeUri
     val albumName = photoSelection.photoInfo.albumName
     val nearbyEnabled = !photoSelection.fromNearby
     val targetDecodeWidthPx = remember { SessionPreloader.photoViewportWidthPx() }
 
+    val pendingMoves = remember(photos) {
+        photos.mapNotNull { sel ->
+            val target = sel.moveTarget
+            if (sel.action == PhotoAction.MARK_MOVE && target != null) {
+                PendingMove(
+                    uri = sel.photoInfo.uri,
+                    displayName = sel.photoInfo.displayName,
+                    sourceAlbum = sel.photoInfo.albumName,
+                    target = target
+                )
+            } else {
+                null
+            }
+        }
+    }
+    val pendingDeletes = remember(photos) {
+        photos.filter { it.action == PhotoAction.MARK_DELETE }
+    }
+    val selectedConfirmMoveCount = remember(pendingMoves, deselectedConfirmUris) {
+        pendingMoves.count { it.uri !in deselectedConfirmUris }
+    }
+    val selectedConfirmDeleteCount = remember(pendingDeletes, deselectedConfirmUris) {
+        pendingDeletes.count { it.photoInfo.uri !in deselectedConfirmUris }
+    }
+
     val pagerState = rememberPagerState(
-        initialPage = safeIndex,
-        pageCount = { photos.size }
+        initialPage = safePage,
+        pageCount = { photos.size + 1 }
     )
 
-    val latestCurrentIndex by rememberUpdatedState(safeIndex)
+    val latestCurrentIndex by rememberUpdatedState(safePage)
     val latestTotalCount by rememberUpdatedState(totalCount)
     val latestOnPageChanged by rememberUpdatedState(onPageChanged)
     val latestOnLocatePhoto by rememberUpdatedState(onLocatePhoto)
     val latestCurrentSheetOffsetPx by rememberUpdatedState(currentSheetOffsetPx)
     val latestOnImagePullOffset by rememberUpdatedState(onImagePullOffset)
     val latestOnImagePullEnd by rememberUpdatedState(onImagePullEnd)
-    var lastAnchoredUri by remember { mutableStateOf(activeUri) }
+    var lastAnchoredKey by remember { mutableStateOf(activeAnchorKey) }
 
-    // 手指滑动切页后立即同步外部索引与会话状态
+    // 手指滑动切页后立即同步外部索引与会话状态（0..totalCount，最后一页为确认页）
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.currentPage }
             .distinctUntilChanged()
             .collect { page ->
-                if (page in 0 until latestTotalCount && page != latestCurrentIndex) {
+                if (page in 0..latestTotalCount && page != latestCurrentIndex) {
                     latestOnPageChanged(page)
                 }
             }
     }
 
-    // 按钮触发前进或队列外部更新时同步页码：
+    // 按钮触发前进（含最后一张照片进入确认页）或队列外部更新时同步页码：
     // 若同一张照片因「附近」在前方插图导致索引偏移，则无动画瞬时锚定，不晃动视线。
-    LaunchedEffect(safeIndex, totalCount, activeUri) {
-        if (totalCount > 0 && pagerState.currentPage != safeIndex) {
-            val samePhotoShifted = activeUri == lastAnchoredUri
-            if (!samePhotoShifted && abs(pagerState.currentPage - safeIndex) == 1) {
+    LaunchedEffect(safePage, totalCount, activeAnchorKey) {
+        if (totalCount > 0 && pagerState.currentPage != safePage) {
+            val sameTargetShifted = activeAnchorKey == lastAnchoredKey
+            if (!sameTargetShifted && abs(pagerState.currentPage - safePage) == 1) {
                 pagerState.animateScrollToPage(
-                    page = safeIndex,
+                    page = safePage,
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
                         stiffness = Spring.StiffnessMedium
                     )
                 )
             } else {
-                pagerState.scrollToPage(safeIndex)
+                pagerState.scrollToPage(safePage)
             }
         }
-        lastAnchoredUri = activeUri
+        lastAnchoredKey = activeAnchorKey
     }
 
-    val statusHint = when (photoSelection.action) {
-        PhotoAction.MARK_MOVE -> photoSelection.moveTarget?.let {
-            stringResource(R.string.float_status_move_to, it.albumName)
-        }
-        PhotoAction.MARK_DELETE -> stringResource(R.string.float_status_marked_delete)
-        PhotoAction.DEFER -> stringResource(R.string.float_status_deferred)
-        else -> null
-    }
-    val isDeleteStatus = photoSelection.action == PhotoAction.MARK_DELETE
-
-    val targetProgress = if (totalCount > 0) {
-        ((safeIndex + 1).toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
+    val statusHint = if (isConfirmPage) {
+        null
     } else {
-        0f
+        when (photoSelection.action) {
+            PhotoAction.MARK_MOVE -> photoSelection.moveTarget?.let {
+                stringResource(R.string.float_status_move_to, it.albumName)
+            }
+            PhotoAction.MARK_DELETE -> stringResource(R.string.float_status_marked_delete)
+            PhotoAction.DEFER -> {
+                val optId = photoSelection.deferOptionId
+                if (!optId.isNullOrBlank()) {
+                    val optLabel = stringResource(deferWheelOptionLabelRes(DeferOption.fromId(optId)))
+                    stringResource(R.string.float_status_deferred_with_opt, optLabel)
+                } else {
+                    stringResource(R.string.float_status_deferred)
+                }
+            }
+            else -> null
+        }
+    }
+    val isDeleteStatus = !isConfirmPage && photoSelection.action == PhotoAction.MARK_DELETE
+
+    val targetProgress = when {
+        totalCount <= 0 -> 0f
+        isConfirmPage -> 1f
+        else -> ((safePhotoIndex + 1).toFloat() / (totalCount + 1).toFloat()).coerceIn(0f, 1f)
     }
     val animatedProgress by animateFloatAsState(
         targetValue = targetProgress,
@@ -1700,6 +2102,23 @@ fun PhotoViewerContent(
         label = "floatProgress"
     )
 
+    val viewerDensity = LocalDensity.current
+    var viewerRootInWindow by remember { mutableStateOf(Offset.Zero) }
+    var deferBtnCenterInRoot by remember { mutableStateOf(Offset.Zero) }
+    var deferWheelActive by remember { mutableStateOf(false) }
+    var hoveredDeferOption by remember { mutableStateOf<DeferOption?>(null) }
+    LaunchedEffect(activeAnchorKey) {
+        deferWheelActive = false
+        hoveredDeferOption = null
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                viewerRootInWindow = coords.positionInRoot()
+            }
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1723,70 +2142,99 @@ fun PhotoViewerContent(
                     .weight(1f)
                     .graphicsLayer { alpha = headerTextAlpha }
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                if (isConfirmPage) {
+                    val confirmHeaderTitle = when {
+                        pendingMoves.isNotEmpty() && pendingDeletes.isNotEmpty() ->
+                            stringResource(R.string.confirm_title_mixed)
+                        pendingMoves.isNotEmpty() ->
+                            stringResource(R.string.confirm_title_move)
+                        pendingDeletes.isNotEmpty() ->
+                            stringResource(R.string.confirm_title)
+                        else ->
+                            stringResource(R.string.float_confirm_round_title)
+                    }
                     Text(
-                        text = stringResource(R.string.float_album_from, albumName),
+                        text = confirmHeaderTitle,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (photoSelection.fromIncremental) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = stringResource(R.string.float_incremental_badge),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
+                    Text(
+                        text = stringResource(R.string.float_confirm_swipe_back_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.float_album_from, albumName),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (photoSelection.fromIncremental) {
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.float_incremental_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
                         }
                     }
-                }
-                AnimatedVisibility(
-                    visible = statusHint != null,
-                    enter = expandVertically(tween(180)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(tween(140)) + fadeOut(tween(120))
-                ) {
-                    statusHint?.let { hint ->
-                        val badgeContainer by animateColorAsState(
-                            targetValue = if (isDeleteStatus) {
-                                MaterialTheme.colorScheme.errorContainer
-                            } else {
-                                MaterialTheme.colorScheme.primaryContainer
-                            },
-                            animationSpec = tween(200),
-                            label = "statusBadgeContainer"
-                        )
-                        val badgeContent by animateColorAsState(
-                            targetValue = if (isDeleteStatus) {
-                                MaterialTheme.colorScheme.onErrorContainer
-                            } else {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            },
-                            animationSpec = tween(200),
-                            label = "statusBadgeContent"
-                        )
-                        Surface(
-                            modifier = Modifier.padding(top = 4.dp),
-                            shape = RoundedCornerShape(6.dp),
-                            color = badgeContainer
-                        ) {
-                            Text(
-                                text = hint,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = badgeContent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    AnimatedVisibility(
+                        visible = statusHint != null,
+                        enter = expandVertically(tween(180)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(140)) + fadeOut(tween(120))
+                    ) {
+                        statusHint?.let { hint ->
+                            val badgeContainer by animateColorAsState(
+                                targetValue = if (isDeleteStatus) {
+                                    MaterialTheme.colorScheme.errorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                },
+                                animationSpec = tween(200),
+                                label = "statusBadgeContainer"
                             )
+                            val badgeContent by animateColorAsState(
+                                targetValue = if (isDeleteStatus) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                },
+                                animationSpec = tween(200),
+                                label = "statusBadgeContent"
+                            )
+                            Surface(
+                                modifier = Modifier.padding(top = 4.dp),
+                                shape = RoundedCornerShape(6.dp),
+                                color = badgeContainer
+                            ) {
+                                Text(
+                                    text = hint,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeContent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1795,19 +2243,21 @@ fun PhotoViewerContent(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.graphicsLayer { alpha = headerTextAlpha }
             ) {
-                IconButton(
-                    enabled = !hideTopActions,
-                    onClick = { onSharePhoto(photoSelection) }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = stringResource(R.string.gallery_share),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
+                if (!isConfirmPage) {
+                    IconButton(
+                        enabled = !hideTopActions,
+                        onClick = { onSharePhoto(photoSelection) }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = stringResource(R.string.gallery_share),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
                 IconButton(
-                    enabled = !hideTopActions,
+                    enabled = !hideTopActions && !isConfirmProcessing,
                     onClick = onDismiss
                 ) {
                     Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_close))
@@ -1840,7 +2290,8 @@ fun PhotoViewerContent(
         val deleteAnimProgress = remember { Animatable(0f) }
 
         fun runDeleteEffectThenAction() {
-            val idx = safeIndex.coerceIn(0, photos.lastIndex)
+            if (isConfirmPage) return
+            val idx = safePhotoIndex.coerceIn(0, photos.lastIndex)
             val targetSelection = photos.getOrNull(idx) ?: return
             if (deletingUri != null) return
             val targetUri = targetSelection.photoInfo.uri
@@ -1853,6 +2304,10 @@ fun PhotoViewerContent(
                 return
             }
             val chosenEffect = deleteEffect
+            if (chosenEffect == DeleteEffect.NONE) {
+                onAction(PhotoAction.MARK_DELETE)
+                return
+            }
             deletingUri = targetUri
             deletingEffectType = chosenEffect
             viewerScope.launch {
@@ -1880,15 +2335,12 @@ fun PhotoViewerContent(
                                 )
                             )
                         }
+                        DeleteEffect.NONE -> Unit
                     }
                     onAction(PhotoAction.MARK_DELETE)
-                    if (idx < photos.lastIndex) {
-                        // 等待翻页切换离开当前页再清空特效态，避免已成尘/折收的图片短暂闪回
-                        withTimeoutOrNull(200L) {
-                            snapshotFlow { pagerState.currentPage }.first { it != idx }
-                        }
-                    } else {
-                        delay(125L)
+                    // 等待翻页切换离开当前页（含最后一张照片滑入确认页）再清空特效态，避免已成尘/折收的图片短暂闪回
+                    withTimeoutOrNull(220L) {
+                        snapshotFlow { pagerState.currentPage }.first { it != idx }
                     }
                 } finally {
                     deletingUri = null
@@ -1901,10 +2353,15 @@ fun PhotoViewerContent(
         var deferringUri by remember { mutableStateOf<String?>(null) }
         val deferAnimProgress = remember { Animatable(0f) }
 
-        fun runDeferRewindThenAction() {
-            val idx = safeIndex.coerceIn(0, photos.lastIndex)
+        fun runDeferRewindThenAction(chosenOption: DeferOption) {
+            if (isConfirmPage) return
+            val idx = safePhotoIndex.coerceIn(0, photos.lastIndex)
             val targetSelection = photos.getOrNull(idx) ?: return
             if (deletingUri != null || deferringUri != null) return
+            if (!deferAnimationEnabled) {
+                onDefer(chosenOption)
+                return
+            }
             val targetUri = targetSelection.photoInfo.uri
             deferringUri = targetUri
             viewerScope.launch {
@@ -1914,13 +2371,9 @@ fun PhotoViewerContent(
                         targetValue = 1f,
                         animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
                     )
-                    onAction(PhotoAction.DEFER)
-                    if (idx < photos.lastIndex) {
-                        withTimeoutOrNull(200L) {
-                            snapshotFlow { pagerState.currentPage }.first { it != idx }
-                        }
-                    } else {
-                        delay(110L)
+                    onDefer(chosenOption)
+                    withTimeoutOrNull(220L) {
+                        snapshotFlow { pagerState.currentPage }.first { it != idx }
                     }
                 } finally {
                     deferringUri = null
@@ -1941,7 +2394,7 @@ fun PhotoViewerContent(
         LaunchedEffect(rapidHoldAction) {
             val action = rapidHoldAction ?: return@LaunchedEffect
             val queue = latestPhotos
-            if (queue.isEmpty()) {
+            if (queue.isEmpty() || latestCurrentIndex >= queue.size) {
                 rapidHoldAction = null
                 return@LaunchedEffect
             }
@@ -1953,7 +2406,7 @@ fun PhotoViewerContent(
             try {
                 while (isActive && idx in queue.indices) {
                     val isLast = idx >= queue.lastIndex
-                    val nextIdx = if (isLast) idx else idx + 1
+                    val nextIdx = if (isLast) queue.size else idx + 1
                     val itemInfo = queue[idx].photoInfo
                     val lockedForDelete = action == PhotoAction.MARK_DELETE &&
                         PreferencesRepository.isItemLocked(
@@ -1990,7 +2443,7 @@ fun PhotoViewerContent(
             } finally {
                 rapidHoldAction = null
                 rapidMarkedCount = 0
-                if (markedUris.isNotEmpty()) {
+                if (markedUris.isNotEmpty() || reachedEnd) {
                     latestOnRapidBatchCommit(markedUris, reachedEnd, idx)
                 }
             }
@@ -2004,15 +2457,41 @@ fun PhotoViewerContent(
                 .background(MaterialTheme.colorScheme.surface)
         ) {
             val pageDensity = LocalDensity.current
+            val photoBackdrop = rememberLiquidGlassBackdrop()
+            val pagerCanvasBg = MaterialTheme.colorScheme.surfaceContainerLowest
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize(),
-                userScrollEnabled = !activePageZoomed,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .liquidGlassSource(
+                        backdrop = photoBackdrop,
+                        enabled = liquidGlassEnabled && !isConfirmPage,
+                        backgroundColor = pagerCanvasBg
+                    ),
+                userScrollEnabled = !activePageZoomed && !deferWheelActive && !isConfirmProcessing,
                 pageSpacing = 12.dp,
                 beyondViewportPageCount = 1,
                 flingBehavior = pagerFlingBehavior,
-                key = { index -> photos.getOrNull(index)?.photoInfo?.uri ?: index }
+                key = { index ->
+                    if (index == photos.size) "__confirm_page__"
+                    else (photos.getOrNull(index)?.photoInfo?.uri ?: index)
+                }
             ) { page ->
+                if (page == photos.size) {
+                    EmbeddedPopupConfirmPage(
+                        photos = photos,
+                        pendingMoves = pendingMoves,
+                        pendingDeletes = pendingDeletes,
+                        deselectedUris = deselectedConfirmUris,
+                        isProcessing = isConfirmProcessing,
+                        pageOffsetProvider = {
+                            ((page - pagerState.currentPage) - pagerState.currentPageOffsetFraction)
+                                .coerceIn(-1.5f, 1.5f)
+                        },
+                        onToggleUri = onToggleConfirmUri
+                    )
+                    return@HorizontalPager
+                }
                 val pageSelection = photos.getOrNull(page) ?: return@HorizontalPager
                 val photoUriString = pageSelection.photoInfo.uri
                 val scrollState = rememberScrollState()
@@ -2094,6 +2573,13 @@ fun PhotoViewerContent(
                                         translationX = size.width * 0.36f * deleteP
                                         translationY = size.height * 0.48f * deleteP
                                         alpha = (baseAlpha * (1f - deleteP * deleteP * 0.92f)).coerceIn(0f, 1f)
+                                    }
+                                    DeleteEffect.NONE -> {
+                                        transformOrigin = TransformOrigin(0.5f, 1.32f)
+                                        rotationZ = baseRotZ
+                                        scaleX = baseScale
+                                        scaleY = baseScale
+                                        alpha = baseAlpha
                                     }
                                 }
                             } else if (isFadePersisted) {
@@ -2435,14 +2921,21 @@ fun PhotoViewerContent(
                                 val imageUri = remember(photoUriString) {
                                     runCatching { Uri.parse(photoUriString) }.getOrNull()
                                 }
+                                val dustMediaAlpha = if (isDeletingThisPage && deletingEffectType == DeleteEffect.DUST) {
+                                    (1f - deleteP * 1.18f).coerceIn(0f, 1f)
+                                } else {
+                                    1f
+                                }
                                 if (pageSelection.photoInfo.isVideo && imageUri != null) {
                                     InlineVideoPlayer(
                                         uriString = photoUriString,
                                         isActive = pagerState.currentPage == page && deletingUri == null,
                                         initialDurationMs = pageSelection.photoInfo.durationMs,
+                                        autoPlay = false,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(viewportHeightDp)
+                                            .graphicsLayer { alpha = dustMediaAlpha }
                                     )
                                 } else if (imageUri != null) {
                                     val request = remember(imageUri, context, targetDecodeWidthPx) {
@@ -2469,17 +2962,12 @@ fun PhotoViewerContent(
                                             null
                                         }
                                     }
-                                    val dustPhotoAlpha = if (isDeletingThisPage && deletingEffectType == DeleteEffect.DUST) {
-                                        (1f - deleteP * 1.18f).coerceIn(0f, 1f)
-                                    } else {
-                                        1f
-                                    }
                                     AsyncImage(
                                         model = request,
                                         contentDescription = null,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .graphicsLayer { alpha = dustPhotoAlpha },
+                                            .graphicsLayer { alpha = dustMediaAlpha },
                                         contentScale = ContentScale.FillWidth,
                                         colorFilter = photoColorFilter
                                     )
@@ -2769,10 +3257,92 @@ fun PhotoViewerContent(
                 }
             }
 
-            val floatingBtnBg = if (isSystemInDarkTheme()) {
-                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f)
+            val viewerIsDark = isSystemInDarkTheme()
+            val solidOrbBg = if (viewerIsDark) {
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f)
             } else {
-                MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
+            }
+            val glassOrbTint = LiquidGlass.floatingOrbTint(
+                surfaceBase = if (viewerIsDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
+                primary = MaterialTheme.colorScheme.primary,
+                isDark = viewerIsDark,
+                enabled = liquidGlassEnabled
+            )
+            val orbRimBorder = LiquidGlass.rimBorder(
+                primary = MaterialTheme.colorScheme.primary,
+                outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+                isDark = viewerIsDark,
+                enabled = liquidGlassEnabled,
+                width = if (liquidGlassEnabled) 0.9.dp else 0.6.dp
+            )
+            val currentNote = notesMap[currentPhotoUri].orEmpty()
+            val currentTags = remember(currentNote) { MediaNoteRepository.parseTags(currentNote) }
+            val hasCurrentNote = currentTags.isNotEmpty()
+
+            // 左下角实时多标签液态玻璃胶囊组（每个分号分割标签独立成胶囊，轻点即可增改标签；确认页隐藏）
+            if (!isConfirmPage && hasCurrentNote) {
+                FlowRow(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(
+                            start = 12.dp,
+                            end = 62.dp,
+                            bottom = if (photoSelection.photoInfo.isVideo) 58.dp else 12.dp
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val displayedTags = currentTags.take(4)
+                    displayedTags.forEach { tag ->
+                        LiquidGlassCapsule(
+                            backdrop = photoBackdrop,
+                            glassEnabled = liquidGlassEnabled,
+                            isDark = viewerIsDark,
+                            tint = glassOrbTint,
+                            solidFallbackColor = solidOrbBg,
+                            border = orbRimBorder,
+                            cornerRadius = 13.dp,
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
+                            onClick = { onEditNote(photoSelection.photoInfo) }
+                        ) {
+                            Text(
+                                text = "#",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = tag,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (currentTags.size > displayedTags.size) {
+                        LiquidGlassCapsule(
+                            backdrop = photoBackdrop,
+                            glassEnabled = liquidGlassEnabled,
+                            isDark = viewerIsDark,
+                            tint = glassOrbTint,
+                            solidFallbackColor = solidOrbBg,
+                            border = orbRimBorder,
+                            cornerRadius = 13.dp,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+                            onClick = { onEditNote(photoSelection.photoInfo) }
+                        ) {
+                            Text(
+                                text = "+${currentTags.size - displayedTags.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             }
 
             val isCurrentLocked = PreferencesRepository.isItemLocked(
@@ -2782,77 +3352,214 @@ fun PhotoViewerContent(
                 lockedAlbums
             )
             val lockAmberColor = Color(0xFFD99A2B)
+            val floatingOrbSize = 38.dp
+            if (!isConfirmPage) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 12.dp, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
-                // 上锁保护按钮（位于延迟处理按钮正上方）
-                Surface(
-                    onClick = { onToggleLock(photoSelection) },
-                    shape = CircleShape,
-                    color = if (isCurrentLocked) {
-                        lockAmberColor.copy(alpha = 0.22f)
-                    } else {
-                        floatingBtnBg
-                    },
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(
-                                if (isCurrentLocked) R.drawable.ic_lock_closed else R.drawable.ic_lock_open
-                            ),
-                            contentDescription = stringResource(
-                                if (isCurrentLocked) R.string.lock_action_unlock else R.string.lock_action_lock
-                            ),
-                            tint = if (isCurrentLocked) {
-                                lockAmberColor
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                // ① 备注按钮（统一 38dp 精准圆径）
+                val noteTint = if (hasCurrentNote) {
+                    lerp(glassOrbTint, MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f), 0.48f)
+                } else {
+                    glassOrbTint
                 }
-                // 延迟处理按钮（时钟倒流图标，位于喜欢按钮正上方）
-                val isCurrentDeferred = photoSelection.action == PhotoAction.DEFER
-                Surface(
-                    onClick = { runDeferRewindThenAction() },
-                    shape = CircleShape,
-                    color = if (isCurrentDeferred) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f)
+                LiquidGlassIconOrb(
+                    size = floatingOrbSize,
+                    backdrop = photoBackdrop,
+                    glassEnabled = liquidGlassEnabled,
+                    isDark = viewerIsDark,
+                    tint = noteTint,
+                    solidFallbackColor = if (hasCurrentNote) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
                     } else {
-                        floatingBtnBg
+                        solidOrbBg
                     },
-                    border = BorderStroke(
-                        width = 0.6.dp,
-                        color = if (isCurrentDeferred) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                        }
-                    ),
-                    shadowElevation = 3.dp,
-                    modifier = Modifier.size(40.dp)
+                    border = orbRimBorder,
+                    onClick = { onEditNote(photoSelection.photoInfo) }
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_defer_rewind),
-                            contentDescription = stringResource(R.string.float_defer),
-                            tint = if (isCurrentDeferred) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_note_edit),
+                        contentDescription = stringResource(R.string.note_action_label),
+                        tint = if (hasCurrentNote) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
 
+                // ② 上锁保护按钮（统一 38dp 精准圆径）
+                val lockOrbTint = if (isCurrentLocked) {
+                    lerp(glassOrbTint, lockAmberColor.copy(alpha = 0.40f), 0.45f)
+                } else {
+                    glassOrbTint
+                }
+                LiquidGlassIconOrb(
+                    size = floatingOrbSize,
+                    backdrop = photoBackdrop,
+                    glassEnabled = liquidGlassEnabled,
+                    isDark = viewerIsDark,
+                    tint = lockOrbTint,
+                    solidFallbackColor = if (isCurrentLocked) {
+                        lockAmberColor.copy(alpha = 0.24f)
+                    } else {
+                        solidOrbBg
+                    },
+                    border = orbRimBorder,
+                    onClick = { onToggleLock(photoSelection) }
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (isCurrentLocked) R.drawable.ic_lock_closed else R.drawable.ic_lock_open
+                        ),
+                        contentDescription = stringResource(
+                            if (isCurrentLocked) R.string.lock_action_unlock else R.string.lock_action_lock
+                        ),
+                        tint = if (isCurrentLocked) {
+                            lockAmberColor
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                // ③ 延迟处理按钮（统一 38dp 精准圆径，按住呼出左半圆轮盘）
+                val isCurrentDeferred = photoSelection.action == PhotoAction.DEFER
+                val deferInnerCancelPx = remember(viewerDensity) { with(viewerDensity) { 26.dp.toPx() } }
+                val deferMaxSelectPx = remember(viewerDensity) { with(viewerDensity) { 185.dp.toPx() } }
+                val deferImmediateDragPx = remember(viewerDensity) { with(viewerDensity) { 6.dp.toPx() } }
+                val canOpenDeferWheel = deletingUri == null && deferringUri == null && rapidHoldAction == null
+                val latestCanOpenDeferWheel by rememberUpdatedState(canOpenDeferWheel)
+                val deferBtnScale by animateFloatAsState(
+                    targetValue = if (deferWheelActive) 1.08f else 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "deferBtnScale"
+                )
+                val deferOrbTint = if (isCurrentDeferred || deferWheelActive) {
+                    lerp(glassOrbTint, MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f), 0.60f)
+                } else {
+                    glassOrbTint
+                }
+                LiquidGlassIconOrb(
+                    size = floatingOrbSize,
+                    backdrop = photoBackdrop,
+                    glassEnabled = liquidGlassEnabled,
+                    isDark = viewerIsDark,
+                    tint = deferOrbTint,
+                    solidFallbackColor = if (isCurrentDeferred || deferWheelActive) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+                    } else {
+                        solidOrbBg
+                    },
+                    border = if (isCurrentDeferred || deferWheelActive) {
+                        BorderStroke(
+                            width = if (deferWheelActive) 1.1.dp else 0.85.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.68f)
+                        )
+                    } else {
+                        orbRimBorder
+                    },
+                    onClick = null,
+                    modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = deferBtnScale
+                            scaleY = deferBtnScale
+                        }
+                        .onGloballyPositioned { coords ->
+                            val pos = coords.positionInRoot()
+                            deferBtnCenterInRoot = Offset(
+                                pos.x + coords.size.width / 2f,
+                                pos.y + coords.size.height / 2f
+                            )
+                        }
+                        .pointerInput(deferInnerCancelPx, deferMaxSelectPx, deferImmediateDragPx) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                if (!latestCanOpenDeferWheel) return@awaitEachGesture
+                                down.consume()
+                                var wheelOpened = false
+                                var finalChoice: DeferOption? = null
+                                val holdOpenJob = viewerScope.launch {
+                                    delay(90L)
+                                    if (latestCanOpenDeferWheel) {
+                                        wheelOpened = true
+                                        deferWheelActive = true
+                                    }
+                                }
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                        if (change == null) {
+                                            finalChoice = null
+                                            break
+                                        }
+                                        val center = Offset(size.width / 2f, size.height / 2f)
+                                        val dx = change.position.x - center.x
+                                        val dy = change.position.y - center.y
+                                        if (change.pressed) {
+                                            if (change.positionChanged()) change.consume()
+                                            if (!wheelOpened && hypot(dx, dy) >= deferImmediateDragPx) {
+                                                holdOpenJob.cancel()
+                                                wheelOpened = true
+                                                deferWheelActive = true
+                                            }
+                                            if (wheelOpened) {
+                                                hoveredDeferOption = resolveLeftSemicircleDeferOption(
+                                                    dx = dx,
+                                                    dy = dy,
+                                                    innerRadiusPx = deferInnerCancelPx,
+                                                    maxRadiusPx = deferMaxSelectPx
+                                                )
+                                            }
+                                        } else {
+                                            change.consume()
+                                            finalChoice = if (wheelOpened) {
+                                                resolveLeftSemicircleDeferOption(
+                                                    dx = dx,
+                                                    dy = dy,
+                                                    innerRadiusPx = deferInnerCancelPx,
+                                                    maxRadiusPx = deferMaxSelectPx
+                                                )
+                                            } else {
+                                                null
+                                            }
+                                            break
+                                        }
+                                    }
+                                } finally {
+                                    holdOpenJob.cancel()
+                                    deferWheelActive = false
+                                    hoveredDeferOption = null
+                                }
+                                if (finalChoice != null) {
+                                    runDeferRewindThenAction(finalChoice)
+                                }
+                            }
+                        }
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_defer_rewind),
+                        contentDescription = stringResource(R.string.float_defer),
+                        tint = if (isCurrentDeferred || deferWheelActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                // ④ 喜欢按钮（统一 38dp 精准圆径）
                 Box(
                     contentAlignment = Alignment.BottomCenter
                 ) {
@@ -2916,12 +3623,14 @@ fun PhotoViewerContent(
                     }
                 }
 
-                val likeBg = if (isSystemInDarkTheme()) {
-                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f)
-                } else {
-                    MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
-                }
-                Surface(
+                LiquidGlassIconOrb(
+                    size = floatingOrbSize,
+                    backdrop = photoBackdrop,
+                    glassEnabled = liquidGlassEnabled,
+                    isDark = viewerIsDark,
+                    tint = glassOrbTint,
+                    solidFallbackColor = solidOrbBg,
+                    border = orbRimBorder,
                     onClick = {
                         val willLike = !isCurrentLiked
                         onToggleLike(currentPhotoUri)
@@ -2929,36 +3638,26 @@ fun PhotoViewerContent(
                             likeBurstTrigger++
                         }
                     },
-                    shape = CircleShape,
-                    color = likeBg,
-                    border = BorderStroke(
-                        width = 0.6.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                    ),
-                    shadowElevation = 3.dp,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .graphicsLayer {
-                            scaleX = likeBtnScale.value
-                            scaleY = likeBtnScale.value
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isCurrentLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = stringResource(R.string.gallery_like),
-                            tint = if (isCurrentLiked) heartRoseColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = likeBtnScale.value
+                        scaleY = likeBtnScale.value
                     }
+                ) {
+                    Icon(
+                        imageVector = if (isCurrentLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = stringResource(R.string.gallery_like),
+                        tint = if (isCurrentLiked) heartRoseColor else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
                 }
+            }
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // 四个主操作按钮：清晰区分常规 / 辅助 / 危险操作，并在回滑时高亮当前已标记状态
+        // 底部主操作区：照片询问页展示「保留 / 移动 / 附近 / 删除」，滑入最后一页确认页时无缝切换为确认操作栏
         val actionShape = RoundedCornerShape(12.dp)
         val compactPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
 
@@ -2979,19 +3678,6 @@ fun PhotoViewerContent(
             label = "keepFg"
         )
 
-        val moveBg by animateColorAsState(
-            targetValue = if (moveActive) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.secondaryContainer,
-            animationSpec = tween(200),
-            label = "moveBg"
-        )
-        val moveFg by animateColorAsState(
-            targetValue = if (moveActive) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSecondaryContainer,
-            animationSpec = tween(200),
-            label = "moveFg"
-        )
-
         val deleteBg by animateColorAsState(
             targetValue = if (deleteActive) MaterialTheme.colorScheme.error
             else MaterialTheme.colorScheme.errorContainer,
@@ -3005,141 +3691,202 @@ fun PhotoViewerContent(
             label = "deleteFg"
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val keepBorder = if (liquidGlassEnabled) {
-                LiquidGlass.rimBorder(
-                    primary = MaterialTheme.colorScheme.primary,
-                    outlineVariant = MaterialTheme.colorScheme.outlineVariant,
-                    isDark = isSystemInDarkTheme(),
-                    enabled = true,
-                    width = 0.75.dp
-                )
-            } else null
-            RapidHoldActionButton(
-                text = stringResource(R.string.float_keep),
-                enabled = deletingUri == null && deferringUri == null &&
-                    (rapidHoldAction == null || rapidHoldAction == PhotoAction.KEEP),
-                containerColor = if (liquidGlassEnabled) keepBg.copy(alpha = 0.88f) else keepBg,
-                contentColor = keepFg,
-                shape = actionShape,
-                border = keepBorder,
-                onTap = { onAction(PhotoAction.KEEP) },
-                onHoldStart = {
-                    if (deletingUri == null && deferringUri == null) {
-                        rapidHoldAction = PhotoAction.KEEP
+        AnimatedContent(
+            targetState = isConfirmPage,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
+            label = "bottomActionBarMode"
+        ) { onConfirmPage ->
+            if (onConfirmPage) {
+                val hasPendingMutations = pendingMoves.isNotEmpty() || pendingDeletes.isNotEmpty()
+                val confirmBtnLabel = when {
+                    !hasPendingMutations ->
+                        stringResource(R.string.float_confirm_finish_round)
+                    selectedConfirmMoveCount > 0 && selectedConfirmDeleteCount > 0 ->
+                        stringResource(R.string.confirm_mixed_n, selectedConfirmMoveCount, selectedConfirmDeleteCount)
+                    selectedConfirmMoveCount > 0 ->
+                        stringResource(R.string.confirm_move_n, selectedConfirmMoveCount)
+                    selectedConfirmDeleteCount > 0 ->
+                        stringResource(R.string.confirm_delete_n, selectedConfirmDeleteCount)
+                    else ->
+                        stringResource(R.string.float_confirm_skip_unchecked)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LiquidGlassButton(
+                        onClick = {
+                            if (hasPendingMutations) {
+                                onCancelConfirmRound()
+                            } else if (totalCount > 0) {
+                                onPageChanged((totalCount - 1).coerceAtLeast(0))
+                            }
+                        },
+                        enabled = !isConfirmProcessing,
+                        variant = LiquidGlassButtonVariant.NEUTRAL,
+                        cornerRadius = 12.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (hasPendingMutations) R.string.confirm_cancel
+                                else R.string.float_confirm_back_prev
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
-                },
-                onHoldEnd = {
-                    if (rapidHoldAction == PhotoAction.KEEP) {
-                        rapidHoldAction = null
+
+                    LiquidGlassButton(
+                        onClick = onExecuteConfirmRound,
+                        enabled = !isConfirmProcessing,
+                        variant = if (selectedConfirmDeleteCount > 0) {
+                            LiquidGlassButtonVariant.DANGER
+                        } else {
+                            LiquidGlassButtonVariant.PRIMARY
+                        },
+                        cornerRadius = 12.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    ) {
+                        AnimatedContent(
+                            targetState = isConfirmProcessing to confirmBtnLabel,
+                            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
+                            label = "embeddedConfirmBtnText"
+                        ) { (processing, label) ->
+                            if (processing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = LocalContentColor.current
+                                )
+                            } else {
+                                Text(
+                                    text = label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-            )
-
-            val moveInteraction = remember { MutableInteractionSource() }
-            Button(
-                onClick = { onAction(PhotoAction.MARK_MOVE) },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .pressScale(moveInteraction),
-                interactionSource = moveInteraction,
-                shape = actionShape,
-                border = if (liquidGlassEnabled) {
-                    LiquidGlass.rimBorder(
-                        primary = MaterialTheme.colorScheme.primary,
-                        outlineVariant = MaterialTheme.colorScheme.outlineVariant,
-                        isDark = isSystemInDarkTheme(),
-                        enabled = true,
-                        width = 0.75.dp
-                    )
-                } else null,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (liquidGlassEnabled) moveBg.copy(alpha = 0.88f) else moveBg,
-                    contentColor = moveFg
-                ),
-                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                contentPadding = compactPadding
-            ) {
-                Text(
-                    text = stringResource(R.string.float_move),
-                    maxLines = 1,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            val nearbyInteraction = remember { MutableInteractionSource() }
-            OutlinedButton(
-                onClick = { onAction(PhotoAction.VIEW_NEARBY) },
-                enabled = nearbyEnabled,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .pressScale(nearbyInteraction),
-                interactionSource = nearbyInteraction,
-                shape = actionShape,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (nearbyEnabled) {
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                    }
-                ),
-                contentPadding = compactPadding
-            ) {
-                Text(
-                    text = stringResource(R.string.float_nearby),
-                    maxLines = 1,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            val actionGlassBorder = if (liquidGlassEnabled) {
-                LiquidGlass.rimBorder(
-                    primary = MaterialTheme.colorScheme.primary,
-                    outlineVariant = MaterialTheme.colorScheme.outlineVariant,
-                    isDark = isSystemInDarkTheme(),
-                    enabled = true,
-                    width = 0.75.dp
-                )
+                }
             } else {
-                null
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val keepBorder = if (liquidGlassEnabled) {
+                        LiquidGlass.rimBorder(
+                            primary = MaterialTheme.colorScheme.primary,
+                            outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+                            isDark = isSystemInDarkTheme(),
+                            enabled = true,
+                            width = 0.75.dp
+                        )
+                    } else null
+                    RapidHoldActionButton(
+                        text = stringResource(R.string.float_keep),
+                        enabled = deletingUri == null && deferringUri == null &&
+                            (rapidHoldAction == null || rapidHoldAction == PhotoAction.KEEP),
+                        containerColor = if (liquidGlassEnabled) keepBg.copy(alpha = 0.88f) else keepBg,
+                        contentColor = keepFg,
+                        shape = actionShape,
+                        border = keepBorder,
+                        onTap = { onAction(PhotoAction.KEEP) },
+                        onHoldStart = {
+                            if (deletingUri == null && deferringUri == null) {
+                                rapidHoldAction = PhotoAction.KEEP
+                            }
+                        },
+                        onHoldEnd = {
+                            if (rapidHoldAction == PhotoAction.KEEP) {
+                                rapidHoldAction = null
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    )
+
+                    LiquidGlassButton(
+                        onClick = { onAction(PhotoAction.MARK_MOVE) },
+                        variant = if (moveActive) LiquidGlassButtonVariant.PRIMARY else LiquidGlassButtonVariant.SECONDARY,
+                        cornerRadius = 12.dp,
+                        contentPadding = compactPadding,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.float_move),
+                            maxLines = 1,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    LiquidGlassButton(
+                        onClick = { onAction(PhotoAction.VIEW_NEARBY) },
+                        enabled = nearbyEnabled,
+                        variant = LiquidGlassButtonVariant.NEUTRAL,
+                        cornerRadius = 12.dp,
+                        contentPadding = compactPadding,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.float_nearby),
+                            maxLines = 1,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    val actionGlassBorder = if (liquidGlassEnabled) {
+                        LiquidGlass.rimBorder(
+                            primary = MaterialTheme.colorScheme.primary,
+                            outlineVariant = MaterialTheme.colorScheme.outlineVariant,
+                            isDark = isSystemInDarkTheme(),
+                            enabled = true,
+                            width = 0.75.dp
+                        )
+                    } else {
+                        null
+                    }
+                    RapidHoldActionButton(
+                        text = stringResource(R.string.float_delete),
+                        enabled = deletingUri == null && deferringUri == null &&
+                            (rapidHoldAction == null || rapidHoldAction == PhotoAction.MARK_DELETE),
+                        containerColor = if (liquidGlassEnabled) deleteBg.copy(alpha = 0.88f) else deleteBg,
+                        contentColor = deleteFg,
+                        shape = actionShape,
+                        border = actionGlassBorder,
+                        onTap = { runDeleteEffectThenAction() },
+                        onHoldStart = {
+                            if (deletingUri == null && deferringUri == null) {
+                                rapidHoldAction = PhotoAction.MARK_DELETE
+                            }
+                        },
+                        onHoldEnd = {
+                            if (rapidHoldAction == PhotoAction.MARK_DELETE) {
+                                rapidHoldAction = null
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    )
+                }
             }
-            RapidHoldActionButton(
-                text = stringResource(R.string.float_delete),
-                enabled = deletingUri == null && deferringUri == null &&
-                    (rapidHoldAction == null || rapidHoldAction == PhotoAction.MARK_DELETE),
-                containerColor = if (liquidGlassEnabled) deleteBg.copy(alpha = 0.88f) else deleteBg,
-                contentColor = deleteFg,
-                shape = actionShape,
-                border = actionGlassBorder,
-                onTap = { runDeleteEffectThenAction() },
-                onHoldStart = {
-                    if (deletingUri == null && deferringUri == null) {
-                        rapidHoldAction = PhotoAction.MARK_DELETE
-                    }
-                },
-                onHoldEnd = {
-                    if (rapidHoldAction == PhotoAction.MARK_DELETE) {
-                        rapidHoldAction = null
-                    }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-            )
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // 底部柔和进度条与计数
+        // 底部柔和进度条与计数（最后一页确认页满格显示「确认」）
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -3161,16 +3908,514 @@ fun PhotoViewerContent(
                 )
             }
             AnimatedContent(
-                targetState = safeIndex to totalCount,
+                targetState = Triple(isConfirmPage, safePhotoIndex, totalCount),
                 transitionSpec = {
                     fadeIn(tween(160)) togetherWith fadeOut(tween(120))
                 },
                 label = "progressLabel"
-            ) { (idx, total) ->
+            ) { (onConfirm, idx, total) ->
                 Text(
-                    text = stringResource(R.string.float_progress, idx + 1, total),
+                    text = if (onConfirm) {
+                        stringResource(R.string.float_progress_confirm)
+                    } else {
+                        stringResource(R.string.float_progress, idx + 1, total)
+                    },
                     style = MaterialTheme.typography.labelSmall,
+                    color = if (onConfirm) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = if (onConfirm) FontWeight.SemiBold else FontWeight.Normal
+                )
+            }
+        }
+    }
+
+        // 按住延迟处理按钮呼出的左半圆轮盘浮层（置于未裁剪根 Box 最上层，避免被照片圆角裁剪）
+        DeferLeftSemicircleWheelOverlay(
+            visible = !isConfirmPage && deferWheelActive && deferBtnCenterInRoot != Offset.Zero,
+            anchorInParent = deferBtnCenterInRoot - viewerRootInWindow,
+            hoveredOption = hoveredDeferOption,
+            liquidGlassEnabled = liquidGlassEnabled,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
+private fun EmbeddedPopupConfirmPage(
+    photos: List<PhotoSelection>,
+    pendingMoves: List<PendingMove>,
+    pendingDeletes: List<PhotoSelection>,
+    deselectedUris: Set<String>,
+    isProcessing: Boolean,
+    pageOffsetProvider: () -> Float,
+    onToggleUri: (String) -> Unit
+) {
+    val hasMoves = pendingMoves.isNotEmpty()
+    val hasDeletes = pendingDeletes.isNotEmpty()
+    val selectedMoveCount = remember(pendingMoves, deselectedUris) {
+        pendingMoves.count { it.uri !in deselectedUris }
+    }
+    val selectedDeleteCount = remember(pendingDeletes, deselectedUris) {
+        pendingDeletes.count { it.photoInfo.uri !in deselectedUris }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val signedOffset = pageOffsetProvider()
+                val absOffset = abs(signedOffset).coerceIn(0f, 1f)
+                val baseScale = 1f - absOffset * 0.04f
+                transformOrigin = TransformOrigin(0.5f, 1.32f)
+                rotationZ = (signedOffset * 11.5f).coerceIn(-13f, 13f)
+                scaleX = baseScale
+                scaleY = baseScale
+                alpha = 1f - absOffset * 0.22f
+                clip = true
+                shape = RoundedCornerShape(16.dp)
+            }
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+    ) {
+        if (!hasMoves && !hasDeletes) {
+            val keepCount = remember(photos) { photos.count { it.action == PhotoAction.KEEP } }
+            val deferCount = remember(photos) { photos.count { it.action == PhotoAction.DEFER } }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = stringResource(R.string.float_confirm_no_changes_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = stringResource(
+                        R.string.float_confirm_no_changes_body,
+                        photos.size,
+                        keepCount,
+                        deferCount
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 19.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (hasMoves) {
+                    item(key = "embedded_section_moves") {
+                        EmbeddedConfirmSectionHeader(
+                            text = stringResource(R.string.confirm_section_move, selectedMoveCount),
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    items(pendingMoves, key = { "embedded_move_${it.uri}" }) { pendingMove ->
+                        PhotoMoveItem(
+                            pendingMove = pendingMove,
+                            isSelected = pendingMove.uri !in deselectedUris,
+                            enabled = !isProcessing,
+                            onToggle = { onToggleUri(pendingMove.uri) }
+                        )
+                    }
+                }
+
+                if (hasDeletes) {
+                    if (hasMoves) {
+                        item(key = "embedded_section_divider") {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            )
+                        }
+                    }
+                    item(key = "embedded_section_deletes") {
+                        EmbeddedConfirmSectionHeader(
+                            text = stringResource(R.string.confirm_section_delete, selectedDeleteCount),
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                    items(pendingDeletes, key = { "embedded_delete_${it.photoInfo.uri}" }) { sel ->
+                        val uri = sel.photoInfo.uri
+                        PhotoDeleteItem(
+                            uri = uri,
+                            isSelected = uri !in deselectedUris,
+                            enabled = !isProcessing,
+                            displayName = sel.photoInfo.displayName,
+                            sourceAlbum = sel.photoInfo.albumName,
+                            onToggle = { onToggleUri(uri) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmbeddedConfirmSectionHeader(
+    text: String,
+    containerColor: Color,
+    contentColor: Color
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = containerColor
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = contentColor,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@StringRes
+internal fun deferWheelOptionLabelRes(option: DeferOption): Int = when (option) {
+    DeferOption.ROUNDS_3 -> R.string.defer_opt_r3
+    DeferOption.DAYS_1 -> R.string.defer_opt_d1
+    DeferOption.DAYS_3 -> R.string.defer_opt_d3
+}
+
+/**
+ * 左半圆延迟轮盘扇区命中计算（以延迟处理按钮中心为原点，+x 向右，+y 向下）：
+ * - 圆心死区 `dist < innerRadiusPx` 或过远 `dist > maxRadiusPx` 返回 null（松手取消）；
+ * - 上扇区（12 点至 10 点方向，atan2 ∈ [-150°, -78°]）：[DeferOption.ROUNDS_3]（3 轮）；
+ * - 中扇区（10 点至 8 点正左方向，atan2 < -150° 或 > +150°）：[DeferOption.DAYS_1]（1 天）；
+ * - 下扇区（8 点至 6 点方向，atan2 ∈ [+78°, +150°]）：[DeferOption.DAYS_3]（3 天）；
+ * - 右侧半平面返回 null（松手取消）。
+ */
+internal fun resolveLeftSemicircleDeferOption(
+    dx: Float,
+    dy: Float,
+    innerRadiusPx: Float,
+    maxRadiusPx: Float
+): DeferOption? {
+    val dist = hypot(dx, dy)
+    if (dist < innerRadiusPx || dist > maxRadiusPx) return null
+    val angleDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    return when {
+        angleDeg in -150f..-78f -> DeferOption.ROUNDS_3
+        angleDeg < -150f || angleDeg > 150f -> DeferOption.DAYS_1
+        angleDeg in 78f..150f -> DeferOption.DAYS_3
+        else -> null
+    }
+}
+
+@Composable
+private fun DeferLeftSemicircleWheelOverlay(
+    visible: Boolean,
+    anchorInParent: Offset,
+    hoveredOption: DeferOption?,
+    liquidGlassEnabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val openProgress by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (visible) {
+            spring(
+                dampingRatio = 0.78f,
+                stiffness = Spring.StiffnessMedium
+            )
+        } else {
+            tween(durationMillis = 120, easing = FastOutSlowInEasing)
+        },
+        label = "deferWheelOpen"
+    )
+    if (openProgress <= 0.01f) return
+
+    val isDark = isSystemInDarkTheme()
+    val density = LocalDensity.current
+    val primary = MaterialTheme.colorScheme.primary
+    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val baseSectorColor = if (isDark) {
+        Color(0xFF1E2026).copy(alpha = if (liquidGlassEnabled) 0.80f else 0.94f)
+    } else {
+        Color(0xFFFCFCFE).copy(alpha = if (liquidGlassEnabled) 0.84f else 0.96f)
+    }
+    val rimColor = if (liquidGlassEnabled) {
+        Color.White.copy(alpha = if (isDark) 0.36f else 0.86f)
+    } else if (isDark) {
+        Color.White.copy(alpha = 0.22f)
+    } else {
+        primary.copy(alpha = 0.24f)
+    }
+
+    // 三个左半圆扇区：上(3轮: 210°..270°)、中(1天: 150°..210°)、下(3天: 90°..150°)
+    val sectors = remember {
+        listOf(
+            Triple(DeferOption.ROUNDS_3, 211.6f, 56.8f),
+            Triple(DeferOption.DAYS_1, 151.6f, 56.8f),
+            Triple(DeferOption.DAYS_3, 91.6f, 56.8f)
+        )
+    }
+    val r3Expand by animateFloatAsState(
+        targetValue = if (hoveredOption == DeferOption.ROUNDS_3) 1f else 0f,
+        animationSpec = tween(110),
+        label = "r3Expand"
+    )
+    val d1Expand by animateFloatAsState(
+        targetValue = if (hoveredOption == DeferOption.DAYS_1) 1f else 0f,
+        animationSpec = tween(110),
+        label = "d1Expand"
+    )
+    val d3Expand by animateFloatAsState(
+        targetValue = if (hoveredOption == DeferOption.DAYS_3) 1f else 0f,
+        animationSpec = tween(110),
+        label = "d3Expand"
+    )
+
+    val innerRadiusPx = with(density) { 30.dp.toPx() }
+    val baseOuterRadiusPx = with(density) { 104.dp.toPx() }
+    val hoverBoostPx = with(density) { 8.dp.toPx() }
+    val centerHubRadiusPx = with(density) { 21.dp.toPx() }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.16f * openProgress))
+    ) {
+        val maxWidthPx = constraints.maxWidth.toFloat()
+        val wheelScale = 0.72f + 0.28f * openProgress
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = openProgress }
+        ) {
+            val c = anchorInParent
+            // 柔和背光晕，提升在复杂照片背景上的层次感
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.Black.copy(alpha = if (isDark) 0.34f else 0.20f),
+                        Color.Transparent
+                    ),
+                    center = c,
+                    radius = (baseOuterRadiusPx + hoverBoostPx + 20.dp.toPx()) * wheelScale
+                ),
+                radius = (baseOuterRadiusPx + hoverBoostPx + 20.dp.toPx()) * wheelScale,
+                center = c
+            )
+
+            sectors.forEach { (option, startDeg, sweepDeg) ->
+                val expand = when (option) {
+                    DeferOption.ROUNDS_3 -> r3Expand
+                    DeferOption.DAYS_1 -> d1Expand
+                    DeferOption.DAYS_3 -> d3Expand
+                }
+                val isSelected = hoveredOption == option
+                val rIn = innerRadiusPx * wheelScale
+                val rOut = (baseOuterRadiusPx + hoverBoostPx * expand) * wheelScale
+                val outerRect = Rect(c.x - rOut, c.y - rOut, c.x + rOut, c.y + rOut)
+                val innerRect = Rect(c.x - rIn, c.y - rIn, c.x + rIn, c.y + rIn)
+
+                val path = Path().apply {
+                    arcTo(outerRect, startDeg, sweepDeg, forceMoveTo = true)
+                    arcTo(innerRect, startDeg + sweepDeg, -sweepDeg, forceMoveTo = false)
+                    close()
+                }
+                val fill = if (isSelected) {
+                    lerp(primaryContainer, primary, 0.85f)
+                } else {
+                    baseSectorColor
+                }
+                drawPath(path = path, color = fill)
+                drawPath(
+                    path = path,
+                    color = if (isSelected) Color.White.copy(alpha = 0.82f) else rimColor,
+                    style = Stroke(width = if (isSelected) 1.5.dp.toPx() else 0.9.dp.toPx())
+                )
+            }
+
+            // 圆心取消/锚点圆环
+            drawCircle(
+                color = if (hoveredOption == null) {
+                    baseSectorColor
+                } else {
+                    primaryContainer
+                },
+                radius = centerHubRadiusPx * wheelScale,
+                center = c
+            )
+            drawCircle(
+                color = if (hoveredOption != null) primary else rimColor,
+                radius = centerHubRadiusPx * wheelScale,
+                center = c,
+                style = Stroke(width = 1.2.dp.toPx())
+            )
+        }
+
+        // 各扇区文字标签（精准锚定在每个扇区几何中心）
+        sectors.forEach { (option, startDeg, sweepDeg) ->
+            val expand = when (option) {
+                DeferOption.ROUNDS_3 -> r3Expand
+                DeferOption.DAYS_1 -> d1Expand
+                DeferOption.DAYS_3 -> d3Expand
+            }
+            val isSelected = hoveredOption == option
+            val midDeg = startDeg + sweepDeg / 2f
+            val midRad = Math.toRadians(midDeg.toDouble())
+            val midR = ((innerRadiusPx + baseOuterRadiusPx + hoverBoostPx * expand) * 0.50f) * wheelScale
+            val labelCenterX = anchorInParent.x + (cos(midRad) * midR).toFloat()
+            val labelCenterY = anchorInParent.y + (sin(midRad) * midR).toFloat()
+            val boxW = 46.dp
+            val boxH = 26.dp
+            val boxWPx = with(density) { boxW.toPx() }
+            val boxHPx = with(density) { boxH.toPx() }
+
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (labelCenterX - boxWPx / 2f).roundToInt(),
+                            (labelCenterY - boxHPx / 2f).roundToInt()
+                        )
+                    }
+                    .size(width = boxW, height = boxH)
+                    .graphicsLayer {
+                        alpha = openProgress
+                        val sc = wheelScale * (1f + 0.08f * expand)
+                        scaleX = sc
+                        scaleY = sc
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(deferWheelOptionLabelRes(option)),
+                    fontSize = if (isSelected) 13.5.sp else 12.5.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (isSelected) onPrimary else onSurface,
+                    maxLines = 1
+                )
+            }
+        }
+
+        // 圆心状态图标：未选中扇区时显示叉号（提示回圆心松手即取消），选中时显示倒流图标
+        val hubSize = 42.dp
+        val hubSizePx = with(density) { hubSize.toPx() }
+        Box(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        (anchorInParent.x - hubSizePx / 2f).roundToInt(),
+                        (anchorInParent.y - hubSizePx / 2f).roundToInt()
+                    )
+                }
+                .size(hubSize)
+                .graphicsLayer {
+                    alpha = openProgress
+                    scaleX = wheelScale
+                    scaleY = wheelScale
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            if (hoveredOption == null) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = null,
+                    tint = onSurface.copy(alpha = 0.78f),
+                    modifier = Modifier.size(18.dp)
+                )
+            } else {
+                Icon(
+                    painter = painterResource(R.drawable.ic_defer_rewind),
+                    contentDescription = null,
+                    tint = onPrimaryContainer,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+
+        // 轮盘左上方悬浮提示胶囊
+        val pillTopPx = (anchorInParent.y - baseOuterRadiusPx - with(density) { 44.dp.toPx() })
+            .coerceAtLeast(with(density) { 8.dp.toPx() })
+        val pillRightMarginPx = with(density) { 12.dp.toPx() }
+        val pillMaxWidthDp = 188.dp
+        val pillWidthPx = with(density) { pillMaxWidthDp.toPx() }
+        val pillLeftPx = (anchorInParent.x - pillWidthPx * 0.75f)
+            .coerceIn(with(density) { 12.dp.toPx() }, (maxWidthPx - pillWidthPx - pillRightMarginPx).coerceAtLeast(0f))
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(pillLeftPx.roundToInt(), pillTopPx.roundToInt()) }
+                .width(pillMaxWidthDp)
+                .graphicsLayer {
+                    alpha = openProgress
+                    scaleX = 0.92f + 0.08f * openProgress
+                    scaleY = 0.92f + 0.08f * openProgress
+                },
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (hoveredOption != null) {
+                    primaryContainer.copy(alpha = 0.96f)
+                } else {
+                    baseSectorColor
+                },
+                border = BorderStroke(
+                    0.8.dp,
+                    if (hoveredOption != null) primary.copy(alpha = 0.6f) else rimColor
+                ),
+                shadowElevation = 4.dp
+            ) {
+                Text(
+                    text = if (hoveredOption != null) {
+                        stringResource(
+                            R.string.float_defer_wheel_release,
+                            stringResource(deferWheelOptionLabelRes(hoveredOption))
+                        )
+                    } else {
+                        stringResource(R.string.float_defer_wheel_hint)
+                    },
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (hoveredOption != null) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (hoveredOption != null) onPrimaryContainer else onSurface.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -3333,6 +4578,24 @@ private fun RapidHoldActionButton(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (ThemeState.liquidGlassEnabled) {
+                        Modifier.drawBehind {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.24f),
+                                        Color.Transparent
+                                    ),
+                                    startY = 0f,
+                                    endY = size.height * 0.52f
+                                )
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(horizontal = 4.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {

@@ -48,8 +48,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -68,6 +71,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.changakira.daylit.R
+import com.changakira.daylit.ui.theme.ThemeState
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -156,6 +160,7 @@ fun DetentDial(
     val trackColor = primary.copy(alpha = 0.15f)
     val dotColor = primary.copy(alpha = 0.35f)
     val onSurface = MaterialTheme.colorScheme.onSurface
+    val glassEnabled = ThemeState.liquidGlassEnabled
 
     val targetAngle = angleFor(index, presets.size)
     val animatedAngle by animateFloatAsState(
@@ -305,11 +310,42 @@ fun DetentDial(
                         )
                     }
 
-                    drawCircle(
-                        color = primary,
-                        radius = thumbPx * (1f + 0.12f * haloProgress),
-                        center = thumbCenter
-                    )
+                    val activeThumbRadius = thumbPx * (1f + 0.14f * haloProgress)
+                    if (glassEnabled) {
+                        // 液态玻璃晶球旋钮滑块：微底影 + 珠光折射渐变核 + 顶部高光弧 + 菲涅尔细边
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.18f),
+                            radius = activeThumbRadius,
+                            center = Offset(thumbCenter.x, thumbCenter.y + 1.2.dp.toPx())
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    lerp(Color.White, primary, 0.28f),
+                                    lerp(Color.White, primary, 0.76f)
+                                ),
+                                center = Offset(
+                                    thumbCenter.x - activeThumbRadius * 0.32f,
+                                    thumbCenter.y - activeThumbRadius * 0.34f
+                                ),
+                                radius = activeThumbRadius * 1.35f
+                            ),
+                            radius = activeThumbRadius,
+                            center = thumbCenter
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.90f),
+                            radius = activeThumbRadius,
+                            center = thumbCenter,
+                            style = Stroke(width = 1.1.dp.toPx())
+                        )
+                    } else {
+                        drawCircle(
+                            color = primary,
+                            radius = activeThumbRadius,
+                            center = thumbCenter
+                        )
+                    }
                 }
 
                 // 档位数字：既是刻度标签，也是可点击的选择项
