@@ -4,7 +4,7 @@
   <p>利用碎片化时间，让相册里几张吃灰的照片<b>见光</b>一次，决定保留、移动或删除。<br/>
   <p>
     <img alt="platform" src="https://img.shields.io/badge/Android-7.0%2B-green"/>
-    <img alt="release" src="https://img.shields.io/badge/release-v3.4-blue"/>
+    <img alt="release" src="https://img.shields.io/badge/release-v3.5-blue"/>
     <img alt="lang" src="https://img.shields.io/badge/Kotlin-2.0.21-orange"/>
     <img alt="offline" src="https://img.shields.io/badge/联网-不需要-informational"/>
     <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/License-MIT-brightgreen"/></a>
