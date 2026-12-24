@@ -1808,29 +1808,37 @@ class PhotoRepository(private val context: Context) {
         }
         fun checkPartition(collectionUri: Uri, idMap: Map<Long, List<String>>) {
             if (idMap.isEmpty()) return
-            val ids = idMap.keys.toList()
-            val selection = "${MediaStore.MediaColumns._ID} IN (${ids.joinToString(",") { "?" }})"
             val stillPresent = mutableSetOf<Long>()
-            runCatching {
-                context.contentResolver.query(
-                    collectionUri,
-                    cols,
-                    selection,
-                    ids.map { it.toString() }.toTypedArray(),
-                    null
-                )?.use { cursor ->
-                    val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
-                    val trashIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
-                    } else -1
-                    while (cursor.moveToNext()) {
-                        val isTrashed = trashIdx >= 0 && cursor.getInt(trashIdx) == 1
-                        if (!isTrashed && idIdx >= 0) {
-                            stillPresent.add(cursor.getLong(idIdx))
+            var queryFailed = false
+            for (batchIds in idMap.keys.toList().chunked(200)) {
+                val selection = "${MediaStore.MediaColumns._ID} IN (${batchIds.joinToString(",") { "?" }})"
+                val ok = runCatching {
+                    context.contentResolver.query(
+                        collectionUri,
+                        cols,
+                        selection,
+                        batchIds.map { it.toString() }.toTypedArray(),
+                        null
+                    )?.use { cursor ->
+                        val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                        val trashIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                        } else -1
+                        while (cursor.moveToNext()) {
+                            val isTrashed = trashIdx >= 0 && cursor.getInt(trashIdx) == 1
+                            if (!isTrashed && idIdx >= 0) {
+                                stillPresent.add(cursor.getLong(idIdx))
+                            }
                         }
                     }
+                }.isSuccess
+                if (!ok) {
+                    queryFailed = true
+                    Log.w(TAG, "filterGoneUris 批次查询失败，跳过该批次以避免误判已删除")
+                    stillPresent.addAll(batchIds)
                 }
             }
+            if (queryFailed && stillPresent.size == idMap.size) return
             for ((id, list) in idMap) {
                 if (id !in stillPresent) gone.addAll(list)
             }

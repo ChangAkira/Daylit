@@ -99,6 +99,8 @@ import com.changakira.daylit.util.NotificationHelper
 import com.changakira.daylit.util.PermissionHelper
 import com.changakira.daylit.util.PhotoLocator
 import kotlinx.coroutines.launch
+import android.util.Log
+import kotlinx.coroutines.delay
 
 class DuplicatePhotosActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -142,6 +144,7 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
     var isDeleting by remember { mutableStateOf(false) }
     var showConfirmDialog by remember { mutableStateOf(false) }
     var pendingSystemDeleteUris by remember { mutableStateOf<List<String>>(emptyList()) }
+    var queuedSystemDeleteUris by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val photoByUri = remember(groups) {
         groups.flatMap { it.photos }.associateBy { it.uri }
@@ -179,7 +182,8 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                 )
             }
         }
-        selectedUris = selectedUris - deletedSet
+        val remainingUris = groups.flatMap { g -> g.photos.map { it.uri } }.toSet()
+        selectedUris = (selectedUris - deletedSet).intersect(remainingUris)
         Toast.makeText(
             context,
             context.getString(R.string.dup_deleted_toast, uris.size),
@@ -187,23 +191,97 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
         ).show()
     }
 
+    val maxDeleteRequestBatch = 80
+    var launchSystemDeleteBatch: (List<String>) -> Unit = {}
+
     val deleteLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         val candidates = pendingSystemDeleteUris
         pendingSystemDeleteUris = emptyList()
+        val remainingQueue = queuedSystemDeleteUris
+        queuedSystemDeleteUris = emptyList()
+
         if (result.resultCode == Activity.RESULT_OK && candidates.isNotEmpty()) {
             scope.launch {
-                isDeleting = true
                 try {
-                    val actuallyGone = photoRepository.filterGoneUris(candidates).toList()
-                    finalizeDeletedUris(actuallyGone)
-                } finally {
+                    var goneUris = photoRepository.filterGoneUris(candidates)
+                    // 兼容部分 ROM（如 MagicOS）在用户授权后仍需应用侧补调 delete() 才会真正移除记录
+                    if (goneUris.size < candidates.size) {
+                        for (u in candidates) {
+                            if (u !in goneUris) {
+                                photoRepository.deletePhoto(u)
+                            }
+                        }
+                        delay(80L)
+                        goneUris = photoRepository.filterGoneUris(candidates)
+                    }
+                    if (goneUris.isNotEmpty()) {
+                        finalizeDeletedUris(goneUris.toList())
+                    } else {
+                        Log.w("DuplicatePhotos", "系统删除确认后仍未检测到文件消失，候选数=${candidates.size}")
+                        Toast.makeText(context, R.string.dup_delete_failed, Toast.LENGTH_SHORT).show()
+                    }
+                    if (remainingQueue.isNotEmpty()) {
+                        launchSystemDeleteBatch(remainingQueue)
+                    } else {
+                        isDeleting = false
+                    }
+                } catch (e: Exception) {
+                    Log.e("DuplicatePhotos", "系统删除回调收尾失败", e)
                     isDeleting = false
+                    Toast.makeText(context, R.string.dup_delete_failed, Toast.LENGTH_SHORT).show()
                 }
             }
         } else {
             isDeleting = false
+        }
+    }
+
+    launchSystemDeleteBatch = { allCandidates ->
+        if (allCandidates.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            isDeleting = false
+        } else {
+            val batch = allCandidates.take(maxDeleteRequestBatch)
+            val rest = if (allCandidates.size > maxDeleteRequestBatch) {
+                allCandidates.drop(maxDeleteRequestBatch)
+            } else {
+                emptyList()
+            }
+            runCatching {
+                val parsedUris = batch.map { Uri.parse(it) }
+                val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, parsedUris)
+                pendingSystemDeleteUris = batch
+                queuedSystemDeleteUris = rest
+                deleteLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+            }.onFailure { err ->
+                Log.e("DuplicatePhotos", "createDeleteRequest 失败 (batch=${batch.size})", err)
+                pendingSystemDeleteUris = emptyList()
+                queuedSystemDeleteUris = emptyList()
+                // 若因单条失效 URI 或 ROM 限制导致系统批量删除窗创建失败，回退逐张尝试删除
+                scope.launch {
+                    try {
+                        val fallbackSucceeded = mutableSetOf<String>()
+                        for (uri in batch) {
+                            if (photoRepository.deletePhoto(uri)) {
+                                fallbackSucceeded.add(uri)
+                            }
+                        }
+                        fallbackSucceeded.addAll(photoRepository.filterGoneUris(batch))
+                        if (fallbackSucceeded.size < batch.size) {
+                            delay(150L)
+                            fallbackSucceeded.addAll(photoRepository.filterGoneUris(batch))
+                        }
+                        if (fallbackSucceeded.isNotEmpty()) {
+                            finalizeDeletedUris(fallbackSucceeded.toList())
+                        } else {
+                            Toast.makeText(context, R.string.dup_delete_failed, Toast.LENGTH_SHORT).show()
+                        }
+                    } finally {
+                        isDeleting = false
+                    }
+                }
+            }
         }
     }
 
@@ -219,33 +297,57 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
         }
 
         isDeleting = true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !PermissionHelper.canDeleteWithoutConfirm(context)) {
-            runCatching {
-                val parsedUris = unlocked.map { Uri.parse(it) }
-                val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, parsedUris)
-                pendingSystemDeleteUris = unlocked
-                deleteLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
-            }.onFailure {
+        scope.launch {
+            try {
+                // 先剔除已在外部被删除/移走的过期 URI，防止污染系统批量删除请求
+                val alreadyGone = photoRepository.filterGoneUris(unlocked)
+                if (alreadyGone.isNotEmpty()) {
+                    finalizeDeletedUris(alreadyGone.toList())
+                }
+                val liveUris = unlocked.filterNot { it in alreadyGone }
+                if (liveUris.isEmpty()) {
+                    isDeleting = false
+                    return@launch
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !PermissionHelper.canDeleteWithoutConfirm(context)) {
+                    launchSystemDeleteBatch(liveUris)
+                    return@launch
+                }
+
+                val succeeded = mutableSetOf<String>()
+                for (uri in liveUris) {
+                    if (photoRepository.deletePhoto(uri)) {
+                        succeeded.add(uri)
+                    }
+                }
+                // 与 MediaStore 二次核对：兼容部分 ROM（如 MagicOS）返回 0/异常但实际上已异步删除文件的情况
+                succeeded.addAll(photoRepository.filterGoneUris(liveUris))
+                if (succeeded.size < liveUris.size) {
+                    delay(150L)
+                    succeeded.addAll(photoRepository.filterGoneUris(liveUris))
+                }
+                if (succeeded.isNotEmpty()) {
+                    finalizeDeletedUris(succeeded.toList())
+                }
+                val stillRemaining = liveUris.filterNot { it in succeeded }
+                if (stillRemaining.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    // 即使已授所有文件访问权限，部分 ROM（如 MagicOS）仍可能拦截直接删除，自动回退系统删除确认窗
+                    Log.w(
+                        "DuplicatePhotos",
+                        "直接删除仍有 ${stillRemaining.size}/${liveUris.size} 张未成功，回退系统 createDeleteRequest"
+                    )
+                    launchSystemDeleteBatch(stillRemaining)
+                    return@launch
+                }
+                if (succeeded.isEmpty()) {
+                    Toast.makeText(context, R.string.dup_delete_failed, Toast.LENGTH_SHORT).show()
+                }
+                isDeleting = false
+            } catch (e: Exception) {
+                Log.e("DuplicatePhotos", "批量删除异常", e)
                 isDeleting = false
                 Toast.makeText(context, R.string.dup_delete_failed, Toast.LENGTH_SHORT).show()
-            }
-        } else {
-            scope.launch {
-                try {
-                    val succeeded = mutableListOf<String>()
-                    for (uri in unlocked) {
-                        if (photoRepository.deletePhoto(uri)) {
-                            succeeded.add(uri)
-                        }
-                    }
-                    if (succeeded.isNotEmpty()) {
-                        finalizeDeletedUris(succeeded)
-                    } else {
-                        Toast.makeText(context, R.string.dup_delete_failed, Toast.LENGTH_SHORT).show()
-                    }
-                } finally {
-                    isDeleting = false
-                }
             }
         }
     }
@@ -379,7 +481,10 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                                     }
                                 },
                                 enabled = selectedUris.isNotEmpty() && !isDeleting && !isScanning,
-                                variant = LiquidGlassButtonVariant.DANGER
+                                variant = LiquidGlassButtonVariant.DANGER,
+                                cornerRadius = 12.dp,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                modifier = Modifier.height(44.dp)
                             ) {
                                 if (isDeleting) {
                                     CircularProgressIndicator(
@@ -394,7 +499,11 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.dup_delete_selected))
+                                Text(
+                                    text = stringResource(R.string.dup_delete_selected),
+                                    maxLines = 1,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
