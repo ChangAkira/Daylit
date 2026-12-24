@@ -5022,8 +5022,7 @@ private fun GalleryAlbumListLayer(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun TagFilteredPhotoGridTile(
     photo: PhotoInfo,
@@ -5071,6 +5070,7 @@ private fun TagFilteredPhotoGridTile(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NotedMediaSearchCard(
     hit: NotedMediaHit,
