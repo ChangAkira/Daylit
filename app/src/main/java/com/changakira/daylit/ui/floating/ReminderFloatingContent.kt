@@ -244,7 +244,7 @@ fun ReminderFloatingContent(
                         }
                     }
             ) {
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = sheetVisible,
                     modifier = Modifier.fillMaxSize(),
                     enter = slideInVertically(
