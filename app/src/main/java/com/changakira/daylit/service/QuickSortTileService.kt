@@ -16,7 +16,7 @@ import com.changakira.daylit.ui.trigger.TriggerSessionActivity
 import com.changakira.daylit.util.PermissionHelper
 
 /**
- * 下拉控制中心快捷磁贴：点按立刻收起控制中心并唤起一轮整理弹窗（跳过免打扰限制）。
+ * 下拉控制中心快捷磁贴：点按立刻收起控制中心并唤起一轮整理弹窗（同样受免打扰限制）。
  *
  * 采用 Android 标准 ACTIVE_TILE 主动模式：
  * 1. 不在每次下拉/收起控制中心时反复 bind/unbind，规避荣耀 MagicOS 被动监听重连竞争导致的 5 秒超时；

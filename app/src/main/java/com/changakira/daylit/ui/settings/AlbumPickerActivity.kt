@@ -139,13 +139,21 @@ fun AlbumPickerScreen(
     val flaggedAlbums by preferencesRepository.flaggedAlbums.collectAsState(initial = emptySet())
     val incrementalFlaggedAlbums by preferencesRepository.incrementalFlaggedAlbums.collectAsState(initial = emptySet())
 
-    suspend fun refreshAlbumsAndSync(forceMediaSync: Boolean) {
+    suspend fun refreshAlbumsAndSync(forceMediaSync: Boolean, forceRefresh: Boolean = false) {
         try {
-            val latestAlbums = withContext(Dispatchers.IO) { photoRepository.getAllAlbumNames() }
+            if (forceRefresh) {
+                PhotoRepository.invalidateAlbumCache()
+            }
+            val latestAlbums = withContext(Dispatchers.IO) {
+                photoRepository.getAllAlbumNames(forceRefresh = forceRefresh)
+            }
             allAlbums = latestAlbums
             if (!isIncrementalMode && forceMediaSync) {
                 withContext(Dispatchers.IO) {
-                    val cleanedEnabled = photoRepository.syncStoredAlbums(preferencesRepository)
+                    val cleanedEnabled = photoRepository.syncStoredAlbums(
+                        preferencesRepository,
+                        forceRefresh = forceRefresh
+                    )
                     SessionStore.syncWithMediaStore(context, cleanedEnabled)
                 }
             }
@@ -155,14 +163,14 @@ fun AlbumPickerScreen(
     }
 
     LaunchedEffect(Unit) {
-        refreshAlbumsAndSync(forceMediaSync = SessionPreloader.mediaDirty)
+        refreshAlbumsAndSync(forceMediaSync = true, forceRefresh = true)
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val lifecycleObserver = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && allAlbums.isNotEmpty() && SessionPreloader.mediaDirty) {
-                scope.launch { refreshAlbumsAndSync(forceMediaSync = true) }
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { refreshAlbumsAndSync(forceMediaSync = true, forceRefresh = true) }
             }
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
@@ -170,16 +178,22 @@ fun AlbumPickerScreen(
         var debounceJob: Job? = null
         val contentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
+                SessionPreloader.markMediaDirty()
                 debounceJob?.cancel()
                 debounceJob = scope.launch {
-                    delay(350L)
-                    refreshAlbumsAndSync(forceMediaSync = true)
+                    delay(300L)
+                    refreshAlbumsAndSync(forceMediaSync = true, forceRefresh = true)
                 }
             }
         }
         runCatching {
             context.contentResolver.registerContentObserver(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                contentObserver
+            )
+            context.contentResolver.registerContentObserver(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 true,
                 contentObserver
             )

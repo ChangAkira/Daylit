@@ -58,14 +58,14 @@ fun PaletteCard(
     val isDark = isSystemInDarkTheme()
     val glassEnabled = ThemeState.liquidGlassEnabled
     val backdrop = LocalLiquidGlassBackdrop.current
-    val useLiveGlass = glassEnabled && backdrop != null
+    val hasBackdrop = backdrop != null
     val shape = RoundedCornerShape(16.dp)
     val border = LiquidGlass.rimBorder(
         primary = MaterialTheme.colorScheme.primary,
         outlineVariant = MaterialTheme.colorScheme.outlineVariant,
         isDark = isDark,
         enabled = glassEnabled,
-        width = if (glassEnabled) 0.9.dp else 0.5.dp
+        width = if (glassEnabled) 0.9.dp else 0.6.dp
     )
     val glassTint = LiquidGlass.cardContainerColor(
         surface = MaterialTheme.colorScheme.surface,
@@ -74,14 +74,14 @@ fun PaletteCard(
         enabled = glassEnabled
     )
     val colors = CardDefaults.cardColors(
-        containerColor = if (useLiveGlass) Color.Transparent else glassTint,
+        containerColor = if (hasBackdrop) Color.Transparent else glassTint,
         contentColor = MaterialTheme.colorScheme.onSurface
     )
     val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     val cardModifier = modifier
         .clip(shape)
         .then(
-            if (useLiveGlass) {
+            if (hasBackdrop) {
                 Modifier.liquidGlassSurface(
                     backdrop = backdrop,
                     shape = shape,
@@ -91,7 +91,8 @@ fun PaletteCard(
                     cornerRadius = 16.dp,
                     blurRadius = 18.dp,
                     refraction = 9.5.dp,
-                    dispersion = 1.25.dp
+                    dispersion = 1.25.dp,
+                    gaussianBlurOnly = !glassEnabled
                 )
             } else {
                 Modifier

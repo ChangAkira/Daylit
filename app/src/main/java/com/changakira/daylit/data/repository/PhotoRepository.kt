@@ -77,6 +77,44 @@ class PhotoRepository(private val context: Context) {
         @Volatile
         private var cachedAlbumNamesAtMs: Long = 0L
 
+        private val GENERIC_STORAGE_ROOTS = setOf(
+            "0", "emulated", "storage", "sdcard", "external_primary"
+        )
+
+        fun invalidateAlbumCache() {
+            cachedAlbumNamesSnapshot = null
+            cachedAlbumNamesMediaVersion = -1L
+            cachedAlbumNamesAtMs = 0L
+        }
+
+        /**
+         * 统一解析相册显示名称：
+         * 部分 OEM 机型（如 MagicOS / MIUI / ColorOS）在外部相册或文件管理器重命名文件夹后，
+         * MediaStore 的 RELATIVE_PATH / DATA 会立即更新为新目录名，但 BUCKET_DISPLAY_NAME 往往滞后不刷新。
+         * 优先取 RELATIVE_PATH / DATA 的真实末级目录名，回退至 BUCKET_DISPLAY_NAME，确保应用内文本实时同步。
+         */
+        fun resolveEffectiveAlbumName(
+            bucketDisplayName: String?,
+            relativePath: String?,
+            dataPath: String?,
+            fallback: String
+        ): String {
+            val relLeaf = relativePath
+                ?.let { normalizeRelativePath(it).trimEnd('/').substringAfterLast('/').trim() }
+                ?.takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in GENERIC_STORAGE_ROOTS }
+            if (relLeaf != null) return relLeaf
+
+            val dataLeaf = dataPath
+                ?.replace('\\', '/')
+                ?.substringBeforeLast('/', missingDelimiterValue = "")
+                ?.substringAfterLast('/')
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in GENERIC_STORAGE_ROOTS }
+            if (dataLeaf != null) return dataLeaf
+
+            return bucketDisplayName?.trim()?.takeIf { it.isNotBlank() } ?: fallback
+        }
+
         fun sanitizeAlbumName(raw: String): String? {
             val trimmed = raw.trim()
             if (trimmed.isEmpty() || trimmed.length > MAX_ALBUM_NAME_LENGTH) return null
@@ -88,6 +126,8 @@ class PhotoRepository(private val context: Context) {
         const val LIKE_ALBUM_BUCKET_ID: Long = -1001L
         const val LIKE_ALBUM_RELATIVE_PATH: String = "__daylit_like__/"
         const val LIKE_ALBUM_STABLE_KEY: String = "__daylit_like__"
+        const val TAG_ALBUM_BUCKET_ID: Long = -1002L
+        const val TAG_ALBUM_RELATIVE_PATH_PREFIX: String = "__daylit_tag__/"
 
         fun galleryAlbumStableKey(
             bucketId: Long,
@@ -95,6 +135,7 @@ class PhotoRepository(private val context: Context) {
             name: String
         ): String {
             if (bucketId == LIKE_ALBUM_BUCKET_ID) return LIKE_ALBUM_STABLE_KEY
+            if (bucketId == TAG_ALBUM_BUCKET_ID) return "tag:${name.trim().lowercase()}"
             val norm = normalizeRelativePath(relativePath).lowercase()
             return if (norm.isNotEmpty()) "p:$norm" else "n:${name.trim().lowercase()}"
         }
@@ -128,7 +169,7 @@ class PhotoRepository(private val context: Context) {
                         .thenByDescending { it.photoCount }
                         .thenBy { it.name.lowercase() }
                 )
-                AlbumSortOrder.COUNT_DESC -> normalAlbums.sortedWith(
+                AlbumSortOrder.COUNT_DESC, AlbumSortOrder.BY_TAG -> normalAlbums.sortedWith(
                     compareByDescending<GalleryAlbumSummary> { it.photoCount }
                         .thenByDescending { it.latestDateAdded }
                         .thenBy { it.name.lowercase() }
@@ -348,25 +389,45 @@ class PhotoRepository(private val context: Context) {
         }
     }
 
+    suspend fun getAllPhotos(): List<PhotoInfo> = withContext(Dispatchers.IO) {
+        queryPhotos(selection = null, selectionArgs = null)
+    }
+
     suspend fun getAllPhotosFromAlbums(albumNames: Set<String>): List<PhotoInfo> = withContext(Dispatchers.IO) {
-        val selection = if (albumNames.isNotEmpty()) {
-            "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} IN (${albumNames.joinToString(",") { "?" }})"
-        } else {
-            null
+        if (albumNames.isEmpty()) {
+            return@withContext queryPhotos(null, null)
         }
-        queryPhotos(selection, albumNames.toTypedArray())
+        val namesList = albumNames.toList()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val bucketPlaceholders = namesList.joinToString(",") { "?" }
+            val relClauses = namesList.joinToString(" OR ") {
+                "(${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?)"
+            }
+            val selection = "${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME} IN ($bucketPlaceholders) OR $relClauses"
+            val args = ArrayList<String>(namesList.size * 3).apply {
+                addAll(namesList)
+                for (name in namesList) {
+                    add("$name/")
+                    add("%/$name/")
+                }
+            }.toTypedArray()
+            queryPhotos(selection, args).filter { it.albumName in albumNames }
+        } else {
+            val selection = "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} IN (${namesList.joinToString(",") { "?" }})"
+            val direct = queryPhotos(selection, namesList.toTypedArray())
+            if (direct.isNotEmpty()) {
+                direct
+            } else {
+                queryPhotos(null, null).filter { it.albumName in albumNames }
+            }
+        }
     }
 
     suspend fun getNearbyPhotosSplit(
         currentPhoto: PhotoInfo,
         count: Int
     ): NearbyPhotosSplit = withContext(Dispatchers.IO) {
-        val (selection, selectionArgs) = if (currentPhoto.bucketId != 0L && currentPhoto.bucketId != -1L) {
-            "${MediaStore.Images.Media.BUCKET_ID} = ?" to arrayOf(currentPhoto.bucketId.toString())
-        } else {
-            "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} = ?" to arrayOf(currentPhoto.albumName)
-        }
-        val allPhotos = queryPhotos(selection, selectionArgs)
+        val allPhotos = getAlbumPhotos(currentPhoto.bucketId, currentPhoto.albumName)
         splitNearbyPhotos(allPhotos, currentPhoto.uri, count)
     }
 
@@ -408,7 +469,7 @@ class PhotoRepository(private val context: Context) {
     private fun queryPhotos(selection: String?, selectionArgs: Array<String>?): List<PhotoInfo> {
         val photos = mutableListOf<PhotoInfo>()
         val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
-        val imageProjection = arrayOf(
+        val baseCols = mutableListOf(
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.DATE_ADDED,
@@ -420,19 +481,14 @@ class PhotoRepository(private val context: Context) {
             MediaStore.MediaColumns.BUCKET_ID,
             MediaStore.MediaColumns.MIME_TYPE
         )
-        val videoProjection = arrayOf(
-            MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.DATE_ADDED,
-            MediaStore.MediaColumns.DATE_MODIFIED,
-            MediaStore.MediaColumns.SIZE,
-            MediaStore.MediaColumns.WIDTH,
-            MediaStore.MediaColumns.HEIGHT,
-            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
-            MediaStore.MediaColumns.BUCKET_ID,
-            MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.Video.Media.DURATION
-        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            baseCols.add(MediaStore.MediaColumns.RELATIVE_PATH)
+        }
+        @Suppress("DEPRECATION")
+        baseCols.add(MediaStore.MediaColumns.DATA)
+
+        val imageProjection = baseCols.toTypedArray()
+        val videoProjection = (baseCols + MediaStore.Video.Media.DURATION).toTypedArray()
 
         for ((collectionUri, isVideo) in activeMediaCollections()) {
             val cols = if (isVideo) videoProjection else imageProjection
@@ -454,15 +510,29 @@ class PhotoRepository(private val context: Context) {
                     val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
                     val bucketIdCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
                     val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                    val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    } else -1
+                    @Suppress("DEPRECATION")
+                    val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                     val durationCol = if (isVideo) cursor.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
 
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idCol)
                         val contentUri = ContentUris.withAppendedId(collectionUri, id)
+                        val rawBucketName = if (bucketCol >= 0) cursor.getString(bucketCol) else null
+                        val rawRelPath = if (relPathCol >= 0) cursor.getString(relPathCol) else null
+                        val rawDataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                        val resolvedAlbumName = resolveEffectiveAlbumName(
+                            bucketDisplayName = rawBucketName,
+                            relativePath = rawRelPath,
+                            dataPath = rawDataPath,
+                            fallback = unknownAlbum
+                        )
                         photos.add(
                             PhotoInfo(
                                 uri = contentUri.toString(),
-                                albumName = if (bucketCol >= 0) (cursor.getString(bucketCol) ?: unknownAlbum) else unknownAlbum,
+                                albumName = resolvedAlbumName,
                                 dateAdded = if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) * 1000L else 0L,
                                 dateModified = if (dateModifiedCol >= 0) cursor.getLong(dateModifiedCol) * 1000L else 0L,
                                 size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
@@ -485,35 +555,41 @@ class PhotoRepository(private val context: Context) {
         return photos
     }
 
-    suspend fun getAllAlbumNames(): List<String> = withContext(Dispatchers.IO) {
-        getAllAlbumNamesOrNull()?.toList()?.sorted() ?: emptyList()
+    suspend fun getAllAlbumNames(forceRefresh: Boolean = false): List<String> = withContext(Dispatchers.IO) {
+        getAllAlbumNamesOrNull(forceRefresh = forceRefresh)?.toList()?.sorted() ?: emptyList()
     }
 
     /**
      * 查询当前系统 MediaStore 中真实存在的相册名集合。
-     * 采用短时内存缓存 + Android 10+ SQL GROUP BY 聚合查询，将数万行全表游标遍历压缩为数十行聚合读取，
-     * 彻底消除进入设置页或弹出浮窗时的 IPC 阻塞抖动。
+     * 同时读取 RELATIVE_PATH / DATA 与 BUCKET_DISPLAY_NAME，确保外部重命名文件夹后能立即拿到新名称。
      */
-    suspend fun getAllAlbumNamesOrNull(): Set<String>? = withContext(Dispatchers.IO) {
+    suspend fun getAllAlbumNamesOrNull(forceRefresh: Boolean = false): Set<String>? = withContext(Dispatchers.IO) {
         val collections = activeMediaCollections()
         if (collections.isEmpty()) return@withContext null
         val curVersion = SessionPreloader.mediaVersion
         val now = SystemClock.elapsedRealtime()
         val cached = cachedAlbumNamesSnapshot
-        if (cached != null && curVersion == cachedAlbumNamesMediaVersion && (now - cachedAlbumNamesAtMs) < 20_000L) {
+        if (!forceRefresh && cached != null && curVersion == cachedAlbumNamesMediaVersion && (now - cachedAlbumNamesAtMs) < 12_000L) {
             return@withContext cached
         }
         try {
             val albums = mutableSetOf<String>()
             var queriedAny = false
-            val projection = arrayOf(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+            val cols = mutableListOf(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cols.add(MediaStore.MediaColumns.RELATIVE_PATH)
+            }
+            @Suppress("DEPRECATION")
+            cols.add(MediaStore.MediaColumns.DATA)
+            val projection = cols.toTypedArray()
+
             for ((collectionUri, _) in collections) {
                 val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     runCatching {
                         val args = Bundle().apply {
                             putString(
                                 ContentResolver.QUERY_ARG_SQL_GROUP_BY,
-                                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+                                "${MediaStore.MediaColumns.BUCKET_ID}, ${MediaStore.MediaColumns.RELATIVE_PATH}"
                             )
                         }
                         context.contentResolver.query(collectionUri, projection, args, null)
@@ -526,9 +602,23 @@ class PhotoRepository(private val context: Context) {
                 cursor?.use { c ->
                     queriedAny = true
                     val bucketColumn = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
-                    while (bucketColumn >= 0 && c.moveToNext()) {
-                        c.getString(bucketColumn)?.takeIf { name -> name.isNotBlank() }?.let { name ->
-                            albums.add(name)
+                    val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    } else -1
+                    @Suppress("DEPRECATION")
+                    val dataCol = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    while (c.moveToNext()) {
+                        val rawBucket = if (bucketColumn >= 0) c.getString(bucketColumn) else null
+                        val rawRel = if (relPathCol >= 0) c.getString(relPathCol) else null
+                        val rawData = if (dataCol >= 0) c.getString(dataCol) else null
+                        val resolved = resolveEffectiveAlbumName(
+                            bucketDisplayName = rawBucket,
+                            relativePath = rawRel,
+                            dataPath = rawData,
+                            fallback = ""
+                        )
+                        if (resolved.isNotBlank()) {
+                            albums.add(resolved)
                         }
                     }
                 }
@@ -552,9 +642,12 @@ class PhotoRepository(private val context: Context) {
      * 清理已被用户在系统相册中删除（或清空）的幽灵相册记录，
      * 同步修正「已选相册」与「插旗记号」状态，并返回清理后的已选相册集合。
      */
-    suspend fun syncStoredAlbums(preferencesRepository: PreferencesRepository): Set<String> {
+    suspend fun syncStoredAlbums(
+        preferencesRepository: PreferencesRepository,
+        forceRefresh: Boolean = false
+    ): Set<String> {
         val currentEnabled = preferencesRepository.enabledAlbums.first()
-        val existing = getAllAlbumNamesOrNull() ?: return currentEnabled
+        val existing = getAllAlbumNamesOrNull(forceRefresh = forceRefresh) ?: return currentEnabled
         val cleanedEnabled = pruneMissingAlbums(currentEnabled, existing)
         if (cleanedEnabled != currentEnabled) {
             preferencesRepository.setEnabledAlbums(cleanedEnabled)
@@ -637,6 +730,8 @@ class PhotoRepository(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 cols.add(MediaStore.MediaColumns.IS_TRASHED)
             }
+            @Suppress("DEPRECATION")
+            cols.add(MediaStore.MediaColumns.DATA)
             val colArray = cols.toTypedArray()
 
             byId.keys.chunked(200).forEach { idChunk ->
@@ -671,6 +766,8 @@ class PhotoRepository(private val context: Context) {
                         val trashedCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
                         } else -1
+                        @Suppress("DEPRECATION")
+                        val dataCol = c.getColumnIndex(MediaStore.MediaColumns.DATA)
 
                         while (c.moveToNext()) {
                             val id = c.getLong(idCol)
@@ -685,7 +782,14 @@ class PhotoRepository(private val context: Context) {
                             val relPath = if (relPathCol >= 0) {
                                 c.getString(relPathCol)?.let { normalizeRelativePath(it) }?.ifEmpty { null }
                             } else null
-                            val albumName = if (bucketCol >= 0) (c.getString(bucketCol) ?: unknownAlbum) else unknownAlbum
+                            val rawBucketName = if (bucketCol >= 0) c.getString(bucketCol) else null
+                            val rawDataPath = if (dataCol >= 0) c.getString(dataCol) else null
+                            val albumName = resolveEffectiveAlbumName(
+                                bucketDisplayName = rawBucketName,
+                                relativePath = relPath,
+                                dataPath = rawDataPath,
+                                fallback = unknownAlbum
+                            )
                             val added = if (dateAddedCol >= 0) c.getLong(dateAddedCol) * 1000L else 0L
                             val modified = if (dateModifiedCol >= 0) c.getLong(dateModifiedCol) * 1000L else 0L
                             val size = if (sizeCol >= 0) c.getLong(sizeCol) else 0L
@@ -765,6 +869,8 @@ class PhotoRepository(private val context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             cols.add(MediaStore.MediaColumns.IS_TRASHED)
         }
+        @Suppress("DEPRECATION")
+        cols.add(MediaStore.MediaColumns.DATA)
         try {
             val cursor = context.contentResolver.query(
                 photoUri,
@@ -811,14 +917,24 @@ class PhotoRepository(private val context: Context) {
                 } else {
                     -1
                 }
+                @Suppress("DEPRECATION")
+                val dataCol = it.getColumnIndex(MediaStore.MediaColumns.DATA)
                 val relPath = if (relPathCol >= 0) {
                     it.getString(relPathCol)?.let { raw -> normalizeRelativePath(raw) }?.ifEmpty { null }
                 } else {
                     null
                 }
+                val rawBucket = if (bucketCol >= 0) it.getString(bucketCol) else null
+                val rawData = if (dataCol >= 0) it.getString(dataCol) else null
+                val resolvedAlbumName = resolveEffectiveAlbumName(
+                    bucketDisplayName = rawBucket,
+                    relativePath = relPath,
+                    dataPath = rawData,
+                    fallback = unknownAlbum
+                )
                 val info = PhotoInfo(
                     uri = uriString,
-                    albumName = if (bucketCol >= 0) (it.getString(bucketCol) ?: unknownAlbum) else unknownAlbum,
+                    albumName = resolvedAlbumName,
                     dateAdded = if (dateAddedCol >= 0) it.getLong(dateAddedCol) * 1000 else 0L,
                     dateModified = if (dateModifiedCol >= 0) it.getLong(dateModifiedCol) * 1000 else 0L,
                     size = if (sizeCol >= 0) it.getLong(sizeCol) else 0L,
@@ -899,10 +1015,14 @@ class PhotoRepository(private val context: Context) {
                     !rawName.isNullOrBlank() -> normalizeRelativePath("Pictures/$rawName")
                     else -> continue
                 }
-                val name = rawName?.takeIf { it.isNotBlank() }
-                    ?: relPath.trimEnd('/').substringAfterLast('/').ifBlank { unknownAlbum }
+                val name = resolveEffectiveAlbumName(
+                    bucketDisplayName = rawName,
+                    relativePath = relPath,
+                    dataPath = dataPath,
+                    fallback = unknownAlbum
+                )
 
-                val key = if (bucketId != 0L && bucketId != -1L) "b:$bucketId" else "p:${relPath.lowercase()}"
+                val key = if (relPath.isNotBlank()) "p:${relPath.lowercase()}" else if (bucketId != 0L && bucketId != -1L) "b:$bucketId" else "n:${name.lowercase()}"
                 val entry = albumsByKey.getOrPut(key) {
                     MutableAlbum(
                         bucketId = bucketId,
@@ -953,6 +1073,13 @@ class PhotoRepository(private val context: Context) {
             if (byBucket.isNotEmpty()) return@withContext byBucket
         }
         if (albumName.isNotBlank()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val byPathOrName = queryPhotos(
+                    selection = "${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                    selectionArgs = arrayOf(albumName, "$albumName/", "%/$albumName/")
+                ).filter { it.albumName == albumName }
+                if (byPathOrName.isNotEmpty()) return@withContext byPathOrName
+            }
             return@withContext queryPhotos(
                 selection = "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} = ?",
                 selectionArgs = arrayOf(albumName)
@@ -1094,10 +1221,14 @@ class PhotoRepository(private val context: Context) {
                     !rawName.isNullOrBlank() -> normalizeRelativePath("Pictures/$rawName")
                     else -> continue
                 }
-                val name = rawName?.takeIf { it.isNotBlank() }
-                    ?: relPath.trimEnd('/').substringAfterLast('/').ifBlank { unknownAlbum }
+                val name = resolveEffectiveAlbumName(
+                    bucketDisplayName = rawName,
+                    relativePath = relPath,
+                    dataPath = dataPath,
+                    fallback = unknownAlbum
+                )
 
-                val key = if (bucketId != 0L && bucketId != -1L) "b:$bucketId" else "p:${relPath.lowercase()}"
+                val key = if (relPath.isNotBlank()) "p:${relPath.lowercase()}" else if (bucketId != 0L && bucketId != -1L) "b:$bucketId" else "n:${name.lowercase()}"
                 val dateAdded = if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) else 0L
                 val itemUriStr = ContentUris.withAppendedId(collectionUri, id).toString()
                 val entry = albumsByKey.getOrPut(key) {

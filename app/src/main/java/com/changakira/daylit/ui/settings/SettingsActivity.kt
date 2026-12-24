@@ -359,17 +359,19 @@ fun SettingsScreen(
     var allFilesGranted by remember {
         mutableStateOf(PermissionHelper.canDeleteWithoutConfirm(context))
     }
+    var exactAlarmGranted by remember {
+        mutableStateOf(PermissionHelper.canScheduleExactAlarms(context))
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 allFilesGranted = PermissionHelper.canDeleteWithoutConfirm(context)
+                exactAlarmGranted = PermissionHelper.canScheduleExactAlarms(context)
                 scope.launch {
                     refreshActiveIncrementalSnapshot()
-                    if (SessionPreloader.mediaDirty) {
-                        withContext(Dispatchers.IO) {
-                            photoRepository.syncStoredAlbums(preferencesRepository)
-                        }
+                    withContext(Dispatchers.IO) {
+                        photoRepository.syncStoredAlbums(preferencesRepository, forceRefresh = true)
                     }
                 }
             }
@@ -1184,9 +1186,10 @@ fun SettingsScreen(
                 }
             }
 
-            // ⑦ 权限组：权限授予（上方）+ 无感删除（下方），样式完全对齐
+            // ⑦ 权限组：权限授予（上方）+ 无感删除 + 精确提醒闹钟
             item {
                 var showCostDialog by remember { mutableStateOf(false) }
+                var showExactAlarmDialog by remember { mutableStateOf(false) }
                 PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
                     SettingRow(
                         label = stringResource(R.string.settings_permissions),
@@ -1220,6 +1223,30 @@ fun SettingsScreen(
                             onClick = { PermissionHelper.openAllFilesAccess(context) }
                         )
                     }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        SectionDivider()
+                        SettingRow(
+                            label = stringResource(R.string.settings_exact_alarm),
+                            labelExtra = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_warning),
+                                    contentDescription = stringResource(R.string.settings_exact_alarm_info_title),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .padding(start = 2.dp)
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .clickable { showExactAlarmDialog = true }
+                                        .padding(4.dp)
+                                )
+                            },
+                            value = stringResource(
+                                if (exactAlarmGranted) R.string.settings_exact_alarm_on
+                                else R.string.settings_exact_alarm_off
+                            ),
+                            onClick = { PermissionHelper.openExactAlarmSettings(context) }
+                        )
+                    }
                 }
                 if (showCostDialog) {
                     AlertDialog(
@@ -1233,6 +1260,27 @@ fun SettingsScreen(
                             )
                         },
                         confirmButton = {}
+                    )
+                }
+                if (showExactAlarmDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showExactAlarmDialog = false },
+                        title = { Text(stringResource(R.string.settings_exact_alarm_info_title)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.settings_exact_alarm_info_body),
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showExactAlarmDialog = false
+                                PermissionHelper.openExactAlarmSettings(context)
+                            }) {
+                                Text(stringResource(R.string.perm_grant_now))
+                            }
+                        }
                     )
                 }
             }

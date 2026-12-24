@@ -95,6 +95,7 @@ object SessionPreloader {
     fun markMediaDirty() {
         mediaDirty = true
         mediaVersion++
+        PhotoRepository.invalidateAlbumCache()
         synchronized(lock) {
             preparedRound = null
         }

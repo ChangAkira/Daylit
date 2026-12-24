@@ -120,6 +120,25 @@ object PermissionHelper {
         }
     }
 
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager
+            runCatching { am?.canScheduleExactAlarms() == true }.getOrDefault(false)
+        } else {
+            true
+        }
+    }
+
+    fun openExactAlarmSettings(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val direct = Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+            .setData(android.net.Uri.fromParts("package", context.packageName, null))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(direct) }.onFailure {
+            openAppDetailsSettings(context)
+        }
+    }
+
     fun openAppDetailsSettings(context: Context) {
         val intent = Intent(
             android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,

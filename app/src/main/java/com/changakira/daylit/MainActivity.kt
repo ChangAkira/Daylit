@@ -722,14 +722,14 @@ fun MainScreen(
             text = {
                 val changelogReleases = remember(context) {
                     listOf(
-                        "v3.5" to context.resources.getStringArray(R.array.home_whats_new_items),
+                        "v3.6" to context.resources.getStringArray(R.array.home_whats_new_items),
+                        "v3.5" to context.resources.getStringArray(R.array.changelog_v35_items),
                         "v3.4" to context.resources.getStringArray(R.array.changelog_v34_items),
                         "v3.3" to context.resources.getStringArray(R.array.changelog_v33_items),
                         "v3.2" to context.resources.getStringArray(R.array.changelog_v32_items),
                         "v3.1" to context.resources.getStringArray(R.array.changelog_v31_items),
                         "v3.0" to context.resources.getStringArray(R.array.changelog_v30_items),
-                        "v2.5" to context.resources.getStringArray(R.array.changelog_v25_items),
-                        "v2.4" to context.resources.getStringArray(R.array.changelog_v24_items)
+                        "v2.5" to context.resources.getStringArray(R.array.changelog_v25_items)
                     )
                 }
                 Column(
@@ -830,10 +830,10 @@ private fun ServiceStatusToggleBar(
     } else {
         BorderStroke(1.dp, borderColor)
     }
-    val useLiveGlass = glassEnabled && backdrop != null
+    val hasBackdrop = backdrop != null
     Surface(
         shape = shape,
-        color = if (useLiveGlass) Color.Transparent else bgColor,
+        color = if (hasBackdrop) Color.Transparent else bgColor,
         border = border,
         modifier = Modifier
             .fillMaxWidth()
@@ -844,10 +844,11 @@ private fun ServiceStatusToggleBar(
                 shape = shape,
                 tint = bgColor,
                 isDark = isDark,
-                enabled = useLiveGlass,
+                enabled = hasBackdrop,
                 cornerRadius = 14.dp,
                 blurRadius = 18.dp,
-                refraction = 10.dp
+                refraction = 10.dp,
+                gaussianBlurOnly = !glassEnabled
             )
             .clickable { onToggle(!isRunning) }
     ) {

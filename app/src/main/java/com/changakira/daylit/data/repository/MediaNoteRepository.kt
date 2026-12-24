@@ -20,6 +20,18 @@ data class NotedMediaHit(
     val tags: List<String> = MediaNoteRepository.parseTags(note)
 )
 
+data class TagSummary(
+    val tag: String,
+    val count: Int
+)
+
+data class TagAlbumGroup(
+    val tag: String,
+    val photos: List<PhotoInfo>,
+    val coverUri: String?,
+    val latestDateAdded: Long
+)
+
 class MediaNoteRepository(context: Context) {
     private val dao = AppDatabase.getDatabase(context).mediaNoteDao()
 
@@ -239,6 +251,92 @@ class MediaNoteRepository(context: Context) {
                 .sortedByDescending { it.value }
                 .take(limit)
                 .mapNotNull { displayByLower[it.key] }
+        }
+
+        /**
+         * 汇总全库全部已打标签及对应照片数（不设数量上限，按使用频次降序，同频次按名称升序）。
+         */
+        fun collectAllTagSummaries(notesMap: Map<String, String>): List<TagSummary> {
+            if (notesMap.isEmpty()) return emptyList()
+            val counts = LinkedHashMap<String, Int>()
+            val displayByLower = LinkedHashMap<String, String>()
+            for (rawNote in notesMap.values) {
+                for (tag in parseTags(rawNote)) {
+                    val key = tag.lowercase(Locale.ROOT)
+                    if (!displayByLower.containsKey(key)) {
+                        displayByLower[key] = tag
+                    }
+                    counts[key] = (counts[key] ?: 0) + 1
+                }
+            }
+            return counts.entries
+                .mapNotNull { (key, count) ->
+                    val display = displayByLower[key] ?: return@mapNotNull null
+                    TagSummary(tag = display, count = count)
+                }
+                .sortedWith(
+                    compareByDescending<TagSummary> { it.count }
+                        .thenBy { it.tag.lowercase(Locale.ROOT) }
+                )
+        }
+
+        /**
+         * 按已选标签集合（AND 逻辑，大小写不敏感）筛选匹配的媒体 URI 集合。
+         */
+        fun filterUrisByTags(notesMap: Map<String, String>, selectedTags: Set<String>): Set<String> {
+            val normalizedTargets = selectedTags
+                .map { it.trim().lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            if (normalizedTargets.isEmpty() || notesMap.isEmpty()) return emptySet()
+            val matched = LinkedHashSet<String>()
+            for ((uri, rawNote) in notesMap) {
+                val mediaTagKeys = parseTags(rawNote).map { it.lowercase(Locale.ROOT) }.toSet()
+                if (normalizedTargets.all { it in mediaTagKeys }) {
+                    matched.add(uri)
+                }
+            }
+            return matched
+        }
+
+        /**
+         * 将在线照片集合按标签分组为虚拟标签相册（同一张图片含多个标签时会在对应标签组中分别出现）。
+         */
+        fun groupPhotosByTag(
+            photos: List<PhotoInfo>,
+            notesMap: Map<String, String>
+        ): List<TagAlbumGroup> {
+            if (photos.isEmpty() || notesMap.isEmpty()) return emptyList()
+            val displayByLower = LinkedHashMap<String, String>()
+            val bucketMap = LinkedHashMap<String, MutableList<PhotoInfo>>()
+            for (photo in photos) {
+                val rawNote = notesMap[photo.uri] ?: continue
+                val tags = parseTags(rawNote)
+                for (tag in tags) {
+                    val key = tag.lowercase(Locale.ROOT)
+                    if (!displayByLower.containsKey(key)) {
+                        displayByLower[key] = tag
+                    }
+                    bucketMap.getOrPut(key) { mutableListOf() }.add(photo)
+                }
+            }
+            return bucketMap.entries.mapNotNull { (key, list) ->
+                val display = displayByLower[key] ?: return@mapNotNull null
+                val ordered = list.sortedWith(
+                    compareByDescending<PhotoInfo> { it.dateAdded }
+                        .thenBy { it.uri }
+                )
+                TagAlbumGroup(
+                    tag = display,
+                    photos = ordered,
+                    coverUri = ordered.firstOrNull()?.uri,
+                    latestDateAdded = ordered.firstOrNull()?.dateAdded ?: 0L
+                )
+            }.sortedWith(
+                compareByDescending<TagAlbumGroup> { it.photos.size }
+                    .thenByDescending { it.latestDateAdded }
+                    .thenBy { it.tag.lowercase(Locale.ROOT) }
+            )
         }
 
         /**

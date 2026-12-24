@@ -146,7 +146,7 @@ fun EmbeddedMediaNoteSheet(
     val isDark = isSystemInDarkTheme()
     val glassEnabled = ThemeState.liquidGlassEnabled
     val backdrop = LocalLiquidGlassBackdrop.current
-    val useLiveGlass = glassEnabled && backdrop != null
+    val hasBackdrop = backdrop != null
     val shape = RoundedCornerShape(20.dp)
     val sheetTint = LiquidGlass.sheetContainerColor(
         background = MaterialTheme.colorScheme.surface,
@@ -160,7 +160,7 @@ fun EmbeddedMediaNoteSheet(
             .fillMaxWidth()
             .clip(shape)
             .then(
-                if (useLiveGlass) {
+                if (hasBackdrop) {
                     Modifier.liquidGlassSurface(
                         backdrop = backdrop,
                         shape = shape,
@@ -169,22 +169,23 @@ fun EmbeddedMediaNoteSheet(
                         enabled = true,
                         cornerRadius = 20.dp,
                         blurRadius = 22.dp,
-                        refraction = 10.dp
+                        refraction = 10.dp,
+                        gaussianBlurOnly = !glassEnabled
                     )
                 } else {
                     Modifier
                 }
             ),
         shape = shape,
-        color = if (useLiveGlass) Color.Transparent else MaterialTheme.colorScheme.surface,
+        color = if (hasBackdrop) Color.Transparent else sheetTint,
         border = LiquidGlass.rimBorder(
             primary = MaterialTheme.colorScheme.primary,
             outlineVariant = MaterialTheme.colorScheme.outlineVariant,
             isDark = isDark,
             enabled = glassEnabled,
-            width = if (glassEnabled) 1.dp else 0.5.dp
+            width = if (glassEnabled) 1.dp else 0.6.dp
         ),
-        tonalElevation = if (glassEnabled) 0.dp else 4.dp,
+        tonalElevation = if (glassEnabled) 0.dp else 2.dp,
         shadowElevation = 12.dp
     ) {
         Column(

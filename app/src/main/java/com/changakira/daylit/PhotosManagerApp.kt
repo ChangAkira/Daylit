@@ -65,6 +65,7 @@ class PhotosManagerApp : Application(), ImageLoaderFactory {
             }
         }
         TempDndManager.startObserving(applicationContext)
+        com.changakira.daylit.util.DndController.startObserving(applicationContext)
     }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)

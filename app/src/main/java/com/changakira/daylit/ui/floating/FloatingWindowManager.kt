@@ -44,6 +44,17 @@ class FloatingWindowManager(private val context: Context) {
     private var backAction: (() -> Unit)? = null
 
     fun show() {
+        showInternal(reminderId = null)
+    }
+
+    fun showReminder(reminderId: Long) {
+        if (rootContainer != null) {
+            dismiss(notifyUserDismiss = false)
+        }
+        showInternal(reminderId = reminderId)
+    }
+
+    private fun showInternal(reminderId: Long?) {
         try {
             if (!PermissionHelper.hasOverlayPermission(context)) {
                 Log.e("FloatingWindowManager", "没有悬浮窗权限")
@@ -120,17 +131,25 @@ class FloatingWindowManager(private val context: Context) {
                     CompositionLocalProvider(
                         LocalContentColor provides MaterialTheme.colorScheme.onSurface
                     ) {
-                        FloatingWindowContent(
-                            onDismiss = { dismiss(notifyUserDismiss = true) },
-                            onFocusableChange = { needsKeyboard -> setKeyboardMode(needsKeyboard) },
-                            onRegisterBackHandler = { handler -> backAction = handler },
-                            onComplete = { photosToDelete, photosToMove ->
-                                dismiss(notifyUserDismiss = true)
-                                if (photosToDelete.isNotEmpty() || photosToMove.isNotEmpty()) {
-                                    showConfirmDeleteActivity(photosToDelete, photosToMove)
+                        if (reminderId != null) {
+                            ReminderFloatingContent(
+                                reminderId = reminderId,
+                                onDismiss = { dismiss(notifyUserDismiss = true) },
+                                onRegisterBackHandler = { handler -> backAction = handler }
+                            )
+                        } else {
+                            FloatingWindowContent(
+                                onDismiss = { dismiss(notifyUserDismiss = true) },
+                                onFocusableChange = { needsKeyboard -> setKeyboardMode(needsKeyboard) },
+                                onRegisterBackHandler = { handler -> backAction = handler },
+                                onComplete = { photosToDelete, photosToMove ->
+                                    dismiss(notifyUserDismiss = true)
+                                    if (photosToDelete.isNotEmpty() || photosToMove.isNotEmpty()) {
+                                        showConfirmDeleteActivity(photosToDelete, photosToMove)
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -149,11 +168,11 @@ class FloatingWindowManager(private val context: Context) {
                 // 全屏透明宿主窗口：既能稳定接收系统返回键/侧滑返回，也能在点击弹窗外上方区域时顺滑收起
                 flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                         WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-                if (ThemeState.liquidGlassEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     runCatching {
                         if (windowManager?.isCrossWindowBlurEnabled == true) {
                             flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                            blurBehindRadius = 26
+                            blurBehindRadius = if (ThemeState.liquidGlassEnabled) 26 else 22
                         }
                     }
                 }

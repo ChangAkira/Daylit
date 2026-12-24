@@ -65,10 +65,11 @@ enum class AlbumSortOrder(val id: String) {
     RECENT_DESC("recent_desc"),
     COUNT_DESC("count_desc"),
     NAME_ASC("name_asc"),
-    CUSTOM("custom");
+    CUSTOM("custom"),
+    BY_TAG("by_tag");
 
     companion object {
-        val ordered: List<AlbumSortOrder> = listOf(RECENT_DESC, COUNT_DESC, NAME_ASC, CUSTOM)
+        val ordered: List<AlbumSortOrder> = listOf(RECENT_DESC, COUNT_DESC, NAME_ASC, CUSTOM, BY_TAG)
         val default: AlbumSortOrder = RECENT_DESC
 
         fun fromId(id: String?): AlbumSortOrder {

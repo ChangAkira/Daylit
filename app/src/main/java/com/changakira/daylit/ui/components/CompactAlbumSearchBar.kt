@@ -48,7 +48,7 @@ fun CompactAlbumSearchBar(
     val isDark = isSystemInDarkTheme()
     val glassEnabled = ThemeState.liquidGlassEnabled
     val backdrop = LocalLiquidGlassBackdrop.current
-    val useLiveGlass = glassEnabled && backdrop != null
+    val hasBackdrop = backdrop != null
     val shape = RoundedCornerShape(12.dp)
     val glassTint = LiquidGlass.floatingOrbTint(
         surfaceBase = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -65,7 +65,7 @@ fun CompactAlbumSearchBar(
             width = 0.85.dp
         )
     } else {
-        BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+        BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     }
 
     Surface(
@@ -74,7 +74,7 @@ fun CompactAlbumSearchBar(
             .height(40.dp)
             .clip(shape)
             .then(
-                if (useLiveGlass) {
+                if (hasBackdrop) {
                     Modifier.liquidGlassSurface(
                         backdrop = backdrop,
                         shape = shape,
@@ -84,16 +84,15 @@ fun CompactAlbumSearchBar(
                         cornerRadius = 12.dp,
                         blurRadius = 15.dp,
                         refraction = 7.5.dp,
-                        dispersion = 1.0.dp
+                        dispersion = 1.0.dp,
+                        gaussianBlurOnly = !glassEnabled
                     )
                 } else {
                     Modifier
                 }
             ),
         shape = shape,
-        color = if (useLiveGlass) Color.Transparent
-        else if (glassEnabled) glassTint.copy(alpha = 0.82f)
-        else MaterialTheme.colorScheme.surfaceContainerLow,
+        color = if (hasBackdrop) Color.Transparent else glassTint,
         border = border
     ) {
         Row(

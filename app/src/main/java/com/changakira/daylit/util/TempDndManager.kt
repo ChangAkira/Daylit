@@ -56,6 +56,7 @@ object TempDndManager {
 
     internal fun applyMemoryState(enabled: Boolean) {
         isEnabled = enabled
+        DndController.updateTempDndInMemory(enabled)
         mainHandler.post {
             isEnabledCompose = enabled
         }

@@ -1,0 +1,451 @@
+package com.changakira.daylit.util
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import com.changakira.daylit.data.model.PhotoInfo
+import com.changakira.daylit.data.repository.PreferencesRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.security.MessageDigest
+import kotlin.coroutines.coroutineContext
+
+enum class DuplicateMode {
+    EXACT,
+    SIMILAR
+}
+
+data class DuplicateGroup(
+    val id: String,
+    val mode: DuplicateMode,
+    val photos: List<PhotoInfo>,
+    val suggestedKeepUri: String,
+    val reclaimableBytes: Long
+)
+
+data class DuplicateScanProgress(
+    val scanned: Int,
+    val total: Int
+)
+
+object DuplicatePhotoFinder {
+    const val DEFAULT_SIMILAR_HAMMING_THRESHOLD = 6
+    private const val PARTIAL_CHUNK_BYTES = 8 * 1024
+
+    /**
+     * 在一组重复/相似照片中挑选最值得保留的一张：
+     * 优先级：已加锁（单张或所在相册加锁） > 已喜欢 > 分辨率最高（宽×高） > 文件体积最大 > 最早添加。
+     */
+    fun pickBestPhotoToKeep(
+        photos: List<PhotoInfo>,
+        lockedUris: Set<String> = emptySet(),
+        lockedAlbums: Set<String> = emptySet(),
+        likedUris: Set<String> = emptySet()
+    ): String {
+        if (photos.isEmpty()) return ""
+        val best = photos.sortedWith(
+            compareByDescending<PhotoInfo> {
+                PreferencesRepository.isItemLocked(it.uri, it.albumName, lockedUris, lockedAlbums)
+            }
+                .thenByDescending { it.uri in likedUris }
+                .thenByDescending { it.width.toLong().coerceAtLeast(0L) * it.height.toLong().coerceAtLeast(0L) }
+                .thenByDescending { it.size }
+                .thenBy { it.dateAdded }
+                .thenBy { it.uri }
+        ).first()
+        return best.uri
+    }
+
+    /**
+     * 计算智能勾选的默认待删集合：每组保留 [DuplicateGroup.suggestedKeepUri]，其余照片自动勾选，
+     * 但任何已加锁的照片或已加锁相册内的照片绝不被勾选。
+     */
+    fun computeDefaultDeleteSelection(
+        groups: List<DuplicateGroup>,
+        lockedUris: Set<String> = emptySet(),
+        lockedAlbums: Set<String> = emptySet()
+    ): Set<String> {
+        val selected = LinkedHashSet<String>()
+        for (group in groups) {
+            for (photo in group.photos) {
+                if (photo.uri == group.suggestedKeepUri) continue
+                if (PreferencesRepository.isItemLocked(photo.uri, photo.albumName, lockedUris, lockedAlbums)) {
+                    continue
+                }
+                selected.add(photo.uri)
+            }
+        }
+        return selected
+    }
+
+    /**
+     * 9×8 灰度像素矩阵计算 64-bit 差异感知哈希（dHash）：
+     * 每行比较相邻列 pixel[y*9 + x] > pixel[y*9 + x + 1] 得到 8 位，共 8 行 64 位。
+     */
+    fun computeDHash64(gray9x8: IntArray): Long {
+        require(gray9x8.size >= 72) { "dHash requires at least 9x8 = 72 grayscale values" }
+        var hash = 0L
+        var bit = 0
+        for (y in 0 until 8) {
+            val rowOffset = y * 9
+            for (x in 0 until 8) {
+                if (gray9x8[rowOffset + x] > gray9x8[rowOffset + x + 1]) {
+                    hash = hash or (1L shl bit)
+                }
+                bit++
+            }
+        }
+        return hash
+    }
+
+    fun hammingDistance64(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)
+
+    fun groupByExactKey(
+        items: List<Pair<PhotoInfo, String>>,
+        lockedUris: Set<String> = emptySet(),
+        lockedAlbums: Set<String> = emptySet(),
+        likedUris: Set<String> = emptySet()
+    ): List<DuplicateGroup> {
+        if (items.size < 2) return emptyList()
+        return items
+            .groupBy { it.second }
+            .entries
+            .mapNotNull { (hashKey, entries) ->
+                val uniquePhotos = entries.map { it.first }.distinctBy { it.uri }
+                if (uniquePhotos.size < 2) return@mapNotNull null
+                buildGroup(
+                    id = "exact:$hashKey",
+                    mode = DuplicateMode.EXACT,
+                    photos = uniquePhotos,
+                    lockedUris = lockedUris,
+                    lockedAlbums = lockedAlbums,
+                    likedUris = likedUris
+                )
+            }
+            .sortedWith(
+                compareByDescending<DuplicateGroup> { it.reclaimableBytes }
+                    .thenByDescending { it.photos.size }
+            )
+    }
+
+    /**
+     * 按 64-bit dHash 汉明距离聚类相似图片（以每组代表图的 dHash 为锚点避免链式传递误聚）。
+     */
+    fun groupByDHashSimilarity(
+        items: List<Pair<PhotoInfo, Long>>,
+        maxHammingDistance: Int = DEFAULT_SIMILAR_HAMMING_THRESHOLD,
+        lockedUris: Set<String> = emptySet(),
+        lockedAlbums: Set<String> = emptySet(),
+        likedUris: Set<String> = emptySet()
+    ): List<DuplicateGroup> {
+        if (items.size < 2) return emptyList()
+        val sorted = items.distinctBy { it.first.uri }.sortedByDescending { it.first.dateAdded }
+        data class Cluster(val anchorHash: Long, val members: MutableList<PhotoInfo>)
+        val clusters = ArrayList<Cluster>()
+        val threshold = maxHammingDistance.coerceAtLeast(0)
+
+        for ((photo, hash) in sorted) {
+            var bestCluster: Cluster? = null
+            var bestDist = Int.MAX_VALUE
+            for (cluster in clusters) {
+                val dist = hammingDistance64(cluster.anchorHash, hash)
+                if (dist <= threshold && dist < bestDist) {
+                    bestDist = dist
+                    bestCluster = cluster
+                }
+            }
+            if (bestCluster != null) {
+                bestCluster.members.add(photo)
+            } else {
+                clusters.add(Cluster(hash, mutableListOf(photo)))
+            }
+        }
+
+        return clusters.mapIndexedNotNull { index, cluster ->
+            if (cluster.members.size < 2) return@mapIndexedNotNull null
+            buildGroup(
+                id = "similar:${cluster.anchorHash}:$index",
+                mode = DuplicateMode.SIMILAR,
+                photos = cluster.members,
+                lockedUris = lockedUris,
+                lockedAlbums = lockedAlbums,
+                likedUris = likedUris
+            )
+        }.sortedWith(
+            compareByDescending<DuplicateGroup> { it.reclaimableBytes }
+                .thenByDescending { it.photos.size }
+        )
+    }
+
+    private fun buildGroup(
+        id: String,
+        mode: DuplicateMode,
+        photos: List<PhotoInfo>,
+        lockedUris: Set<String>,
+        lockedAlbums: Set<String>,
+        likedUris: Set<String>
+    ): DuplicateGroup {
+        val suggestedKeep = pickBestPhotoToKeep(photos, lockedUris, lockedAlbums, likedUris)
+        val ordered = photos.sortedWith(
+            compareByDescending<PhotoInfo> { it.uri == suggestedKeep }
+                .thenByDescending { it.dateAdded }
+                .thenBy { it.uri }
+        )
+        val reclaimable = ordered
+            .filter { it.uri != suggestedKeep }
+            .sumOf { it.size.coerceAtLeast(0L) }
+        return DuplicateGroup(
+            id = id,
+            mode = mode,
+            photos = ordered,
+            suggestedKeepUri = suggestedKeep,
+            reclaimableBytes = reclaimable
+        )
+    }
+
+    suspend fun scanDuplicates(
+        context: Context,
+        photos: List<PhotoInfo>,
+        mode: DuplicateMode,
+        lockedUris: Set<String>,
+        lockedAlbums: Set<String>,
+        likedUris: Set<String>,
+        onProgress: (DuplicateScanProgress) -> Unit = {}
+    ): List<DuplicateGroup> = withContext(Dispatchers.IO) {
+        val imagePhotos = photos.filter { !it.isVideo }
+        if (imagePhotos.size < 2) {
+            onProgress(DuplicateScanProgress(imagePhotos.size, imagePhotos.size))
+            return@withContext emptyList()
+        }
+        when (mode) {
+            DuplicateMode.EXACT -> scanExactDuplicates(
+                context = context,
+                images = imagePhotos,
+                lockedUris = lockedUris,
+                lockedAlbums = lockedAlbums,
+                likedUris = likedUris,
+                onProgress = onProgress
+            )
+            DuplicateMode.SIMILAR -> scanSimilarDuplicates(
+                context = context,
+                images = imagePhotos,
+                lockedUris = lockedUris,
+                lockedAlbums = lockedAlbums,
+                likedUris = likedUris,
+                onProgress = onProgress
+            )
+        }
+    }
+
+    private suspend fun scanExactDuplicates(
+        context: Context,
+        images: List<PhotoInfo>,
+        lockedUris: Set<String>,
+        lockedAlbums: Set<String>,
+        likedUris: Set<String>,
+        onProgress: (DuplicateScanProgress) -> Unit
+    ): List<DuplicateGroup> {
+        val sizeBuckets = images
+            .filter { it.size > 0L }
+            .groupBy { it.size }
+            .values
+            .filter { it.size >= 2 }
+
+        val candidates = sizeBuckets.flatten()
+        val total = candidates.size
+        if (total < 2) {
+            onProgress(DuplicateScanProgress(images.size, images.size))
+            return emptyList()
+        }
+
+        // 第一阶段：仅对文件大小相同的候选图做首/中/尾快速采样哈希，极速淘汰不相同文件
+        val partialBuckets = LinkedHashMap<String, MutableList<PhotoInfo>>()
+        var scanned = 0
+        for (photo in candidates) {
+            coroutineContext.ensureActive()
+            val partial = computePartialHash(context, photo)
+            if (partial != null) {
+                val key = "${photo.size}:$partial"
+                partialBuckets.getOrPut(key) { mutableListOf() }.add(photo)
+            }
+            scanned++
+            if (scanned % 8 == 0 || scanned == total) {
+                onProgress(DuplicateScanProgress(scanned, total))
+            }
+        }
+
+        val fullCandidates = partialBuckets.values.filter { it.size >= 2 }.flatten()
+        if (fullCandidates.size < 2) return emptyList()
+
+        // 第二阶段：对快速采样碰撞的候选图计算完整 SHA-256，确保 100% 字节一致
+        val fullPairs = ArrayList<Pair<PhotoInfo, String>>(fullCandidates.size)
+        for (photo in fullCandidates) {
+            coroutineContext.ensureActive()
+            val fullHash = computeFullSha256(context, photo.uri) ?: continue
+            fullPairs.add(photo to fullHash)
+        }
+        return groupByExactKey(
+            items = fullPairs,
+            lockedUris = lockedUris,
+            lockedAlbums = lockedAlbums,
+            likedUris = likedUris
+        )
+    }
+
+    private suspend fun scanSimilarDuplicates(
+        context: Context,
+        images: List<PhotoInfo>,
+        lockedUris: Set<String>,
+        lockedAlbums: Set<String>,
+        likedUris: Set<String>,
+        onProgress: (DuplicateScanProgress) -> Unit
+    ): List<DuplicateGroup> {
+        val total = images.size
+        val hashes = ArrayList<Pair<PhotoInfo, Long>>(total)
+        var scanned = 0
+        for (photo in images) {
+            coroutineContext.ensureActive()
+            val dHash = computePhotoDHash(context, photo.uri)
+            if (dHash != null) {
+                hashes.add(photo to dHash)
+            }
+            scanned++
+            if (scanned % 8 == 0 || scanned == total) {
+                onProgress(DuplicateScanProgress(scanned, total))
+            }
+        }
+        return groupByDHashSimilarity(
+            items = hashes,
+            maxHammingDistance = DEFAULT_SIMILAR_HAMMING_THRESHOLD,
+            lockedUris = lockedUris,
+            lockedAlbums = lockedAlbums,
+            likedUris = likedUris
+        )
+    }
+
+    private fun computePartialHash(context: Context, photo: PhotoInfo): String? {
+        val uri = runCatching { Uri.parse(photo.uri) }.getOrNull() ?: return null
+        return runCatching {
+            val md = MessageDigest.getInstance("SHA-256")
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                afd.createInputStream().use { fis ->
+                    val channel = fis.channel
+                    val fileSize = channel.size().coerceAtLeast(0L)
+                    if (fileSize <= PARTIAL_CHUNK_BYTES * 3L) {
+                        val buf = ByteArray(8192)
+                        var n: Int
+                        while (fis.read(buf).also { n = it } > 0) {
+                            md.update(buf, 0, n)
+                        }
+                    } else {
+                        val buf = ByteArray(PARTIAL_CHUNK_BYTES)
+                        val offsets = longArrayOf(
+                            0L,
+                            (fileSize / 2L - PARTIAL_CHUNK_BYTES / 2L).coerceAtLeast(0L),
+                            (fileSize - PARTIAL_CHUNK_BYTES).coerceAtLeast(0L)
+                        )
+                        for (offset in offsets) {
+                            channel.position(offset)
+                            val read = readFullyUpTo(fis, buf)
+                            if (read > 0) md.update(buf, 0, read)
+                        }
+                    }
+                }
+            } ?: return null
+            md.digest().toHexString()
+        }.getOrNull()
+    }
+
+    private fun computeFullSha256(context: Context, uriString: String): String? {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+        return runCatching {
+            val md = MessageDigest.getInstance("SHA-256")
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val buf = ByteArray(16 * 1024)
+                var n: Int
+                while (stream.read(buf).also { n = it } > 0) {
+                    md.update(buf, 0, n)
+                }
+            } ?: return null
+            md.digest().toHexString()
+        }.getOrNull()
+    }
+
+    private fun computePhotoDHash(context: Context, uriString: String): Long? {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            var sampleSize = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxDim / (sampleSize * 2) >= 64) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            } ?: return null
+
+            val scaled = try {
+                Bitmap.createScaledBitmap(decoded, 9, 8, true)
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
+            try {
+                val pixels = IntArray(9 * 8)
+                scaled.getPixels(pixels, 0, 9, 0, 0, 9, 8)
+                val gray = IntArray(72) { idx ->
+                    val px = pixels[idx]
+                    val r = (px shr 16) and 0xFF
+                    val g = (px shr 8) and 0xFF
+                    val b = px and 0xFF
+                    (r * 299 + g * 587 + b * 114) / 1000
+                }
+                computeDHash64(gray)
+            } finally {
+                if (!scaled.isRecycled) scaled.recycle()
+            }
+        }.getOrNull()
+    }
+
+    private fun readFullyUpTo(stream: InputStream, buffer: ByteArray): Int {
+        var total = 0
+        while (total < buffer.size) {
+            val n = stream.read(buffer, total, buffer.size - total)
+            if (n <= 0) break
+            total += n
+        }
+        return total
+    }
+
+    private fun ByteArray.toHexString(): String {
+        val chars = CharArray(size * 2)
+        val hex = "0123456789abcdef"
+        for (i in indices) {
+            val v = this[i].toInt() and 0xFF
+            chars[i * 2] = hex[v ushr 4]
+            chars[i * 2 + 1] = hex[v and 0x0F]
+        }
+        return String(chars)
+    }
+
+    fun formatBytes(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe >= 1024L * 1024L * 1024L -> String.format("%.2f GB", safe / (1024.0 * 1024.0 * 1024.0))
+            safe >= 1024L * 1024L -> String.format("%.1f MB", safe / (1024.0 * 1024.0))
+            safe >= 1024L -> String.format("%.0f KB", safe / 1024.0)
+            else -> "$safe B"
+        }
+    }
+}

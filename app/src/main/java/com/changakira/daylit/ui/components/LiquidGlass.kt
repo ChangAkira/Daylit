@@ -169,12 +169,17 @@ fun Modifier.liquidGlassSource(
         }
 }
 
+enum class GlassSurfaceMode {
+    LIQUID_GLASS,
+    GAUSSIAN_BLUR
+}
+
 /**
  * 移植自 Kyant0/AndroidLiquidGlass 的高性能实时光学液态玻璃修饰符：
  * 1. 每个组件仅编译一次 [RuntimeShader]，复用实例更新 uniform，彻底杜绝滚动与切色时的着色器重复编译卡顿；
  * 2. 屏幕坐标采用打包 `Long` 状态且仅在 `onDrawBehind` 阶段读取，列表滚动时 **零重组、零测量、零 drawWithCache 重建**；
  * 3. 外扩 `padPx` 安全采样区 + 基底色填充，彻底消除边缘灰黑晕影；
- * 4. 解析式圆角矩形 SDF 梯度 + `circleMap(x) = 1 - sqrt(1 - x^2)` 物理凸透镜折射 + 三通道微色散 + 双侧菲涅尔镜面边缘。
+ * 4. 开启液态玻璃时使用解析式圆角 SDF 凸透镜折射 + 微色散 + 菲涅尔高光；关闭时通过 `gaussianBlurOnly = true` 降级为纯净高斯模糊磨砂。
  */
 fun Modifier.liquidGlassSurface(
     backdrop: LiquidGlassBackdrop?,
@@ -186,15 +191,16 @@ fun Modifier.liquidGlassSurface(
     blurRadius: Dp = 16.dp,
     refraction: Dp = 10.dp,
     dispersion: Dp = 1.35.dp,
-    flatSheet: Boolean = false
+    flatSheet: Boolean = false,
+    gaussianBlurOnly: Boolean = false
 ): Modifier = composed {
-    if (!enabled || backdrop == null) return@composed this
+    if ((!enabled && !gaussianBlurOnly) || backdrop == null) return@composed this
 
     val density = LocalDensity.current
     val sampleLayer = rememberGraphicsLayer()
     var selfPosPacked by remember { mutableLongStateOf(0L) }
-    val cachedShader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    val cachedShader = remember(gaussianBlurOnly) {
+        if (!gaussianBlurOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             LiquidGlassShaderCache.newOpticalShader()
         } else {
             null
@@ -203,8 +209,8 @@ fun Modifier.liquidGlassSurface(
 
     val blurPx = with(density) { blurRadius.toPx() }.coerceAtLeast(1f)
     val cornerPx = with(density) { cornerRadius.toPx() }.coerceAtLeast(0f)
-    val refractionPx = if (flatSheet) 0f else with(density) { refraction.toPx() }.coerceAtLeast(0f)
-    val dispersionPx = if (flatSheet) 0f else with(density) { dispersion.toPx() }.coerceAtLeast(0f)
+    val refractionPx = if (flatSheet || gaussianBlurOnly) 0f else with(density) { refraction.toPx() }.coerceAtLeast(0f)
+    val dispersionPx = if (flatSheet || gaussianBlurOnly) 0f else with(density) { dispersion.toPx() }.coerceAtLeast(0f)
     val padPx = ceil(blurPx * 1.75f + refractionPx).roundToInt().coerceIn(10, 84)
     val defaultBaseFill = if (isDark) Color(0xFF121316) else Color(0xFFFCFCFD)
 
@@ -234,7 +240,7 @@ fun Modifier.liquidGlassSurface(
 
             sampleLayer.renderEffect = when {
                 w <= 1 || h <= 1 -> null
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && cachedShader != null -> {
+                !gaussianBlurOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && cachedShader != null -> {
                     LiquidGlassShaderCache.bindOpticalEffect(
                         shader = cachedShader,
                         bufferWidth = bufW.toFloat(),
@@ -258,7 +264,7 @@ fun Modifier.liquidGlassSurface(
                 else -> null
             }
 
-            val fallbackOverlayTint = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            val fallbackOverlayTint = if (gaussianBlurOnly || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 tint
             } else {
                 Color.Transparent
@@ -299,15 +305,15 @@ fun Modifier.liquidGlassSurface(
                         }
                         if (fallbackOverlayTint.alpha > 0.001f) {
                             drawRect(color = fallbackOverlayTint)
-                            if (!flatSheet) {
+                            if (!flatSheet && !gaussianBlurOnly) {
                                 drawRect(brush = topSheen)
                             }
                         }
                     }
                 } else {
                     clipPath(clipOutlinePath) {
-                        drawRect(color = tint.copy(alpha = (tint.alpha * 1.15f).coerceAtMost(0.92f)))
-                        if (!flatSheet) {
+                        drawRect(color = tint.copy(alpha = (tint.alpha * 1.12f).coerceAtMost(0.92f)))
+                        if (!flatSheet && !gaussianBlurOnly) {
                             drawRect(brush = topSheen)
                         }
                     }
@@ -526,7 +532,7 @@ fun LiquidGlassAmbientBackdropBox(
                 .fillMaxSize()
                 .liquidGlassSource(
                     backdrop = backdrop,
-                    enabled = glassEnabled,
+                    enabled = true,
                     backgroundColor = bg
                 )
         ) {
@@ -588,47 +594,46 @@ fun LiquidGlassAmbientBackdropBox(
             } else {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawRect(color = bg)
-                    if (glassEnabled) {
-                        val r1 = size.minDimension * 0.70f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    primary.copy(alpha = if (isDark) 0.15f else 0.10f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.15f, size.height * 0.18f),
-                                radius = r1
+                    val ambientScale = if (glassEnabled) 1f else 0.72f
+                    val r1 = size.minDimension * 0.70f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                primary.copy(alpha = (if (isDark) 0.15f else 0.10f) * ambientScale),
+                                Color.Transparent
                             ),
-                            radius = r1,
-                            center = Offset(size.width * 0.15f, size.height * 0.18f)
-                        )
-                        val r2 = size.minDimension * 0.62f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    tertiary.copy(alpha = if (isDark) 0.12f else 0.085f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.86f, size.height * 0.44f),
-                                radius = r2
+                            center = Offset(size.width * 0.15f, size.height * 0.18f),
+                            radius = r1
+                        ),
+                        radius = r1,
+                        center = Offset(size.width * 0.15f, size.height * 0.18f)
+                    )
+                    val r2 = size.minDimension * 0.62f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                tertiary.copy(alpha = (if (isDark) 0.12f else 0.085f) * ambientScale),
+                                Color.Transparent
                             ),
-                            radius = r2,
-                            center = Offset(size.width * 0.86f, size.height * 0.44f)
-                        )
-                        val r3 = size.minDimension * 0.60f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    secondary.copy(alpha = if (isDark) 0.11f else 0.075f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.24f, size.height * 0.82f),
-                                radius = r3
+                            center = Offset(size.width * 0.86f, size.height * 0.44f),
+                            radius = r2
+                        ),
+                        radius = r2,
+                        center = Offset(size.width * 0.86f, size.height * 0.44f)
+                    )
+                    val r3 = size.minDimension * 0.60f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                secondary.copy(alpha = (if (isDark) 0.11f else 0.075f) * ambientScale),
+                                Color.Transparent
                             ),
-                            radius = r3,
-                            center = Offset(size.width * 0.24f, size.height * 0.82f)
-                        )
-                    }
+                            center = Offset(size.width * 0.24f, size.height * 0.82f),
+                            radius = r3
+                        ),
+                        radius = r3,
+                        center = Offset(size.width * 0.24f, size.height * 0.82f)
+                    )
                 }
             }
         }
@@ -653,17 +658,17 @@ fun LiquidGlassTopBar(
 ) {
     val isDark = isSystemInDarkTheme()
     val glassEnabled = ThemeState.liquidGlassEnabled
-    val useGlass = glassEnabled && backdrop != null
+    val hasBackdrop = backdrop != null
     val topTint = LiquidGlass.floatingChromeColor(
         chromeBase = MaterialTheme.colorScheme.surface,
         isDark = isDark,
-        enabled = useGlass
+        enabled = glassEnabled
     )
     Column(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (useGlass) {
+                if (hasBackdrop) {
                     Modifier.liquidGlassSurface(
                         backdrop = backdrop,
                         shape = RectangleShape,
@@ -672,10 +677,11 @@ fun LiquidGlassTopBar(
                         enabled = true,
                         cornerRadius = 0.dp,
                         blurRadius = 20.dp,
-                        flatSheet = true
+                        flatSheet = true,
+                        gaussianBlurOnly = !glassEnabled
                     )
                 } else {
-                    Modifier.background(MaterialTheme.colorScheme.background)
+                    Modifier.background(topTint)
                 }
             )
     ) {
@@ -688,12 +694,14 @@ fun LiquidGlassTopBar(
             navigationIcon = navigationIcon,
             actions = actions
         )
-        if (useGlass) {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.65f)
-            )
-        }
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = if (glassEnabled) {
+                if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+            }
+        )
     }
 }
 
@@ -721,14 +729,14 @@ fun LiquidGlassButton(
 ) {
     val isDark = isSystemInDarkTheme()
     val glassEnabled = ThemeState.liquidGlassEnabled
-    val useGlass = glassEnabled && backdrop != null
+    val hasBackdrop = backdrop != null
     val shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val colors = MaterialTheme.colorScheme
 
     val (glassTint, solidBg, fgColor, accentRim) = when (variant) {
         LiquidGlassButtonVariant.PRIMARY -> QuadColor(
-            colors.primary.copy(alpha = if (isDark) 0.66f else 0.78f),
+            colors.primary.copy(alpha = if (glassEnabled) (if (isDark) 0.66f else 0.78f) else (if (isDark) 0.80f else 0.88f)),
             colors.primary,
             colors.onPrimary,
             colors.primary
@@ -738,13 +746,13 @@ fun LiquidGlassButton(
                 if (isDark) Color(0xFF22252C) else Color(0xFFFFFFFF),
                 colors.secondaryContainer,
                 if (isDark) 0.62f else 0.70f
-            ).copy(alpha = if (isDark) 0.64f else 0.74f),
+            ).copy(alpha = if (glassEnabled) (if (isDark) 0.64f else 0.74f) else (if (isDark) 0.76f else 0.84f)),
             colors.secondaryContainer,
             colors.onSecondaryContainer,
             colors.secondary
         )
         LiquidGlassButtonVariant.NEUTRAL -> QuadColor(
-            LiquidGlass.floatingOrbTint(colors.surface, colors.primary, isDark, enabled = true),
+            LiquidGlass.floatingOrbTint(colors.surface, colors.primary, isDark, enabled = glassEnabled),
             colors.surfaceContainerHigh,
             colors.onSurface,
             colors.primary
@@ -754,7 +762,7 @@ fun LiquidGlassButton(
                 if (isDark) Color(0xFF2A181B) else Color(0xFFFFF8F8),
                 colors.errorContainer,
                 0.76f
-            ).copy(alpha = if (isDark) 0.68f else 0.78f),
+            ).copy(alpha = if (glassEnabled) (if (isDark) 0.68f else 0.78f) else (if (isDark) 0.80f else 0.86f)),
             colors.errorContainer,
             colors.onErrorContainer,
             colors.error
@@ -766,7 +774,7 @@ fun LiquidGlassButton(
         outlineVariant = colors.outlineVariant,
         isDark = isDark,
         enabled = glassEnabled,
-        width = if (glassEnabled) 0.9.dp else 0.5.dp
+        width = if (glassEnabled) 0.9.dp else 0.6.dp
     )
 
     Row(
@@ -775,7 +783,7 @@ fun LiquidGlassButton(
             .then(if (enabled) Modifier.pressScale(interactionSource, pressedScale = 0.96f) else Modifier)
             .clip(shape)
             .then(
-                if (useGlass) {
+                if (hasBackdrop) {
                     Modifier.liquidGlassSurface(
                         backdrop = backdrop,
                         shape = shape,
@@ -785,11 +793,12 @@ fun LiquidGlassButton(
                         cornerRadius = cornerRadius,
                         blurRadius = 16.dp,
                         refraction = 10.dp,
-                        dispersion = 1.3.dp
+                        dispersion = 1.3.dp,
+                        gaussianBlurOnly = !glassEnabled
                     )
                 } else {
                     Modifier.background(
-                        if (glassEnabled) glassTint.copy(alpha = 0.88f) else solidBg,
+                        if (glassEnabled) glassTint.copy(alpha = 0.88f) else solidBg.copy(alpha = 0.90f),
                         shape
                     )
                 }
@@ -839,7 +848,7 @@ fun LiquidGlassIconOrb(
     content: @Composable BoxScope.() -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val useGlass = glassEnabled && backdrop != null
+    val hasBackdrop = backdrop != null
     Box(
         modifier = modifier
             .size(size)
@@ -853,17 +862,18 @@ fun LiquidGlassIconOrb(
             )
             .clip(CircleShape)
             .then(
-                if (useGlass) {
+                if (hasBackdrop) {
                     Modifier.liquidGlassSurface(
                         backdrop = backdrop,
                         shape = CircleShape,
-                        tint = tint,
+                        tint = if (glassEnabled) tint else solidFallbackColor,
                         isDark = isDark,
                         enabled = true,
                         cornerRadius = size / 2,
                         blurRadius = 15.dp,
                         refraction = 9.dp,
-                        dispersion = 1.25.dp
+                        dispersion = 1.25.dp,
+                        gaussianBlurOnly = !glassEnabled
                     )
                 } else {
                     Modifier.background(solidFallbackColor, CircleShape)
@@ -889,7 +899,7 @@ fun LiquidGlassIconOrb(
 }
 
 /**
- * 精准贴合内容的液态玻璃胶囊（绝不触发 48dp 高度膨胀与灰色外框）。
+ * 精准贴合内容的液态玻璃胶囊（绝不触发 48dp 高度膨胀与灰色外框）；关闭液态玻璃时自动降级为高斯模糊。
  */
 @Composable
 fun LiquidGlassCapsule(
@@ -907,7 +917,7 @@ fun LiquidGlassCapsule(
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
-    val useGlass = glassEnabled && backdrop != null
+    val hasBackdrop = backdrop != null
     Row(
         modifier = modifier
             .then(
@@ -919,17 +929,18 @@ fun LiquidGlassCapsule(
             )
             .clip(shape)
             .then(
-                if (useGlass) {
+                if (hasBackdrop) {
                     Modifier.liquidGlassSurface(
                         backdrop = backdrop,
                         shape = shape,
-                        tint = tint,
+                        tint = if (glassEnabled) tint else solidFallbackColor,
                         isDark = isDark,
                         enabled = true,
                         cornerRadius = cornerRadius,
                         blurRadius = 15.dp,
                         refraction = 8.5.dp,
-                        dispersion = 1.15.dp
+                        dispersion = 1.15.dp,
+                        gaussianBlurOnly = !glassEnabled
                     )
                 } else {
                     Modifier.background(solidFallbackColor, shape)
@@ -1440,13 +1451,18 @@ fun LiquidGlassCheckbox(
 
 object LiquidGlass {
 
+    fun resolveSurfaceMode(liquidGlassEnabled: Boolean): GlassSurfaceMode =
+        if (liquidGlassEnabled) GlassSurfaceMode.LIQUID_GLASS else GlassSurfaceMode.GAUSSIAN_BLUR
+
     fun sheetContainerColor(
         background: Color,
         primary: Color,
         isDark: Boolean,
         enabled: Boolean
     ): Color {
-        if (!enabled) return background
+        if (!enabled) {
+            return background.copy(alpha = if (isDark) 0.78f else 0.84f)
+        }
         val crystalBase = if (isDark) {
             lerp(Color(0xFF191A1E), primary, 0.06f)
         } else {
@@ -1461,7 +1477,9 @@ object LiquidGlass {
         isDark: Boolean,
         enabled: Boolean
     ): Color {
-        if (!enabled) return surface
+        if (!enabled) {
+            return surface.copy(alpha = if (isDark) 0.74f else 0.80f)
+        }
         val crystalCard = if (isDark) {
             lerp(Color(0xFF1D1F25), primary, 0.05f)
         } else {
@@ -1471,7 +1489,7 @@ object LiquidGlass {
     }
 
     fun floatingChromeColor(
-        @Suppress("UNUSED_PARAMETER") chromeBase: Color,
+        chromeBase: Color,
         isDark: Boolean,
         enabled: Boolean
     ): Color {
@@ -1482,26 +1500,18 @@ object LiquidGlass {
                 Color(0xFFFCFCFE).copy(alpha = 0.70f)
             }
         } else {
-            if (isDark) {
-                Color(0xFF1B1C20).copy(alpha = 0.94f)
-            } else {
-                Color(0xFFFCFCFD).copy(alpha = 0.95f)
-            }
+            chromeBase.copy(alpha = if (isDark) 0.76f else 0.82f)
         }
     }
 
     fun floatingOrbTint(
-        @Suppress("UNUSED_PARAMETER") surfaceBase: Color,
+        surfaceBase: Color,
         primary: Color,
         isDark: Boolean,
         enabled: Boolean
     ): Color {
         if (!enabled) {
-            return if (isDark) {
-                Color(0xFF23252A).copy(alpha = 0.90f)
-            } else {
-                Color(0xFFFCFCFE).copy(alpha = 0.93f)
-            }
+            return surfaceBase.copy(alpha = if (isDark) 0.74f else 0.82f)
         }
         val base = if (isDark) {
             lerp(Color(0xFF202228), primary, 0.06f)
@@ -1519,7 +1529,7 @@ object LiquidGlass {
         width: Dp = 0.9.dp
     ): BorderStroke {
         if (!enabled) {
-            return BorderStroke(0.5.dp, outlineVariant.copy(alpha = 0.50f))
+            return BorderStroke(0.6.dp, outlineVariant.copy(alpha = if (isDark) 0.42f else 0.52f))
         }
         val specularTopLeft = Color.White.copy(alpha = if (isDark) 0.42f else 0.94f)
         val tintMid = primary.copy(alpha = if (isDark) 0.26f else 0.18f)

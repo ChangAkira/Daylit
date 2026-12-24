@@ -9,15 +9,23 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.changakira.daylit.data.dao.DeletedPhotoDao
 import com.changakira.daylit.data.dao.MediaNoteDao
 import com.changakira.daylit.data.dao.PhotoInfoDao
+import com.changakira.daylit.data.dao.PhotoReminderDao
 import com.changakira.daylit.data.dao.ReviewedPhotoDao
 import com.changakira.daylit.data.model.DeletedPhotoRecord
 import com.changakira.daylit.data.model.MediaNote
 import com.changakira.daylit.data.model.PhotoInfo
+import com.changakira.daylit.data.model.PhotoReminder
 import com.changakira.daylit.data.model.ReviewedPhoto
 
 @Database(
-    entities = [PhotoInfo::class, DeletedPhotoRecord::class, ReviewedPhoto::class, MediaNote::class],
-    version = 4,
+    entities = [
+        PhotoInfo::class,
+        DeletedPhotoRecord::class,
+        ReviewedPhoto::class,
+        MediaNote::class,
+        PhotoReminder::class
+    ],
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -25,6 +33,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun deletedPhotoDao(): DeletedPhotoDao
     abstract fun reviewedPhotoDao(): ReviewedPhotoDao
     abstract fun mediaNoteDao(): MediaNoteDao
+    abstract fun photoReminderDao(): PhotoReminderDao
 
     companion object {
         @Volatile
@@ -58,6 +67,30 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `photo_reminders` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `photoUri` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `note` TEXT NOT NULL,
+                        `triggerAtMillis` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `isFired` INTEGER NOT NULL,
+                        `albumName` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `bucketId` INTEGER NOT NULL,
+                        `isVideo` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_photo_reminders_photoUri` ON `photo_reminders` (`photoUri`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_photo_reminders_triggerAtMillis` ON `photo_reminders` (`triggerAtMillis`)")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -65,7 +98,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "photos_manager_database"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

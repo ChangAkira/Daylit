@@ -146,16 +146,23 @@ import com.changakira.daylit.data.model.PhotoAction
 import com.changakira.daylit.data.model.PhotoSelection
 import com.changakira.daylit.data.incremental.IncrementalPhotoTracker
 import com.changakira.daylit.data.model.PhotoInfo
+import com.changakira.daylit.data.model.PhotoReminder
 import com.changakira.daylit.data.repository.MediaNoteRepository
+import com.changakira.daylit.data.repository.PhotoReminderRepository
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.ReviewRepository
 import com.changakira.daylit.data.session.SessionPreloader
 import com.changakira.daylit.data.session.SessionStore
+import com.changakira.daylit.ui.components.EmbeddedPhotoReminderSheet
+import com.changakira.daylit.ui.components.ReminderLeftSemicircleWheelOverlay
 import com.changakira.daylit.ui.components.pressScale
+import com.changakira.daylit.ui.components.resolveLeftSemicircleReminderOption
 import com.changakira.daylit.ui.settings.SettingsActivity
 import com.changakira.daylit.ui.settings.detentTick
 import com.changakira.daylit.util.PhotoLocator
+import com.changakira.daylit.util.PhotoReminderScheduler
+import com.changakira.daylit.util.ReminderWheelOption
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -265,6 +272,7 @@ fun FloatingWindowContent(
     val preferencesRepository = remember { PreferencesRepository(context) }
     val reviewRepository = remember { ReviewRepository(context) }
     val mediaNoteRepository = remember { MediaNoteRepository(context) }
+    val photoReminderRepository = remember { PhotoReminderRepository(context) }
     val scope = rememberCoroutineScope()
 
     val density = LocalDensity.current
@@ -286,7 +294,10 @@ fun FloatingWindowContent(
     val allExistingTags = remember(notesMap) {
         MediaNoteRepository.collectDistinctTags(notesMap.values)
     }
+    val activeRemindersByUri by photoReminderRepository.activeRemindersByUriFlow
+        .collectAsState(initial = emptyMap())
     var editingNotePhoto by remember { mutableStateOf<PhotoInfo?>(null) }
+    var reminderEditorTarget by remember { mutableStateOf<Pair<PhotoInfo, ReminderWheelOption>?>(null) }
     var sheetVisible by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
     val sheetDragOffset = remember { Animatable(0f) }
@@ -363,6 +374,7 @@ fun FloatingWindowContent(
     DisposableEffect(onRegisterBackHandler) {
         onRegisterBackHandler {
             when {
+                reminderEditorTarget != null -> reminderEditorTarget = null
                 editingNotePhoto != null -> editingNotePhoto = null
                 showMovePicker -> showMovePicker = false
                 else -> closeWithAnimation(onDismiss)
@@ -371,12 +383,12 @@ fun FloatingWindowContent(
         onDispose { }
     }
 
-    DisposableEffect(editingNotePhoto != null) {
-        if (editingNotePhoto != null) {
+    DisposableEffect(editingNotePhoto != null || reminderEditorTarget != null) {
+        if (editingNotePhoto != null || reminderEditorTarget != null) {
             onFocusableChange(true)
         }
         onDispose {
-            if (!showMovePicker) {
+            if (!showMovePicker && editingNotePhoto == null && reminderEditorTarget == null) {
                 onFocusableChange(false)
             }
         }
@@ -712,7 +724,10 @@ fun FloatingWindowContent(
                     delay(350L)
                     if (isClosing) return@launch
                     try {
-                        val cleanedAlbums = photoRepository.syncStoredAlbums(preferencesRepository)
+                        val cleanedAlbums = photoRepository.syncStoredAlbums(
+                            preferencesRepository,
+                            forceRefresh = true
+                        )
                         enabledAlbums = cleanedAlbums
                         val addedInc = IncrementalPhotoTracker.scanAndEnqueue(context)
                         val changed = SessionStore.syncWithMediaStore(context, cleanedAlbums)
@@ -733,6 +748,11 @@ fun FloatingWindowContent(
         runCatching {
             context.contentResolver.registerContentObserver(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+            context.contentResolver.registerContentObserver(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 true,
                 observer
             )
@@ -877,7 +897,7 @@ fun FloatingWindowContent(
                             .fillMaxSize()
                             .liquidGlassSource(
                                 backdrop = sheetBackdrop,
-                                enabled = liquidGlassEnabled && (showMovePicker || editingNotePhoto != null),
+                                enabled = showMovePicker || editingNotePhoto != null || reminderEditorTarget != null,
                                 backgroundColor = sheetContainerColor
                             )
                     ) {
@@ -998,11 +1018,12 @@ fun FloatingWindowContent(
                                     deleteEffect = deleteEffect,
                                     deferAnimationEnabled = deferAnimationEnabled,
                                     liquidGlassEnabled = liquidGlassEnabled,
-                                    hideTopActions = showMovePicker || editingNotePhoto != null,
+                                    hideTopActions = showMovePicker || editingNotePhoto != null || reminderEditorTarget != null,
                                     likedUris = likedUriSet,
                                     lockedUris = lockedPhotoUris,
                                     lockedAlbums = lockedAlbums,
                                     notesMap = notesMap,
+                                    activeRemindersByUri = activeRemindersByUri,
                                     deselectedConfirmUris = deselectedConfirmUris,
                                     isConfirmProcessing = isConfirmProcessing,
                                     onToggleConfirmUri = { uri ->
@@ -1016,6 +1037,9 @@ fun FloatingWindowContent(
                                     onCancelConfirmRound = { cancelConfirmRound() },
                                     onEditNote = { targetPhoto ->
                                         editingNotePhoto = targetPhoto
+                                    },
+                                    onRequestReminder = { targetPhoto, wheelOption ->
+                                        reminderEditorTarget = targetPhoto to wheelOption
                                     },
                                     onToggleLike = { uri ->
                                         scope.launch { preferencesRepository.toggleLike(uri) }
@@ -1374,6 +1398,67 @@ fun FloatingWindowContent(
                             }
                         }
                     }
+
+                    // 悬浮窗内嵌图片待办提醒编辑面板（不创建子 Dialog Window，兼容 TYPE_APPLICATION_OVERLAY）
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = reminderEditorTarget != null,
+                        modifier = Modifier.fillMaxSize(),
+                        enter = fadeIn(tween(160)) + slideInVertically(
+                            animationSpec = spring(
+                                dampingRatio = 0.88f,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            initialOffsetY = { it / 6 }
+                        ),
+                        exit = fadeOut(tween(130)) + slideOutVertically(
+                            animationSpec = tween(150, easing = FastOutSlowInEasing),
+                            targetOffsetY = { it / 6 }
+                        )
+                    ) {
+                        val activeReminderReq = reminderEditorTarget
+                        if (activeReminderReq != null) {
+                            val (targetPhoto, initialOption) = activeReminderReq
+                            val existingReminder = activeRemindersByUri[targetPhoto.uri]
+                            EmbeddedPhotoReminderSheet(
+                                initialOption = initialOption,
+                                existingReminder = existingReminder,
+                                liquidGlassEnabled = liquidGlassEnabled,
+                                onFocusableChange = onFocusableChange,
+                                onDismiss = { reminderEditorTarget = null },
+                                onSave = { triggerAtMillis, title, note ->
+                                    reminderEditorTarget = null
+                                    scope.launch {
+                                        val saved = photoReminderRepository.scheduleOrUpdate(
+                                            photo = targetPhoto,
+                                            triggerAtMillis = triggerAtMillis,
+                                            title = title,
+                                            note = note,
+                                            existingId = existingReminder?.id
+                                        )
+                                        val label = PhotoReminderScheduler.formatTriggerTimeLabel(saved.triggerAtMillis)
+                                        Toast.makeText(
+                                            context.applicationContext,
+                                            context.getString(R.string.reminder_saved_toast, label),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                onCancelExisting = existingReminder?.let { existing ->
+                                    {
+                                        reminderEditorTarget = null
+                                        scope.launch {
+                                            photoReminderRepository.cancelAndDelete(existing.id)
+                                            Toast.makeText(
+                                                context.applicationContext,
+                                                context.getString(R.string.reminder_canceled_toast),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
                     }
                 }
             }
@@ -1491,7 +1576,7 @@ internal fun MoveAlbumPickerOverlay(
     }
 
     val overlayBackdrop = LocalLiquidGlassBackdrop.current
-    val useOverlayLiveGlass = embeddedInSheet && pickerGlassEnabled && overlayBackdrop != null
+    val useOverlayLiveGlass = embeddedInSheet && overlayBackdrop != null
     val overlayShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     val overlayTint = if (embeddedInSheet) {
         val baseSurface = if (pickerGlassEnabled) {
@@ -1531,7 +1616,8 @@ internal fun MoveAlbumPickerOverlay(
                         enabled = true,
                         cornerRadius = 24.dp,
                         blurRadius = 22.dp,
-                        flatSheet = true
+                        flatSheet = true,
+                        gaussianBlurOnly = !pickerGlassEnabled
                     )
                 } else {
                     Modifier
@@ -1961,12 +2047,14 @@ fun PhotoViewerContent(
     lockedUris: Set<String> = emptySet(),
     lockedAlbums: Set<String> = emptySet(),
     notesMap: Map<String, String> = emptyMap(),
+    activeRemindersByUri: Map<String, PhotoReminder> = emptyMap(),
     deselectedConfirmUris: Set<String> = emptySet(),
     isConfirmProcessing: Boolean = false,
     onToggleConfirmUri: (String) -> Unit = {},
     onExecuteConfirmRound: () -> Unit = {},
     onCancelConfirmRound: () -> Unit = {},
     onEditNote: (PhotoInfo) -> Unit = {},
+    onRequestReminder: (PhotoInfo, ReminderWheelOption) -> Unit = { _, _ -> },
     onToggleLike: (String) -> Unit = {},
     onToggleLock: (PhotoSelection) -> Unit = {},
     onSharePhoto: (PhotoSelection) -> Unit = {},
@@ -2107,9 +2195,14 @@ fun PhotoViewerContent(
     var deferBtnCenterInRoot by remember { mutableStateOf(Offset.Zero) }
     var deferWheelActive by remember { mutableStateOf(false) }
     var hoveredDeferOption by remember { mutableStateOf<DeferOption?>(null) }
+    var reminderBtnCenterInRoot by remember { mutableStateOf(Offset.Zero) }
+    var reminderWheelActive by remember { mutableStateOf(false) }
+    var hoveredReminderOption by remember { mutableStateOf<ReminderWheelOption?>(null) }
     LaunchedEffect(activeAnchorKey) {
         deferWheelActive = false
         hoveredDeferOption = null
+        reminderWheelActive = false
+        hoveredReminderOption = null
     }
 
     Box(
@@ -2465,10 +2558,10 @@ fun PhotoViewerContent(
                     .fillMaxSize()
                     .liquidGlassSource(
                         backdrop = photoBackdrop,
-                        enabled = liquidGlassEnabled && !isConfirmPage,
+                        enabled = !isConfirmPage,
                         backgroundColor = pagerCanvasBg
                     ),
-                userScrollEnabled = !activePageZoomed && !deferWheelActive && !isConfirmProcessing,
+                userScrollEnabled = !activePageZoomed && !deferWheelActive && !reminderWheelActive && !isConfirmProcessing,
                 pageSpacing = 12.dp,
                 beyondViewportPageCount = 1,
                 flingBehavior = pagerFlingBehavior,
@@ -3393,6 +3486,133 @@ fun PhotoViewerContent(
                     )
                 }
 
+                // ①-b 图片待办提醒按钮（统一 38dp 精准圆径，长按呼出左半圆轮盘：10分钟后 / 1小时后 / 自定义时间）
+                val hasActiveReminder = activeRemindersByUri.containsKey(currentPhotoUri)
+                val reminderInnerCancelPx = remember(viewerDensity) { with(viewerDensity) { 26.dp.toPx() } }
+                val reminderMaxSelectPx = remember(viewerDensity) { with(viewerDensity) { 185.dp.toPx() } }
+                val reminderImmediateDragPx = remember(viewerDensity) { with(viewerDensity) { 6.dp.toPx() } }
+                val latestPhotoInfoForReminder by rememberUpdatedState(photoSelection.photoInfo)
+                val latestOnRequestReminder by rememberUpdatedState(onRequestReminder)
+                val reminderBtnScale by animateFloatAsState(
+                    targetValue = if (reminderWheelActive) 1.08f else 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "reminderBtnScale"
+                )
+                val reminderOrbTint = if (hasActiveReminder || reminderWheelActive) {
+                    lerp(glassOrbTint, MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f), 0.56f)
+                } else {
+                    glassOrbTint
+                }
+                LiquidGlassIconOrb(
+                    size = floatingOrbSize,
+                    backdrop = photoBackdrop,
+                    glassEnabled = liquidGlassEnabled,
+                    isDark = viewerIsDark,
+                    tint = reminderOrbTint,
+                    solidFallbackColor = if (hasActiveReminder || reminderWheelActive) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+                    } else {
+                        solidOrbBg
+                    },
+                    border = if (hasActiveReminder || reminderWheelActive) {
+                        BorderStroke(
+                            width = if (reminderWheelActive) 1.1.dp else 0.85.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.68f)
+                        )
+                    } else {
+                        orbRimBorder
+                    },
+                    onClick = null,
+                    modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = reminderBtnScale
+                            scaleY = reminderBtnScale
+                        }
+                        .onGloballyPositioned { coords ->
+                            val pos = coords.positionInRoot()
+                            reminderBtnCenterInRoot = Offset(
+                                pos.x + coords.size.width / 2f,
+                                pos.y + coords.size.height / 2f
+                            )
+                        }
+                        .pointerInput(reminderInnerCancelPx, reminderMaxSelectPx, reminderImmediateDragPx) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                var wheelOpened = false
+                                var finalChoice: ReminderWheelOption? = null
+                                val holdOpenJob = viewerScope.launch {
+                                    delay(90L)
+                                    wheelOpened = true
+                                    reminderWheelActive = true
+                                }
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                        if (change == null) {
+                                            finalChoice = null
+                                            break
+                                        }
+                                        val center = Offset(size.width / 2f, size.height / 2f)
+                                        val dx = change.position.x - center.x
+                                        val dy = change.position.y - center.y
+                                        if (change.pressed) {
+                                            if (change.positionChanged()) change.consume()
+                                            if (!wheelOpened && hypot(dx, dy) >= reminderImmediateDragPx) {
+                                                holdOpenJob.cancel()
+                                                wheelOpened = true
+                                                reminderWheelActive = true
+                                            }
+                                            if (wheelOpened) {
+                                                hoveredReminderOption = resolveLeftSemicircleReminderOption(
+                                                    dx = dx,
+                                                    dy = dy,
+                                                    innerRadiusPx = reminderInnerCancelPx,
+                                                    maxRadiusPx = reminderMaxSelectPx
+                                                )
+                                            }
+                                        } else {
+                                            change.consume()
+                                            finalChoice = if (wheelOpened) {
+                                                resolveLeftSemicircleReminderOption(
+                                                    dx = dx,
+                                                    dy = dy,
+                                                    innerRadiusPx = reminderInnerCancelPx,
+                                                    maxRadiusPx = reminderMaxSelectPx
+                                                )
+                                            } else {
+                                                ReminderWheelOption.MINUTES_10
+                                            }
+                                            break
+                                        }
+                                    }
+                                } finally {
+                                    holdOpenJob.cancel()
+                                    reminderWheelActive = false
+                                    hoveredReminderOption = null
+                                }
+                                if (finalChoice != null) {
+                                    latestOnRequestReminder(latestPhotoInfoForReminder, finalChoice)
+                                }
+                            }
+                        }
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_reminder_bell),
+                        contentDescription = stringResource(R.string.reminder_action_label),
+                        tint = if (hasActiveReminder || reminderWheelActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
                 // ② 上锁保护按钮（统一 38dp 精准圆径）
                 val lockOrbTint = if (isCurrentLocked) {
                     lerp(glassOrbTint, lockAmberColor.copy(alpha = 0.40f), 0.45f)
@@ -3937,6 +4157,15 @@ fun PhotoViewerContent(
             visible = !isConfirmPage && deferWheelActive && deferBtnCenterInRoot != Offset.Zero,
             anchorInParent = deferBtnCenterInRoot - viewerRootInWindow,
             hoveredOption = hoveredDeferOption,
+            liquidGlassEnabled = liquidGlassEnabled,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 按住图片待办提醒按钮呼出的左半圆轮盘浮层
+        ReminderLeftSemicircleWheelOverlay(
+            visible = !isConfirmPage && reminderWheelActive && reminderBtnCenterInRoot != Offset.Zero,
+            anchorInParent = reminderBtnCenterInRoot - viewerRootInWindow,
+            hoveredOption = hoveredReminderOption,
             liquidGlassEnabled = liquidGlassEnabled,
             modifier = Modifier.fillMaxSize()
         )
