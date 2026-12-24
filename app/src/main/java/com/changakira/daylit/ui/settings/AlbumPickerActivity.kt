@@ -42,6 +42,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import android.widget.Toast
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -129,6 +132,7 @@ fun AlbumPickerScreen(
     val preferencesRepository = remember { PreferencesRepository(context) }
     val scope = rememberCoroutineScope()
     var allAlbums by remember { mutableStateOf<List<String>>(emptyList()) }
+    var isForceRefreshing by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     val filteredAlbums = remember(allAlbums, searchQuery) {
         PhotoRepository.filterAlbumNames(allAlbums, searchQuery)
@@ -255,6 +259,64 @@ fun AlbumPickerScreen(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.cd_back)
                         )
+                    }
+                },
+                actions = {
+                    IconButton(
+                        enabled = !isForceRefreshing,
+                        onClick = {
+                            if (!isForceRefreshing) {
+                                isForceRefreshing = true
+                                scope.launch {
+                                    Toast.makeText(
+                                        context.applicationContext,
+                                        R.string.gallery_force_refreshing_albums,
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    try {
+                                        val result = photoRepository.forceRefreshAllAlbumNames(
+                                            preferencesRepository = preferencesRepository
+                                        )
+                                        val latestNames = withContext(Dispatchers.IO) {
+                                            photoRepository.getAllAlbumNames(forceRefresh = true)
+                                        }
+                                        allAlbums = latestNames
+                                        if (!isIncrementalMode) {
+                                            withContext(Dispatchers.IO) {
+                                                val cleanedEnabled = photoRepository.syncStoredAlbums(
+                                                    preferencesRepository,
+                                                    forceRefresh = true
+                                                )
+                                                SessionStore.syncWithMediaStore(context, cleanedEnabled)
+                                            }
+                                        }
+                                        SessionPreloader.markMediaDirty()
+                                        Toast.makeText(
+                                            context.applicationContext,
+                                            context.getString(
+                                                R.string.gallery_force_refresh_done,
+                                                result.totalCount
+                                            ),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } finally {
+                                        isForceRefreshing = false
+                                    }
+                                }
+                            }
+                        }
+                    ) {
+                        if (isForceRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = stringResource(R.string.album_refresh_cd)
+                            )
+                        }
                     }
                 }
             )

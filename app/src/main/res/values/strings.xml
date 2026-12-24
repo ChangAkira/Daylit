@@ -646,4 +646,16 @@
     <string name="settings_exact_alarm_info_title">精确提醒闹钟说明</string>
     <string name="settings_exact_alarm_info_body">用于确保「图片待办提醒」在您设定的时间准时触发弹窗、通知与轻微震动。\n不授予时系统仍会投递提醒，但在省电模式下可能出现数分钟延迟。</string>
 
+    <string name="reminder_pick_date">选日期</string>
+    <string name="reminder_tap_adjust_time">点击调整时间</string>
+    <string name="reminder_picker_back">返回</string>
+    <string name="reminder_picker_done">确定</string>
+    <string name="reminder_time_picker_title">选择提醒时间</string>
+    <string name="reminder_calendar_title">选择提醒日期</string>
+    <string name="gallery_force_refresh_albums">刷新全部相册名称</string>
+    <string name="gallery_force_refreshing_albums">正在重新扫描相册…</string>
+    <string name="gallery_force_refresh_done">已刷新 %1$d 个相册</string>
+    <string name="gallery_force_refresh_renamed">已同步 %1$d 个更名相册（共 %2$d 个）</string>
+    <string name="album_refresh_cd">强制刷新全部相册名称</string>
+
 </resources>

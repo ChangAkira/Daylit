@@ -40,12 +40,83 @@ object PhotoReminderScheduler {
     ): Long {
         return Calendar.getInstance().apply {
             timeInMillis = nowMillis
-            add(Calendar.DAY_OF_YEAR, dayOffset.coerceIn(0, 30))
+            add(Calendar.DAY_OF_YEAR, dayOffset.coerceIn(0, 3650))
             set(Calendar.HOUR_OF_DAY, hourOfDay.coerceIn(0, 23))
             set(Calendar.MINUTE, minute.coerceIn(0, 59))
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
+    }
+
+    /**
+     * 计算指定公历年月日 + 时分对应的精确时间戳（month 为 Calendar.MONTH，0..11）。
+     */
+    fun computeExactCustomDateTriggerMillis(
+        year: Int,
+        month: Int,
+        dayOfMonth: Int,
+        hourOfDay: Int,
+        minute: Int
+    ): Long {
+        return Calendar.getInstance().apply {
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month.coerceIn(Calendar.JANUARY, Calendar.DECEMBER))
+            set(Calendar.DAY_OF_MONTH, dayOfMonth.coerceIn(1, 31))
+            set(Calendar.HOUR_OF_DAY, hourOfDay.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    /**
+     * 计算目标日期相对今天的自然日偏移（今天=0，明天=1，昨天=-1），避开夏令时 23/25 小时误差。
+     */
+    fun dayOffsetFromToday(
+        year: Int,
+        month: Int,
+        dayOfMonth: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        val today = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, 12)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val target = Calendar.getInstance().apply {
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month.coerceIn(Calendar.JANUARY, Calendar.DECEMBER))
+            set(Calendar.DAY_OF_MONTH, dayOfMonth.coerceIn(1, 31))
+            set(Calendar.HOUR_OF_DAY, 12)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val diffMs = target.timeInMillis - today.timeInMillis
+        val dayMs = 24L * 60L * 60L * 1000L
+        return kotlin.math.round(diffMs.toDouble() / dayMs.toDouble()).toInt()
+    }
+
+    fun formatDateChipLabel(
+        year: Int,
+        month: Int,
+        dayOfMonth: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        val offset = dayOffsetFromToday(year, month, dayOfMonth, nowMillis)
+        if (offset == 0) return "今天"
+        if (offset == 1) return "明天"
+        val todayYear = Calendar.getInstance().apply { timeInMillis = nowMillis }.get(Calendar.YEAR)
+        val pattern = if (year == todayYear) "M月d日" else "yyyy年M月d日"
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month.coerceIn(Calendar.JANUARY, Calendar.DECEMBER))
+            set(Calendar.DAY_OF_MONTH, dayOfMonth.coerceIn(1, 31))
+            set(Calendar.HOUR_OF_DAY, 12)
+        }
+        return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(cal.timeInMillis))
     }
 
     /**
@@ -78,7 +149,9 @@ object PhotoReminderScheduler {
         return when {
             isSameDay(target, today) -> "今天 $timePart"
             isSameDay(target, tomorrow) -> "明天 $timePart"
-            else -> SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date(triggerAtMillis))
+            target.get(Calendar.YEAR) == today.get(Calendar.YEAR) ->
+                SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date(triggerAtMillis))
+            else -> SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.getDefault()).format(Date(triggerAtMillis))
         }
     }
 

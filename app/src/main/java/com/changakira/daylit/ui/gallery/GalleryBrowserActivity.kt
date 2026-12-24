@@ -735,6 +735,7 @@ private fun GalleryBrowserScreen(
 
     var rawAlbums by remember { mutableStateOf<List<PhotoRepository.GalleryAlbumSummary>>(emptyList()) }
     var isAlbumsLoaded by remember { mutableStateOf(false) }
+    var isRefreshingAlbums by remember { mutableStateOf(false) }
     var tagGroupedAlbums by remember { mutableStateOf<List<PhotoRepository.GalleryAlbumSummary>>(emptyList()) }
     var isTagAlbumsLoading by remember { mutableStateOf(false) }
     var mediaRefreshNonce by remember { mutableIntStateOf(0) }
@@ -1777,6 +1778,53 @@ private fun GalleryBrowserScreen(
                         onClearFilterTags = { selectedFilterTags = emptySet() },
                         tagFilteredHits = tagFilteredHits,
                         noteSearchHits = noteSearchHits,
+                        isRefreshingAlbums = isRefreshingAlbums,
+                        onForceRefreshAlbumNames = {
+                            if (!isRefreshingAlbums) {
+                                isRefreshingAlbums = true
+                                scope.launch {
+                                    Toast.makeText(
+                                        context.applicationContext,
+                                        R.string.gallery_force_refreshing_albums,
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    try {
+                                        val result = photoRepository.forceRefreshAllAlbumNames(
+                                            preferencesRepository = preferencesRepository,
+                                            previousAlbums = rawAlbums
+                                        )
+                                        val likeKey = albumCacheKey(PhotoRepository.LIKE_ALBUM_BUCKET_ID, "")
+                                        albumPhotosCache.keys
+                                            .filter { !it.startsWith("tag:") && it != likeKey }
+                                            .toList()
+                                            .forEach { albumPhotosCache.remove(it) }
+                                        rawAlbums = result.albums
+                                        isAlbumsLoaded = true
+                                        SessionPreloader.markMediaDirty()
+                                        mediaRefreshNonce++
+                                        val msg = if (result.renamedCount > 0) {
+                                            context.getString(
+                                                R.string.gallery_force_refresh_renamed,
+                                                result.renamedCount,
+                                                result.totalCount
+                                            )
+                                        } else {
+                                            context.getString(
+                                                R.string.gallery_force_refresh_done,
+                                                result.totalCount
+                                            )
+                                        }
+                                        Toast.makeText(
+                                            context.applicationContext,
+                                            msg,
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } finally {
+                                        isRefreshingAlbums = false
+                                    }
+                                }
+                            }
+                        },
                         onOpenDuplicateFinder = {
                             context.startActivity(DuplicatePhotosActivity.createIntent(context))
                         },
@@ -4093,6 +4141,8 @@ private fun GalleryAlbumListLayer(
     onClearFilterTags: () -> Unit,
     tagFilteredHits: List<NotedMediaHit>,
     noteSearchHits: List<NotedMediaHit>,
+    isRefreshingAlbums: Boolean,
+    onForceRefreshAlbumNames: () -> Unit,
     onOpenDuplicateFinder: () -> Unit,
     onOpenNotedPhoto: (NotedMediaHit) -> Unit,
     onLocateNotedPhoto: (NotedMediaHit) -> Unit,
@@ -4316,6 +4366,22 @@ private fun GalleryAlbumListLayer(
                             onClick = {
                                 showSortMenu = false
                                 onOpenDuplicateFinder()
+                            }
+                        )
+                        DropdownMenuItem(
+                            enabled = !isRefreshingAlbums,
+                            text = {
+                                Text(
+                                    text = stringResource(
+                                        if (isRefreshingAlbums) R.string.gallery_force_refreshing_albums
+                                        else R.string.gallery_force_refresh_albums
+                                    ),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            onClick = {
+                                showSortMenu = false
+                                onForceRefreshAlbumNames()
                             }
                         )
                     }

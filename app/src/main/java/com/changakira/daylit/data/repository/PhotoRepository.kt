@@ -25,6 +25,10 @@ import com.changakira.daylit.util.PermissionHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 import java.io.File
 import java.util.Locale
 import java.io.FileNotFoundException
@@ -1162,6 +1166,137 @@ class PhotoRepository(private val context: Context) {
     /**
      * 读取设备上所有相册摘要（含最新一张封面图与照片总数，按最新照片时间倒序）。
      */
+    data class RefreshAlbumsResult(
+        val albums: List<GalleryAlbumSummary>,
+        val totalCount: Int,
+        val renamedCount: Int
+    )
+
+    /**
+     * 强制触发系统 MediaStore 重新扫描公共相册目录与样本文件，并重建应用内相册缓存。
+     * 注意：若系统相册仅在其私有数据库中保存虚拟别名而未修改底层文件夹名，
+     * 第三方应用受系统隔离限制无法读取该私有别名。
+     */
+    suspend fun forceRefreshAllAlbumNames(
+        preferencesRepository: PreferencesRepository,
+        previousAlbums: List<GalleryAlbumSummary> = emptyList()
+    ): RefreshAlbumsResult = withContext(Dispatchers.IO) {
+        val pathsToScan = linkedSetOf<String>()
+        val maxPaths = 260
+        if (PermissionHelper.hasStoragePermission(context)) {
+            fun addDirAndSample(dir: File) {
+                if (pathsToScan.size >= maxPaths) return
+                pathsToScan.add(dir.absolutePath)
+                runCatching {
+                    val sampleFile = dir.listFiles()?.firstOrNull { file ->
+                        file.isFile && !file.name.startsWith(".") && file.length() > 0L
+                    }
+                    if (sampleFile != null && pathsToScan.size < maxPaths) {
+                        pathsToScan.add(sampleFile.absolutePath)
+                    }
+                }
+            }
+
+            val publicRoots = listOf(
+                Environment.DIRECTORY_DCIM,
+                Environment.DIRECTORY_PICTURES,
+                Environment.DIRECTORY_MOVIES,
+                Environment.DIRECTORY_DOWNLOADS
+            )
+            for (rootType in publicRoots) {
+                runCatching {
+                    val rootDir = Environment.getExternalStoragePublicDirectory(rootType)
+                    if (rootDir != null && rootDir.exists() && rootDir.isDirectory) {
+                        addDirAndSample(rootDir)
+                        rootDir.listFiles()?.forEach { child ->
+                            if (child.isDirectory && !child.name.startsWith(".") && pathsToScan.size < maxPaths) {
+                                addDirAndSample(child)
+                                child.listFiles()?.forEach { grandChild ->
+                                    if (grandChild.isDirectory && !grandChild.name.startsWith(".") && pathsToScan.size < maxPaths) {
+                                        addDirAndSample(grandChild)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            @Suppress("DEPRECATION")
+            val dataColName = MediaStore.MediaColumns.DATA
+            for ((collectionUri, _) in activeMediaCollections()) {
+                runCatching {
+                    context.contentResolver.query(
+                        collectionUri,
+                        arrayOf(dataColName),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        val dataIdx = cursor.getColumnIndex(dataColName)
+                        if (dataIdx >= 0) {
+                            val seenParents = hashSetOf<String>()
+                            while (cursor.moveToNext() && pathsToScan.size < maxPaths) {
+                                val filePath = cursor.getString(dataIdx) ?: continue
+                                val parentPath = File(filePath).parent ?: continue
+                                if (parentPath.isNotBlank() && seenParents.add(parentPath)) {
+                                    pathsToScan.add(parentPath)
+                                    if (pathsToScan.size < maxPaths) {
+                                        pathsToScan.add(filePath)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (pathsToScan.isNotEmpty()) {
+                val pathsArray = pathsToScan.toTypedArray()
+                withTimeoutOrNull(4_000L) {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        val remaining = AtomicInteger(pathsArray.size)
+                        try {
+                            MediaScannerConnection.scanFile(
+                                context.applicationContext,
+                                pathsArray,
+                                null
+                            ) { _, _ ->
+                                if (remaining.decrementAndGet() <= 0 && cont.isActive) {
+                                    cont.resume(Unit)
+                                }
+                            }
+                        } catch (_: Throwable) {
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                    }
+                }
+            }
+        }
+
+        invalidateAlbumCache()
+        val refreshed = getGalleryAlbums()
+        runCatching {
+            syncStoredAlbums(preferencesRepository, forceRefresh = true)
+        }
+        val prevByPath = previousAlbums
+            .filter { it.relativePath.isNotBlank() }
+            .associateBy { it.relativePath.lowercase(Locale.ROOT) }
+        val prevByBucket = previousAlbums
+            .filter { it.bucketId != 0L && it.bucketId != -1L }
+            .associateBy { it.bucketId }
+        val renamedCount = refreshed.count { album ->
+            val old = prevByBucket[album.bucketId]
+                ?: prevByPath[album.relativePath.lowercase(Locale.ROOT)]
+            old != null && old.name != album.name
+        }
+        RefreshAlbumsResult(
+            albums = refreshed,
+            totalCount = refreshed.size,
+            renamedCount = renamedCount
+        )
+    }
+
     suspend fun getGalleryAlbums(): List<GalleryAlbumSummary> = withContext(Dispatchers.IO) {
         if (!PermissionHelper.hasStoragePermission(context)) return@withContext emptyList()
         data class MutableSummary(

@@ -269,6 +269,26 @@ class V36FeaturesTest {
         assertTrue(PhotoReminderScheduler.isValidFutureTriggerTime(futureToday, fixedNow))
         val sameTimeTomorrow = PhotoReminderScheduler.computeExactCustomTriggerMillis(1, 14, 0, fixedNow)
         assertTrue(PhotoReminderScheduler.isValidFutureTriggerTime(sameTimeTomorrow, fixedNow))
+
+        // Arbitrary future calendar date (> 30 days ahead) should not be clamped
+        val farFuture = PhotoReminderScheduler.computeExactCustomDateTriggerMillis(
+            year = 2027,
+            month = Calendar.FEBRUARY,
+            dayOfMonth = 15,
+            hourOfDay = 9,
+            minute = 30
+        )
+        assertTrue(PhotoReminderScheduler.isValidFutureTriggerTime(farFuture, fixedNow))
+        val farCal = Calendar.getInstance().apply { timeInMillis = farFuture }
+        assertEquals(2027, farCal.get(Calendar.YEAR))
+        assertEquals(Calendar.FEBRUARY, farCal.get(Calendar.MONTH))
+        assertEquals(15, farCal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(9, farCal.get(Calendar.HOUR_OF_DAY))
+        assertEquals(30, farCal.get(Calendar.MINUTE))
+        assertTrue(PhotoReminderScheduler.dayOffsetFromToday(2027, Calendar.FEBRUARY, 15, fixedNow) > 200)
+        assertEquals("今天", PhotoReminderScheduler.formatDateChipLabel(2026, Calendar.MAY, 10, fixedNow))
+        assertEquals("明天", PhotoReminderScheduler.formatDateChipLabel(2026, Calendar.MAY, 11, fixedNow))
+        assertTrue(PhotoReminderScheduler.formatDateChipLabel(2027, Calendar.FEBRUARY, 15, fixedNow).contains("2027"))
     }
 
     @Test
