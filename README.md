@@ -35,8 +35,14 @@
     <td align="center"><img src="docs/screenshots/home.jpg" width="200" alt="应用主页"/><br/><sub>应用主页</sub></td>
     <td align="center"><img src="docs/screenshots/settings.jpg" width="200" alt="个性设置"/><br/><sub>个性设置</sub></td>
     <td align="center"><img src="docs/screenshots/floating.jpg" width="200" alt="亮屏整理"/><br/><sub>亮屏整理</sub></td>
-    <td align="center"><img src="docs/screenshots/gallary.jpg" width="200" alt="内置相册"/><br/><sub>内置相册</sub></td>
     </tr>
+    <tr>
+    <td align="center"><img src="docs/screenshots/gallary.jpg" width="200" alt="内置相册"/><br/><sub>内置相册</sub></td>
+    <td align="center"><img src="docs/screenshots/图片待办.jpg" width="200" alt="图片待办"/><br/><sub>图片待办</sub></td>
+    <td align="center"><img src="docs/screenshots/图片去重.jpg" width="200" alt="图片去重"/><br/><sub>图片去重</sub></td>
+    </tr>
+    
+    
   </table>
 </div>
 
