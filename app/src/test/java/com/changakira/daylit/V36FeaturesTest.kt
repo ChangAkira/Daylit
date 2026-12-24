@@ -28,14 +28,14 @@ class V36FeaturesTest {
         dateAdded: Long = 1_700_000_000L
     ): PhotoInfo = PhotoInfo(
         uri = uri,
-        displayName = "${uri.substringAfterLast('/')}.jpg",
         albumName = albumName,
         dateAdded = dateAdded,
+        dateModified = dateAdded,
         size = size,
         width = width,
         height = height,
-        bucketId = albumName.hashCode().toLong(),
-        relativePath = "Pictures/$albumName/"
+        displayName = "${uri.substringAfterLast('/')}.jpg",
+        bucketId = albumName.hashCode().toLong()
     )
 
     @Test
