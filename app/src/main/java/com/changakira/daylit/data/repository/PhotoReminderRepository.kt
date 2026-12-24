@@ -99,11 +99,19 @@ class PhotoReminderRepository(private val context: Context) {
     }
 
     suspend fun cancelAndDeleteByUri(uri: String) = withContext(Dispatchers.IO) {
-        val existing = dao.getActiveByUri(uri)
-        if (existing != null) {
-            PhotoReminderScheduler.cancel(context, existing.id)
+        cancelAndDeleteByUris(listOf(uri))
+    }
+
+    suspend fun cancelAndDeleteByUris(uris: Collection<String>) = withContext(Dispatchers.IO) {
+        val distinct = uris.filter { it.isNotBlank() }.distinct()
+        if (distinct.isEmpty()) return@withContext
+        distinct.chunked(200).forEach { chunk ->
+            val rows = dao.getByUris(chunk)
+            for (row in rows) {
+                PhotoReminderScheduler.cancel(context, row.id)
+            }
+            dao.deleteByUris(chunk)
         }
-        dao.deleteByUri(uri)
     }
 
     suspend fun getAllPending(): List<PhotoReminder> = withContext(Dispatchers.IO) {

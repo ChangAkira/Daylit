@@ -9,8 +9,12 @@ import com.changakira.daylit.ui.components.LiquidGlass
 import com.changakira.daylit.ui.components.resolveLeftSemicircleReminderOption
 import com.changakira.daylit.util.DndController
 import com.changakira.daylit.util.DuplicatePhotoFinder
+import com.changakira.daylit.util.DuplicateScanPhase
+import com.changakira.daylit.util.DuplicateScanProgress
+import com.changakira.daylit.util.PermissionHelper
 import com.changakira.daylit.util.PhotoReminderScheduler
 import com.changakira.daylit.util.ReminderWheelOption
+import java.util.Calendar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -51,6 +55,14 @@ class V36FeaturesTest {
 
     @Test
     fun externalAlbumRename_fallsBackToDataPathAndBucketDisplayNameWhenGenericRoot() {
+        val staleRelPath = PhotoRepository.resolveEffectiveAlbumName(
+            bucketDisplayName = "OldName",
+            relativePath = "Pictures/OldName/",
+            dataPath = "/storage/emulated/0/Pictures/NewName/IMG_001.jpg",
+            fallback = "Unknown"
+        )
+        assertEquals("NewName", staleRelPath)
+
         val fromData = PhotoRepository.resolveEffectiveAlbumName(
             bucketDisplayName = "OldName",
             relativePath = "",
@@ -244,5 +256,46 @@ class V36FeaturesTest {
             now + 60_000L,
             PhotoReminderScheduler.computeTriggerTimeMillis(ReminderWheelOption.CUSTOM, now, customTimeMillis = now - 5_000L)
         )
+
+        // Strict future-time boundary checks (no silent rollover to tomorrow)
+        val cal = Calendar.getInstance().apply {
+            set(2026, Calendar.MAY, 10, 14, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val fixedNow = cal.timeInMillis
+        val pastToday = PhotoReminderScheduler.computeExactCustomTriggerMillis(0, 14, 0, fixedNow)
+        assertFalse(PhotoReminderScheduler.isValidFutureTriggerTime(pastToday, fixedNow))
+        val futureToday = PhotoReminderScheduler.computeExactCustomTriggerMillis(0, 15, 0, fixedNow)
+        assertTrue(PhotoReminderScheduler.isValidFutureTriggerTime(futureToday, fixedNow))
+        val sameTimeTomorrow = PhotoReminderScheduler.computeExactCustomTriggerMillis(1, 14, 0, fixedNow)
+        assertTrue(PhotoReminderScheduler.isValidFutureTriggerTime(sameTimeTomorrow, fixedNow))
+    }
+
+    @Test
+    fun exactAlarmPermissionCheck_handlesAndroid12And13PlusCorrectly() {
+        // Manager denied -> always false on API 31+
+        assertFalse(PermissionHelper.evaluateExactAlarmPermission(34, false, android.app.AppOpsManager.MODE_ALLOWED))
+        // MODE_IGNORED / MODE_ERRORED -> false even if OEM manager says true
+        assertFalse(PermissionHelper.evaluateExactAlarmPermission(34, true, android.app.AppOpsManager.MODE_IGNORED))
+        assertFalse(PermissionHelper.evaluateExactAlarmPermission(31, true, android.app.AppOpsManager.MODE_ERRORED))
+        // API 33+ MODE_DEFAULT means denied unless explicitly granted
+        assertFalse(PermissionHelper.evaluateExactAlarmPermission(33, true, android.app.AppOpsManager.MODE_DEFAULT))
+        // API 31-32 MODE_DEFAULT means allowed
+        assertTrue(PermissionHelper.evaluateExactAlarmPermission(31, true, android.app.AppOpsManager.MODE_DEFAULT))
+        // Explicitly allowed -> true
+        assertTrue(PermissionHelper.evaluateExactAlarmPermission(34, true, android.app.AppOpsManager.MODE_ALLOWED))
+    }
+
+    @Test
+    fun duplicateScanProgress_preservesRealTotalAndCandidateCount() {
+        val p = DuplicateScanProgress(
+            scanned = 42,
+            total = 3240,
+            phase = DuplicateScanPhase.HASHING,
+            candidateCount = 265
+        )
+        assertEquals(3240, p.total)
+        assertEquals(265, p.candidateCount)
+        assertEquals(DuplicateScanPhase.HASHING, p.phase)
     }
 }

@@ -61,11 +61,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
-import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -113,6 +110,7 @@ import com.changakira.daylit.ui.components.LiquidGlass
 import com.changakira.daylit.ui.components.LiquidGlassAmbientBackdropBox
 import com.changakira.daylit.ui.components.LiquidGlassButton
 import com.changakira.daylit.ui.components.LiquidGlassButtonVariant
+import com.changakira.daylit.ui.components.ThemedTimePickerDialog
 import com.changakira.daylit.ui.components.LiquidGlassRadioIndicator
 import com.changakira.daylit.ui.components.LiquidGlassSlider
 import com.changakira.daylit.ui.components.LiquidGlassSwitch
@@ -1523,85 +1521,6 @@ private fun DeleteEffectOptionRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ThemedTimePickerDialog(
-    title: String,
-    initialMinute: Int,
-    is24Hour: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: (hour: Int, minute: Int) -> Unit
-) {
-    val state = rememberTimePickerState(
-        initialHour = (initialMinute / 60).coerceIn(0, 23),
-        initialMinute = (initialMinute % 60).coerceIn(0, 59),
-        is24Hour = is24Hour
-    )
-    val colors = MaterialTheme.colorScheme
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .padding(horizontal = 24.dp)
-                .fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = colors.background,
-            tonalElevation = 2.dp,
-            shadowElevation = 8.dp
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = title,
-                    modifier = Modifier.fillMaxWidth(),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface
-                )
-                Spacer(modifier = Modifier.height(18.dp))
-                TimePicker(
-                    state = state,
-                    colors = TimePickerDefaults.colors(
-                        clockDialColor = colors.surface,
-                        selectorColor = colors.primary,
-                        containerColor = colors.background,
-                        periodSelectorBorderColor = colors.outlineVariant,
-                        clockDialSelectedContentColor = colors.onPrimary,
-                        clockDialUnselectedContentColor = colors.onSurface,
-                        periodSelectorSelectedContainerColor = colors.primaryContainer,
-                        periodSelectorUnselectedContainerColor = colors.surface,
-                        periodSelectorSelectedContentColor = colors.onPrimaryContainer,
-                        periodSelectorUnselectedContentColor = colors.onSurfaceVariant,
-                        timeSelectorSelectedContainerColor = colors.primaryContainer,
-                        timeSelectorUnselectedContainerColor = colors.surface,
-                        timeSelectorSelectedContentColor = colors.onPrimaryContainer,
-                        timeSelectorUnselectedContentColor = colors.onSurface
-                    )
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(stringResource(R.string.confirm_cancel))
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = { onConfirm(state.hour, state.minute) },
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(stringResource(R.string.dnd_picker_confirm))
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun DndTimeField(

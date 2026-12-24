@@ -26,7 +26,35 @@ object PhotoReminderScheduler {
     private const val TAG = "PhotoReminderScheduler"
     const val TEN_MINUTES_MS = 10L * 60L * 1000L
     const val ONE_HOUR_MS = 60L * 60L * 1000L
+    const val MIN_FUTURE_LEAD_MS = 30_000L
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
+
+    /**
+     * 计算自定义日期偏移 + 时分对应的精确时间戳（不做自动顺延到明天，以便 UI 明确拦截早于当前的时间）。
+     */
+    fun computeExactCustomTriggerMillis(
+        dayOffset: Int,
+        hourOfDay: Int,
+        minute: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long {
+        return Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            add(Calendar.DAY_OF_YEAR, dayOffset.coerceIn(0, 30))
+            set(Calendar.HOUR_OF_DAY, hourOfDay.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    /**
+     * 校验待保存的提醒时间是否严格晚于当前时刻。
+     */
+    fun isValidFutureTriggerTime(
+        triggerAtMillis: Long,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean = triggerAtMillis > nowMillis + MIN_FUTURE_LEAD_MS
 
     fun computeTriggerTimeMillis(
         option: ReminderWheelOption,

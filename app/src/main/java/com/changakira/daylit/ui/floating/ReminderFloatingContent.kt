@@ -2,8 +2,15 @@ package com.changakira.daylit.ui.floating
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -34,11 +41,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size as ComposeSize
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -57,14 +72,17 @@ import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.ui.components.LiquidGlass
 import com.changakira.daylit.ui.components.LiquidGlassButton
 import com.changakira.daylit.ui.components.LiquidGlassButtonVariant
+import com.changakira.daylit.ui.settings.detentTick
 import com.changakira.daylit.ui.theme.ThemeState
 import com.changakira.daylit.util.PhotoLocator
 import com.changakira.daylit.util.PhotoReminderScheduler
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * 图片待办提醒到达时展示的原有弹窗风格悬浮卡片：
- * 展示待办标题（选填）、注释（选填）与图片预览，并支持稍后 10 分钟、稍后 1 小时、定位原图或完成关闭。
+ * 展示待办注释（选填）与图片预览，直接复用弹窗长按扫描定位手势，
+ * 并支持稍后 10 分钟、稍后 1 小时或完成关闭。
  */
 @Composable
 fun ReminderFloatingContent(
@@ -84,6 +102,8 @@ fun ReminderFloatingContent(
         isDark = isDark,
         enabled = liquidGlassEnabled
     )
+    val scanPrimaryColor = MaterialTheme.colorScheme.primary
+    val scanSecondaryColor = MaterialTheme.colorScheme.secondary
 
     var reminder by remember { mutableStateOf<PhotoReminder?>(null) }
     var livePhoto by remember { mutableStateOf<PhotoInfo?>(null) }
@@ -98,11 +118,25 @@ fun ReminderFloatingContent(
         val loaded = reminderRepo.getById(reminderId)
         reminder = loaded
         if (loaded != null) {
-            val lookup = photoRepo.queryLivePhoto(loaded.photoUri)
-            livePhoto = if (lookup is PhotoRepository.LivePhotoLookup.Found) {
-                lookup.photoInfo
-            } else {
-                null
+            when (val lookup = photoRepo.queryLivePhoto(loaded.photoUri)) {
+                is PhotoRepository.LivePhotoLookup.Found -> {
+                    livePhoto = lookup.photoInfo
+                }
+                is PhotoRepository.LivePhotoLookup.Missing -> {
+                    // 图片已删除：自动清理残留提醒并提示用户
+                    reminderRepo.cancelAndDelete(loaded.id)
+                    Toast.makeText(
+                        context.applicationContext,
+                        R.string.reminder_photo_missing,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    isLoading = false
+                    onDismiss()
+                    return@LaunchedEffect
+                }
+                is PhotoRepository.LivePhotoLookup.Unavailable -> {
+                    livePhoto = null
+                }
             }
         }
         isLoading = false
@@ -158,8 +192,7 @@ fun ReminderFloatingContent(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = reminder?.title?.takeIf { it.isNotBlank() }
-                                ?: stringResource(R.string.reminder_default_title),
+                            text = stringResource(R.string.reminder_default_title),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -186,27 +219,100 @@ fun ReminderFloatingContent(
                         CircularProgressIndicator()
                     }
                 } else if (currentReminder != null) {
-                    if (currentReminder.note.isNotBlank()) {
+                    val displayNote = currentReminder.note.ifBlank { currentReminder.title }
+                    if (displayNote.isNotBlank()) {
                         Text(
-                            text = currentReminder.note,
+                            text = displayNote,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 10.dp)
                         )
                     }
 
-                    // 照片预览区域
+                    // 照片预览区域：直接复用主整理弹窗的长按亮线扫描定位手势
+                    val scanProgress = remember(currentReminder.photoUri) { Animatable(0f) }
+                    var isScanning by remember(currentReminder.photoUri) { mutableStateOf(false) }
+                    val scanPressScale by animateFloatAsState(
+                        targetValue = if (isScanning) 0.985f else 1f,
+                        animationSpec = tween(140),
+                        label = "reminderScanPressScale"
+                    )
+                    val latestLivePhoto by rememberUpdatedState(livePhoto)
+                    val latestOnDismiss by rememberUpdatedState(onDismiss)
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 220.dp, max = 380.dp)
+                            .graphicsLayer {
+                                scaleX = scanPressScale
+                                scaleY = scanPressScale
+                            }
                             .clip(RoundedCornerShape(18.dp))
                             .background(Color.Black.copy(alpha = 0.08f))
-                            .clickable {
-                                val target = livePhoto
-                                if (target != null) {
-                                    PhotoLocator.openPhotoInGallery(context, target)
-                                    onDismiss()
+                            .pointerInput(currentReminder.photoUri) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val startPos = down.position
+                                    val slop = viewConfiguration.touchSlop
+                                    var cancelled = false
+                                    var completed = false
+
+                                    val scanJob = scope.launch {
+                                        delay(LONG_PRESS_SCAN_DELAY_MS)
+                                        if (cancelled) return@launch
+                                        isScanning = true
+                                        scanProgress.snapTo(0f)
+                                        scanProgress.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = tween(
+                                                durationMillis = LONG_PRESS_SCAN_DURATION_MS.toInt(),
+                                                easing = LinearEasing
+                                            )
+                                        )
+                                        if (!cancelled) {
+                                            completed = true
+                                            detentTick(context)
+                                            val target = latestLivePhoto
+                                            if (target != null) {
+                                                PhotoLocator.openPhotoInGallery(context, target)
+                                                latestOnDismiss()
+                                            } else {
+                                                Toast.makeText(
+                                                    context,
+                                                    R.string.reminder_photo_missing,
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    }
+
+                                    try {
+                                        while (!completed) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            if (event.changes.count { it.pressed } > 1) {
+                                                cancelled = true
+                                                break
+                                            }
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                            if (change == null || !change.pressed) {
+                                                cancelled = true
+                                                break
+                                            }
+                                            val moved = (change.position - startPos).getDistance()
+                                            if (moved > slop) {
+                                                cancelled = true
+                                                break
+                                            }
+                                        }
+                                    } finally {
+                                        cancelled = true
+                                        scanJob.cancel()
+                                        if (!completed) {
+                                            isScanning = false
+                                            scope.launch { scanProgress.snapTo(0f) }
+                                        }
+                                    }
                                 }
                             },
                         contentAlignment = Alignment.Center
@@ -229,14 +335,83 @@ fun ReminderFloatingContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+
+                        if (isScanning || scanProgress.value > 0.001f) {
+                            val progress = scanProgress.value.coerceIn(0f, 1f)
+                            val beamGlowTint = lerp(scanPrimaryColor, Color.White, if (isDark) 0.36f else 0.24f)
+                            val beamCoreTint = lerp(scanPrimaryColor, Color.White, if (isDark) 0.66f else 0.52f)
+                            val trailScale = if (isDark) 1f else 0.78f
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val x = size.width * progress
+                                val trailWidth = (size.width * 0.11f).coerceIn(22.dp.toPx(), 40.dp.toPx())
+                                val leadWidth = 9.dp.toPx()
+                                val trailStart = (x - trailWidth).coerceAtLeast(0f)
+                                if (x > trailStart) {
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                scanSecondaryColor.copy(alpha = 0.14f * trailScale),
+                                                scanPrimaryColor.copy(alpha = 0.32f * trailScale),
+                                                beamGlowTint.copy(alpha = 0.46f * trailScale)
+                                            ),
+                                            startX = trailStart,
+                                            endX = x
+                                        ),
+                                        topLeft = Offset(trailStart, 0f),
+                                        size = ComposeSize(x - trailStart, size.height)
+                                    )
+                                }
+                                val leadEnd = (x + leadWidth).coerceAtMost(size.width)
+                                if (leadEnd > x) {
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(
+                                                beamGlowTint.copy(alpha = 0.34f * trailScale),
+                                                Color.Transparent
+                                            ),
+                                            startX = x,
+                                            endX = leadEnd
+                                        ),
+                                        topLeft = Offset(x, 0f),
+                                        size = ComposeSize(leadEnd - x, size.height)
+                                    )
+                                }
+                                drawLine(
+                                    color = beamGlowTint.copy(alpha = if (isDark) 0.88f else 0.82f),
+                                    start = Offset(x, 0f),
+                                    end = Offset(x, size.height),
+                                    strokeWidth = 2.dp.toPx()
+                                )
+                                drawLine(
+                                    color = beamCoreTint.copy(alpha = if (isDark) 0.86f else 0.78f),
+                                    start = Offset(x, 0f),
+                                    end = Offset(x, size.height),
+                                    strokeWidth = 0.8.dp.toPx()
+                                )
+                            }
+                        }
                     }
 
-                    if (currentReminder.albumName.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = currentReminder.albumName,
+                            text = livePhoto?.albumName?.ifBlank { currentReminder.albumName }
+                                ?: currentReminder.albumName,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = stringResource(R.string.reminder_long_press_locate_hint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                         )
                     }
 
@@ -292,40 +467,19 @@ fun ReminderFloatingContent(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // 底部主操作：定位原图 / 完成关闭
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        LiquidGlassButton(
-                            onClick = {
-                                val target = livePhoto
-                                if (target != null) {
-                                    PhotoLocator.openPhotoInGallery(context, target)
-                                } else {
-                                    Toast.makeText(context, R.string.reminder_photo_missing, Toast.LENGTH_SHORT).show()
-                                }
+                    LiquidGlassButton(
+                        onClick = {
+                            scope.launch {
+                                reminderRepo.cancelAndDelete(currentReminder.id)
                                 onDismiss()
-                            },
-                            variant = LiquidGlassButtonVariant.SECONDARY,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(stringResource(R.string.reminder_locate_photo))
-                        }
-                        LiquidGlassButton(
-                            onClick = {
-                                scope.launch {
-                                    reminderRepo.cancelAndDelete(currentReminder.id)
-                                    onDismiss()
-                                }
-                            },
-                            variant = LiquidGlassButtonVariant.PRIMARY,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(stringResource(R.string.reminder_done_btn))
-                        }
+                            }
+                        },
+                        variant = LiquidGlassButtonVariant.PRIMARY,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.reminder_done_btn))
                     }
                 }
             }

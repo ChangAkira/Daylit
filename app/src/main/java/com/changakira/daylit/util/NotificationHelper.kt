@@ -24,6 +24,9 @@ object NotificationHelper {
     private const val MILESTONE_NOTIFICATION_ID = 2001
     private const val REMINDER_NOTIFICATION_BASE_ID = 30000
 
+    /** 通知小图标强调色：使用见光暖米金品牌色，防止 MagicOS 等系统在通知刷新时回退为刺眼蓝底 */
+    const val NOTIFICATION_ACCENT_COLOR: Int = 0xFFB89668.toInt()
+
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val notificationManager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -87,6 +90,7 @@ object NotificationHelper {
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(context.getString(R.string.notif_milestone_body, milestone))
             .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .build()
@@ -96,20 +100,22 @@ object NotificationHelper {
     }
 
     /**
-     * 发送图片待办提醒通知：附带自定义标题/注释（若未填写则使用默认文案）及缩略图预览，
-     * 点击通知可直接重新打开对应图片待办弹窗或定位到原图。
+     * 发送图片待办提醒通知：统一标题，正文优先展示注释（兼容旧版标题字段），并附带缩略图预览，
+     * 点击通知可直接重新打开对应图片待办弹窗。
      */
     fun showPhotoReminderNotification(context: Context, reminder: PhotoReminder) {
         if (!PermissionHelper.hasNotificationPermission(context)) return
         createReminderChannel(context)
 
-        val title = reminder.title.ifBlank { context.getString(R.string.reminder_default_title) }
+        val title = context.getString(R.string.reminder_default_title)
         val body = reminder.note.ifBlank {
-            val albumHint = reminder.albumName.takeIf { it.isNotBlank() }
-            if (albumHint != null) {
-                context.getString(R.string.reminder_default_body_with_album, albumHint)
-            } else {
-                context.getString(R.string.reminder_default_body)
+            reminder.title.ifBlank {
+                val albumHint = reminder.albumName.takeIf { it.isNotBlank() }
+                if (albumHint != null) {
+                    context.getString(R.string.reminder_default_body_with_album, albumHint)
+                } else {
+                    context.getString(R.string.reminder_default_body)
+                }
             }
         }
 
@@ -130,6 +136,7 @@ object NotificationHelper {
 
         val builder = NotificationCompat.Builder(context, REMINDER_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_reminder_bell)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(contentPendingIntent)

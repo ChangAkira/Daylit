@@ -49,6 +49,7 @@ import androidx.compose.ui.res.painterResource
 import kotlinx.coroutines.flow.first
 import com.changakira.daylit.R
 import com.changakira.daylit.data.model.PendingMove
+import com.changakira.daylit.data.repository.PhotoReminderRepository
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.ReviewRepository
@@ -350,7 +351,13 @@ class ConfirmDeleteActivity : ComponentActivity() {
                     failed.add(uri)
                 }
             }
-            val goneCount = photoRepository.countGonePhotos(photos)
+            val goneUris = photoRepository.filterGoneUris(photos)
+            val goneCount = goneUris.size
+            if (goneUris.isNotEmpty()) {
+                runCatching {
+                    PhotoReminderRepository(this@ConfirmDeleteActivity).cancelAndDeleteByUris(goneUris)
+                }
+            }
             deletedGoneCount = goneCount
             deleteFailedCount = (photos.size - goneCount).coerceAtLeast(0)
             val stillThere = if (goneCount < photos.size) failed else emptyList()

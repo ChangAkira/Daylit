@@ -25,6 +25,9 @@ interface PhotoReminderDao {
     @Query("SELECT * FROM photo_reminders WHERE isFired = 0 ORDER BY triggerAtMillis ASC")
     suspend fun getAllPending(): List<PhotoReminder>
 
+    @Query("SELECT * FROM photo_reminders WHERE photoUri IN (:uris)")
+    suspend fun getByUris(uris: List<String>): List<PhotoReminder>
+
     @Query("SELECT * FROM photo_reminders WHERE isFired = 0 ORDER BY triggerAtMillis ASC")
     fun observeAllPending(): Flow<List<PhotoReminder>>
 

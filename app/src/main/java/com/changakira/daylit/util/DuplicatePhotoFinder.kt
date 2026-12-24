@@ -26,9 +26,17 @@ data class DuplicateGroup(
     val reclaimableBytes: Long
 )
 
+enum class DuplicateScanPhase {
+    INDEXING,
+    HASHING,
+    SIMILARITY
+}
+
 data class DuplicateScanProgress(
     val scanned: Int,
-    val total: Int
+    val total: Int,
+    val phase: DuplicateScanPhase = DuplicateScanPhase.INDEXING,
+    val candidateCount: Int = 0
 )
 
 object DuplicatePhotoFinder {
@@ -213,11 +221,13 @@ object DuplicatePhotoFinder {
         lockedUris: Set<String>,
         lockedAlbums: Set<String>,
         likedUris: Set<String>,
-        onProgress: (DuplicateScanProgress) -> Unit = {}
+        onProgress: (DuplicateScanProgress) -> Unit = {},
+        onBatchUpdated: (List<DuplicateGroup>) -> Unit = {}
     ): List<DuplicateGroup> = withContext(Dispatchers.IO) {
         val imagePhotos = photos.filter { !it.isVideo }
         if (imagePhotos.size < 2) {
-            onProgress(DuplicateScanProgress(imagePhotos.size, imagePhotos.size))
+            val phase = if (mode == DuplicateMode.SIMILAR) DuplicateScanPhase.SIMILARITY else DuplicateScanPhase.INDEXING
+            onProgress(DuplicateScanProgress(imagePhotos.size, imagePhotos.size, phase = phase))
             return@withContext emptyList()
         }
         when (mode) {
@@ -227,7 +237,8 @@ object DuplicatePhotoFinder {
                 lockedUris = lockedUris,
                 lockedAlbums = lockedAlbums,
                 likedUris = likedUris,
-                onProgress = onProgress
+                onProgress = onProgress,
+                onBatchUpdated = onBatchUpdated
             )
             DuplicateMode.SIMILAR -> scanSimilarDuplicates(
                 context = context,
@@ -235,7 +246,8 @@ object DuplicatePhotoFinder {
                 lockedUris = lockedUris,
                 lockedAlbums = lockedAlbums,
                 likedUris = likedUris,
-                onProgress = onProgress
+                onProgress = onProgress,
+                onBatchUpdated = onBatchUpdated
             )
         }
     }
@@ -246,54 +258,115 @@ object DuplicatePhotoFinder {
         lockedUris: Set<String>,
         lockedAlbums: Set<String>,
         likedUris: Set<String>,
-        onProgress: (DuplicateScanProgress) -> Unit
+        onProgress: (DuplicateScanProgress) -> Unit,
+        onBatchUpdated: (List<DuplicateGroup>) -> Unit
     ): List<DuplicateGroup> {
+        val totalImages = images.size
+        // 先按文件体积分桶（并按潜在可释放体积倒序，优先把最占空间的重复组流式展示给用户）
         val sizeBuckets = images
             .filter { it.size > 0L }
             .groupBy { it.size }
             .values
             .filter { it.size >= 2 }
+            .sortedByDescending { bucket -> bucket.first().size * (bucket.size - 1) }
 
-        val candidates = sizeBuckets.flatten()
-        val total = candidates.size
-        if (total < 2) {
-            onProgress(DuplicateScanProgress(images.size, images.size))
+        val candidateCount = sizeBuckets.sumOf { it.size }
+        onProgress(
+            DuplicateScanProgress(
+                scanned = 0,
+                total = totalImages,
+                phase = DuplicateScanPhase.HASHING,
+                candidateCount = candidateCount
+            )
+        )
+        if (candidateCount < 2) {
+            onProgress(
+                DuplicateScanProgress(
+                    scanned = totalImages,
+                    total = totalImages,
+                    phase = DuplicateScanPhase.INDEXING,
+                    candidateCount = 0
+                )
+            )
             return emptyList()
         }
 
-        // 第一阶段：仅对文件大小相同的候选图做首/中/尾快速采样哈希，极速淘汰不相同文件
-        val partialBuckets = LinkedHashMap<String, MutableList<PhotoInfo>>()
-        var scanned = 0
-        for (photo in candidates) {
+        val discovered = ArrayList<DuplicateGroup>()
+        var hashedCandidates = 0
+        var lastEmitAt = 0L
+
+        for (bucket in sizeBuckets) {
             coroutineContext.ensureActive()
-            val partial = computePartialHash(context, photo)
-            if (partial != null) {
-                val key = "${photo.size}:$partial"
-                partialBuckets.getOrPut(key) { mutableListOf() }.add(photo)
+            // 同体积桶内先做首/中/尾采样哈希，淘汰伪碰撞
+            val partialBuckets = LinkedHashMap<String, MutableList<PhotoInfo>>()
+            for (photo in bucket) {
+                coroutineContext.ensureActive()
+                val partial = computePartialHash(context, photo)
+                if (partial != null) {
+                    partialBuckets.getOrPut(partial) { mutableListOf() }.add(photo)
+                }
+                hashedCandidates++
+                if (hashedCandidates % 6 == 0 || hashedCandidates == candidateCount) {
+                    onProgress(
+                        DuplicateScanProgress(
+                            scanned = hashedCandidates,
+                            total = totalImages,
+                            phase = DuplicateScanPhase.HASHING,
+                            candidateCount = candidateCount
+                        )
+                    )
+                }
             }
-            scanned++
-            if (scanned % 8 == 0 || scanned == total) {
-                onProgress(DuplicateScanProgress(scanned, total))
+
+            // 对采样一致的小组立刻做完整 SHA-256 校验，命中即实时推给界面
+            var bucketAdded = false
+            for (colliding in partialBuckets.values) {
+                if (colliding.size < 2) continue
+                val fullPairs = ArrayList<Pair<PhotoInfo, String>>(colliding.size)
+                for (photo in colliding) {
+                    coroutineContext.ensureActive()
+                    val fullHash = computeFullSha256(context, photo.uri) ?: continue
+                    fullPairs.add(photo to fullHash)
+                }
+                val newGroups = groupByExactKey(
+                    items = fullPairs,
+                    lockedUris = lockedUris,
+                    lockedAlbums = lockedAlbums,
+                    likedUris = likedUris
+                )
+                if (newGroups.isNotEmpty()) {
+                    discovered.addAll(newGroups)
+                    bucketAdded = true
+                }
+            }
+            if (bucketAdded) {
+                val now = System.currentTimeMillis()
+                if (discovered.size <= 3 || now - lastEmitAt >= 120L || hashedCandidates == candidateCount) {
+                    lastEmitAt = now
+                    onBatchUpdated(sortGroupsBySavings(discovered))
+                }
             }
         }
 
-        val fullCandidates = partialBuckets.values.filter { it.size >= 2 }.flatten()
-        if (fullCandidates.size < 2) return emptyList()
-
-        // 第二阶段：对快速采样碰撞的候选图计算完整 SHA-256，确保 100% 字节一致
-        val fullPairs = ArrayList<Pair<PhotoInfo, String>>(fullCandidates.size)
-        for (photo in fullCandidates) {
-            coroutineContext.ensureActive()
-            val fullHash = computeFullSha256(context, photo.uri) ?: continue
-            fullPairs.add(photo to fullHash)
-        }
-        return groupByExactKey(
-            items = fullPairs,
-            lockedUris = lockedUris,
-            lockedAlbums = lockedAlbums,
-            likedUris = likedUris
+        val finalSorted = sortGroupsBySavings(discovered)
+        onProgress(
+            DuplicateScanProgress(
+                scanned = totalImages,
+                total = totalImages,
+                phase = DuplicateScanPhase.INDEXING,
+                candidateCount = candidateCount
+            )
         )
+        onBatchUpdated(finalSorted)
+        return finalSorted
     }
+
+    private fun sortGroupsBySavings(groups: List<DuplicateGroup>): List<DuplicateGroup> =
+        groups.sortedWith(
+            compareByDescending<DuplicateGroup> { it.reclaimableBytes }
+                .thenByDescending { it.photos.size }
+                .thenBy { it.id }
+        )
 
     private suspend fun scanSimilarDuplicates(
         context: Context,
@@ -301,30 +374,91 @@ object DuplicatePhotoFinder {
         lockedUris: Set<String>,
         lockedAlbums: Set<String>,
         likedUris: Set<String>,
-        onProgress: (DuplicateScanProgress) -> Unit
+        onProgress: (DuplicateScanProgress) -> Unit,
+        onBatchUpdated: (List<DuplicateGroup>) -> Unit
     ): List<DuplicateGroup> {
         val total = images.size
-        val hashes = ArrayList<Pair<PhotoInfo, Long>>(total)
+        val ordered = images.distinctBy { it.uri }.sortedByDescending { it.dateAdded }
+        data class Cluster(val anchorHash: Long, val members: MutableList<PhotoInfo>)
+        val clusters = ArrayList<Cluster>()
         var scanned = 0
-        for (photo in images) {
+        var dirtySinceEmit = false
+        var lastEmitAt = 0L
+
+        for (photo in ordered) {
             coroutineContext.ensureActive()
             val dHash = computePhotoDHash(context, photo.uri)
             if (dHash != null) {
-                hashes.add(photo to dHash)
+                var bestCluster: Cluster? = null
+                var bestDist = Int.MAX_VALUE
+                for (cluster in clusters) {
+                    val dist = hammingDistance64(cluster.anchorHash, dHash)
+                    if (dist <= DEFAULT_SIMILAR_HAMMING_THRESHOLD && dist < bestDist) {
+                        bestDist = dist
+                        bestCluster = cluster
+                    }
+                }
+                if (bestCluster != null) {
+                    bestCluster.members.add(photo)
+                    dirtySinceEmit = true
+                } else {
+                    clusters.add(Cluster(dHash, mutableListOf(photo)))
+                }
             }
             scanned++
             if (scanned % 8 == 0 || scanned == total) {
-                onProgress(DuplicateScanProgress(scanned, total))
+                onProgress(
+                    DuplicateScanProgress(
+                        scanned = scanned,
+                        total = total,
+                        phase = DuplicateScanPhase.SIMILARITY,
+                        candidateCount = total
+                    )
+                )
+            }
+            if (dirtySinceEmit) {
+                val now = System.currentTimeMillis()
+                if (now - lastEmitAt >= 260L || scanned == total) {
+                    lastEmitAt = now
+                    dirtySinceEmit = false
+                    val snapshot = buildSimilarGroupsFromClusters(
+                        clusters = clusters.map { it.anchorHash to it.members.toList() },
+                        lockedUris = lockedUris,
+                        lockedAlbums = lockedAlbums,
+                        likedUris = likedUris
+                    )
+                    if (snapshot.isNotEmpty()) {
+                        onBatchUpdated(snapshot)
+                    }
+                }
             }
         }
-        return groupByDHashSimilarity(
-            items = hashes,
-            maxHammingDistance = DEFAULT_SIMILAR_HAMMING_THRESHOLD,
+        val finalGroups = buildSimilarGroupsFromClusters(
+            clusters = clusters.map { it.anchorHash to it.members.toList() },
             lockedUris = lockedUris,
             lockedAlbums = lockedAlbums,
             likedUris = likedUris
         )
+        onBatchUpdated(finalGroups)
+        return finalGroups
     }
+
+    private fun buildSimilarGroupsFromClusters(
+        clusters: List<Pair<Long, List<PhotoInfo>>>,
+        lockedUris: Set<String>,
+        lockedAlbums: Set<String>,
+        likedUris: Set<String>
+    ): List<DuplicateGroup> = clusters.mapIndexedNotNull { index, (anchorHash, members) ->
+        if (members.size < 2) return@mapIndexedNotNull null
+        buildGroup(
+            id = "similar:$anchorHash:$index",
+            mode = DuplicateMode.SIMILAR,
+            photos = members,
+            lockedUris = lockedUris,
+            lockedAlbums = lockedAlbums,
+            likedUris = likedUris
+        )
+    }.let(::sortGroupsBySavings)
 
     private fun computePartialHash(context: Context, photo: PhotoInfo): String? {
         val uri = runCatching { Uri.parse(photo.uri) }.getOrNull() ?: return null

@@ -501,6 +501,7 @@ class GalleryBrowserActivity : ComponentActivity() {
     companion object {
         private const val TAG = "GalleryBrowserActivity"
         private const val EXTRA_START_ALBUM_LIST = "extra_start_album_list"
+        private const val EXTRA_RETURN_TO_CALLER = "extra_return_to_caller"
         private const val EXTRA_PHOTO_URI = "extra_photo_uri"
         private const val EXTRA_ALBUM_NAME = "extra_album_name"
         private const val EXTRA_BUCKET_ID = "extra_bucket_id"
@@ -530,6 +531,26 @@ class GalleryBrowserActivity : ComponentActivity() {
                 putExtra(EXTRA_DURATION_MS, photoInfo.durationMs)
                 putExtra(EXTRA_MIME_TYPE, photoInfo.mimeType)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            }
+        }
+
+        /** 从应用内其他页面（如「图片去重」）长按定位打开：保留在当前任务栈，退出全部相册时直接返回调用页。 */
+        fun createInTaskIntent(context: Context, photoInfo: PhotoInfo): Intent {
+            return Intent(context, GalleryBrowserActivity::class.java).apply {
+                putExtra(EXTRA_START_ALBUM_LIST, false)
+                putExtra(EXTRA_RETURN_TO_CALLER, true)
+                putExtra(EXTRA_PHOTO_URI, photoInfo.uri)
+                putExtra(EXTRA_ALBUM_NAME, photoInfo.albumName)
+                putExtra(EXTRA_BUCKET_ID, photoInfo.bucketId)
+                putExtra(EXTRA_DISPLAY_NAME, photoInfo.displayName)
+                putExtra(EXTRA_DATE_ADDED, photoInfo.dateAdded)
+                putExtra(EXTRA_DATE_MODIFIED, photoInfo.dateModified)
+                putExtra(EXTRA_FILE_SIZE, photoInfo.size)
+                putExtra(EXTRA_WIDTH, photoInfo.width)
+                putExtra(EXTRA_HEIGHT, photoInfo.height)
+                putExtra(EXTRA_IS_VIDEO, photoInfo.isVideo)
+                putExtra(EXTRA_DURATION_MS, photoInfo.durationMs)
+                putExtra(EXTRA_MIME_TYPE, photoInfo.mimeType)
             }
         }
 
@@ -615,12 +636,19 @@ class GalleryBrowserActivity : ComponentActivity() {
             )
         }
 
+        val returnToCaller = intent.getBooleanExtra(EXTRA_RETURN_TO_CALLER, false)
         setContent {
             PHOTOSMANAGERTheme {
                 GalleryBrowserScreen(
                     originPhoto = initialPhoto,
                     requestIntentSender = ::requestIntentSender,
-                    onExitToPreviousApp = { finishAndRemoveTask() }
+                    onExitToPreviousApp = {
+                        if (returnToCaller) {
+                            finish()
+                        } else {
+                            finishAndRemoveTask()
+                        }
+                    }
                 )
             }
         }
@@ -912,19 +940,41 @@ private fun GalleryBrowserScreen(
                 val loaded = photoRepository.getAlbumPhotos(bucketId, albumName)
                 albumPhotosCache[key] = loaded
                 runCatching { mediaNoteRepository.reconcileAgainstPhotos(loaded) }
-                // 若外部重命名了当前相册，实时同步页面标题与锚点相册名称
-                val refreshedName = loaded.firstOrNull()?.albumName
-                if (!refreshedName.isNullOrBlank() && refreshedName != albumName) {
+                // 若外部重命名了当前相册且 bucketId 也发生了变化，尝试通过锚点/缓存 URI 反查最新相册名与 bucketId
+                var effectiveLoaded = loaded
+                var refreshedBucketId = bucketId
+                var refreshedName: String? = effectiveLoaded.firstOrNull()?.albumName
+                if (effectiveLoaded.isEmpty()) {
+                    val probeUri = when (val d = destination) {
+                        is GalleryDestination.PhotoViewer -> d.initialUri
+                        is GalleryDestination.AlbumGrid -> anchorPhoto?.uri
+                        else -> null
+                    }
+                    if (!probeUri.isNullOrBlank()) {
+                        val live = photoRepository.queryLivePhoto(probeUri)
+                        if (live is PhotoRepository.LivePhotoLookup.Found) {
+                            val liveBucketId = live.photoInfo.bucketId
+                            val liveAlbumName = live.photoInfo.albumName
+                            refreshedBucketId = liveBucketId
+                            refreshedName = liveAlbumName
+                            val newKey = albumCacheKey(liveBucketId, liveAlbumName)
+                            effectiveLoaded = photoRepository.getAlbumPhotos(liveBucketId, liveAlbumName)
+                            albumPhotosCache[newKey] = effectiveLoaded
+                        }
+                    }
+                }
+                val finalRefreshedName = refreshedName
+                if (!finalRefreshedName.isNullOrBlank() && (finalRefreshedName != albumName || refreshedBucketId != bucketId)) {
                     destination = when (val d = destination) {
                         is GalleryDestination.PhotoViewer ->
-                            if (d.bucketId == bucketId) d.copy(albumName = refreshedName) else d
+                            if (d.bucketId == bucketId) d.copy(bucketId = refreshedBucketId, albumName = finalRefreshedName) else d
                         is GalleryDestination.AlbumGrid ->
-                            if (d.bucketId == bucketId) d.copy(albumName = refreshedName) else d
+                            if (d.bucketId == bucketId) d.copy(bucketId = refreshedBucketId, albumName = finalRefreshedName) else d
                         GalleryDestination.AlbumList -> d
                     }
                     val curAnchor = anchorPhoto
-                    if (curAnchor != null && curAnchor.bucketId == bucketId && curAnchor.albumName != refreshedName) {
-                        anchorPhoto = curAnchor.copy(albumName = refreshedName)
+                    if (curAnchor != null && curAnchor.bucketId == bucketId) {
+                        anchorPhoto = curAnchor.copy(bucketId = refreshedBucketId, albumName = finalRefreshedName)
                     }
                 }
                 val currentAnchor = anchorPhoto
@@ -987,11 +1037,12 @@ private fun GalleryBrowserScreen(
         }
 
         if (isDelete) {
-            // 同步从特殊「喜欢」相册、上锁列表与媒体备注表中移除已删除媒体
+            // 同步从特殊「喜欢」相册、上锁列表、媒体备注表及图片待办提醒表中移除已删除媒体
             scope.launch {
                 preferencesRepository.removeLikedUris(removedUris)
                 preferencesRepository.removeLockedUris(removedUris)
                 mediaNoteRepository.removeNotesForUris(removedUris)
+                photoReminderRepository.cancelAndDeleteByUris(removedUris)
             }
             // 同步清理内存缩略图缓存，避免残留已删图片
             context.imageLoader.memoryCache?.let { mem ->
@@ -4378,6 +4429,59 @@ private fun GalleryAlbumListLayer(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    hasTagFilterActive -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .navigationBarsPadding(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            item(
+                                key = "section_tag_filter_header",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.gallery_tag_filter_results,
+                                            selectedFilterTags.joinToString(" + ") { "#$it" },
+                                            tagFilteredHits.size
+                                        ),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.gallery_tag_long_press_hint),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                    )
+                                }
+                            }
+                            items(
+                                items = tagFilteredHits,
+                                key = { "tag_hit_${it.photoInfo.uri}" }
+                            ) { hit ->
+                                TagFilteredPhotoGridTile(
+                                    photo = hit.photoInfo,
+                                    onClick = { onOpenNotedPhoto(hit) },
+                                    onLongClick = { onLocateNotedPhoto(hit) }
+                                )
+                            }
+                        }
+                    }
                     !hasTagFilterActive && filteredAlbums.isEmpty() && noteSearchHits.isEmpty() -> {
                         Text(
                             text = stringResource(
@@ -4405,36 +4509,7 @@ private fun GalleryAlbumListLayer(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            if (hasTagFilterActive) {
-                                item(
-                                    key = "section_tag_filter_header",
-                                    span = { GridItemSpan(maxLineSpan) }
-                                ) {
-                                    Text(
-                                        text = stringResource(
-                                            R.string.gallery_tag_filter_results,
-                                            selectedFilterTags.joinToString(" + ") { "#$it" },
-                                            tagFilteredHits.size
-                                        ),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
-                                    )
-                                }
-                                items(
-                                    items = tagFilteredHits,
-                                    key = { "tag_hit_${it.photoInfo.uri}" },
-                                    span = { GridItemSpan(maxLineSpan) }
-                                ) { hit ->
-                                    NotedMediaSearchCard(
-                                        hit = hit,
-                                        activeQuery = selectedFilterTags.joinToString("；"),
-                                        onOpen = { onOpenNotedPhoto(hit) },
-                                        onLocate = { onLocateNotedPhoto(hit) }
-                                    )
-                                }
-                            }
+
                             if (hasNoteSection) {
                                 item(
                                     key = "section_note_matches_header",
@@ -4948,6 +5023,54 @@ private fun GalleryAlbumListLayer(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TagFilteredPhotoGridTile(
+    photo: PhotoInfo,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val thumbRequest = remember(photo.uri, context) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(photo.uri))
+            .memoryCacheKey("thumb_${photo.uri}")
+            .videoFrameMillis(0L)
+            .size(CoilSize(280, 280))
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .crossfade(false)
+            .build()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+    ) {
+        AsyncImage(
+            model = thumbRequest,
+            contentDescription = photo.displayName,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (photo.isVideo) {
+            VideoDurationBadge(
+                durationMs = photo.durationMs,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(4.dp)
+            )
+        }
+    }
+}
+
 @Composable
 private fun NotedMediaSearchCard(
     hit: NotedMediaHit,

@@ -267,6 +267,7 @@ class BackgroundService : Service() {
             .setContentTitle(getString(R.string.app_name))
             .setContentText(bodyText)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setColor(com.changakira.daylit.util.NotificationHelper.NOTIFICATION_ACCENT_COLOR)
             .setContentIntent(
                 PendingIntent.getActivity(
                     this,

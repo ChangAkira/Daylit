@@ -121,11 +121,42 @@ object PermissionHelper {
     }
 
     fun canScheduleExactAlarms(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val am = context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager
-            runCatching { am?.canScheduleExactAlarms() == true }.getOrDefault(false)
-        } else {
-            true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager
+        val managerSaysAllowed = runCatching { am?.canScheduleExactAlarms() == true }.getOrDefault(false)
+        if (!managerSaysAllowed) return false
+        // 部分 OEM（如 MagicOS）在用户未授权或刚收回权限时 AlarmManager.canScheduleExactAlarms()
+        // 可能仍返回 true，这里叠加校验 AppOps 状态以防止误报“已开启”。
+        val appOpsMode = runCatching {
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager
+                ?: return@runCatching null
+            appOps.unsafeCheckOpNoThrow(
+                "android:schedule_exact_alarm",
+                android.os.Process.myUid(),
+                context.packageName
+            )
+        }.getOrNull()
+        return evaluateExactAlarmPermission(
+            sdkInt = Build.VERSION.SDK_INT,
+            managerCanSchedule = managerSaysAllowed,
+            appOpsMode = appOpsMode
+        )
+    }
+
+    internal fun evaluateExactAlarmPermission(
+        sdkInt: Int,
+        managerCanSchedule: Boolean,
+        appOpsMode: Int?
+    ): Boolean {
+        if (sdkInt < Build.VERSION_CODES.S) return true
+        if (!managerCanSchedule) return false
+        if (appOpsMode == null) return true
+        return when (appOpsMode) {
+            android.app.AppOpsManager.MODE_ALLOWED -> true
+            android.app.AppOpsManager.MODE_IGNORED,
+            android.app.AppOpsManager.MODE_ERRORED -> false
+            android.app.AppOpsManager.MODE_DEFAULT -> sdkInt < Build.VERSION_CODES.TIRAMISU
+            else -> false
         }
     }
 

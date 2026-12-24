@@ -80,6 +80,7 @@ import coil.request.ImageRequest
 import com.changakira.daylit.R
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.repository.MediaNoteRepository
+import com.changakira.daylit.data.repository.PhotoReminderRepository
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.session.SessionPreloader
@@ -92,6 +93,7 @@ import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import com.changakira.daylit.util.DuplicateGroup
 import com.changakira.daylit.util.DuplicateMode
 import com.changakira.daylit.util.DuplicatePhotoFinder
+import com.changakira.daylit.util.DuplicateScanPhase
 import com.changakira.daylit.util.DuplicateScanProgress
 import com.changakira.daylit.util.NotificationHelper
 import com.changakira.daylit.util.PermissionHelper
@@ -123,6 +125,7 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
     val photoRepository = remember { PhotoRepository(context) }
     val preferencesRepository = remember { PreferencesRepository(context) }
     val mediaNoteRepository = remember { MediaNoteRepository(context) }
+    val photoReminderRepository = remember { PhotoReminderRepository(context) }
 
     val lockedUris by preferencesRepository.lockedPhotoUris.collectAsState(initial = emptySet())
     val lockedAlbums by preferencesRepository.lockedAlbums.collectAsState(initial = emptySet())
@@ -131,6 +134,7 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
 
     var mode by remember { mutableStateOf(DuplicateMode.EXACT) }
     var scanNonce by remember { mutableIntStateOf(0) }
+    var activeScanToken by remember { mutableIntStateOf(0) }
     var isScanning by remember { mutableStateOf(true) }
     var progress by remember { mutableStateOf(DuplicateScanProgress(0, 0)) }
     var groups by remember { mutableStateOf<List<DuplicateGroup>>(emptyList()) }
@@ -149,6 +153,7 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
         runCatching { preferencesRepository.removeLikedUris(deletedSet) }
         runCatching { preferencesRepository.removeLockedUris(deletedSet) }
         runCatching { mediaNoteRepository.removeNotesForUris(deletedSet) }
+        runCatching { photoReminderRepository.cancelAndDeleteByUris(deletedSet) }
         val milestone = runCatching { preferencesRepository.addHandledPhotos(uris.size) }.getOrDefault(0)
         if (milestone > 0) {
             NotificationHelper.showDeletedMilestone(context, milestone)
@@ -246,10 +251,22 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
     }
 
     LaunchedEffect(mode, scanNonce) {
+        val myToken = activeScanToken + 1
+        activeScanToken = myToken
         isScanning = true
+        groups = emptyList()
         progress = DuplicateScanProgress(0, 0)
         selectedUris = emptySet()
+        val autoSelectedSoFar = HashSet<String>()
+        val seenGroupPhotos = HashSet<String>()
         val allPhotos = photoRepository.getAllPhotos()
+        if (activeScanToken != myToken) return@LaunchedEffect
+        val totalImageCount = allPhotos.count { !it.isVideo }
+        progress = DuplicateScanProgress(
+            scanned = 0,
+            total = totalImageCount,
+            phase = if (mode == DuplicateMode.SIMILAR) DuplicateScanPhase.SIMILARITY else DuplicateScanPhase.HASHING
+        )
         val found = DuplicatePhotoFinder.scanDuplicates(
             context = context,
             photos = allPhotos,
@@ -257,10 +274,36 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
             lockedUris = lockedUris,
             lockedAlbums = lockedAlbums,
             likedUris = likedUris,
-            onProgress = { progress = it }
+            onProgress = { nextProgress ->
+                scope.launch {
+                    if (activeScanToken == myToken) {
+                        progress = nextProgress
+                    }
+                }
+            },
+            onBatchUpdated = { partialGroups ->
+                scope.launch {
+                    if (activeScanToken != myToken) return@launch
+                    groups = partialGroups
+                    // 增量自动勾选新发现组里的推荐待删项，不影响用户已手动调整过的选择
+                    val recommended = DuplicatePhotoFinder.computeDefaultDeleteSelection(
+                        partialGroups, lockedUris, lockedAlbums
+                    )
+                    val newlyAddedUris = partialGroups.flatMap { g -> g.photos.map { it.uri } }.toSet()
+                    val fresh = recommended.filter { it !in seenGroupPhotos && it !in autoSelectedSoFar }
+                    if (fresh.isNotEmpty()) {
+                        autoSelectedSoFar.addAll(fresh)
+                        selectedUris = selectedUris + fresh
+                    }
+                    seenGroupPhotos.addAll(newlyAddedUris)
+                }
+            }
         )
+        if (activeScanToken != myToken) return@LaunchedEffect
         groups = found
-        selectedUris = DuplicatePhotoFinder.computeDefaultDeleteSelection(found, lockedUris, lockedAlbums)
+        if (found.isEmpty()) {
+            selectedUris = emptySet()
+        }
         isScanning = false
     }
 
@@ -287,8 +330,8 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                     },
                     actions = {
                         IconButton(
-                            onClick = { if (!isScanning && !isDeleting) scanNonce++ },
-                            enabled = !isScanning && !isDeleting
+                            onClick = { if (!isDeleting) scanNonce++ },
+                            enabled = !isDeleting
                         ) {
                             Icon(
                                 Icons.Default.Refresh,
@@ -299,7 +342,7 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                 )
             },
             bottomBar = {
-                if (!isScanning && groups.isNotEmpty()) {
+                if (groups.isNotEmpty()) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
@@ -335,7 +378,7 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                                         showConfirmDialog = true
                                     }
                                 },
-                                enabled = selectedUris.isNotEmpty() && !isDeleting,
+                                enabled = selectedUris.isNotEmpty() && !isDeleting && !isScanning,
                                 variant = LiquidGlassButtonVariant.DANGER
                             ) {
                                 if (isDeleting) {
@@ -373,13 +416,13 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                     ModeTogglePill(
                         label = stringResource(R.string.dup_mode_exact),
                         selected = mode == DuplicateMode.EXACT,
-                        onClick = { if (!isScanning) mode = DuplicateMode.EXACT },
+                        onClick = { if (!isDeleting) mode = DuplicateMode.EXACT },
                         modifier = Modifier.weight(1f)
                     )
                     ModeTogglePill(
                         label = stringResource(R.string.dup_mode_similar),
                         selected = mode == DuplicateMode.SIMILAR,
-                        onClick = { if (!isScanning) mode = DuplicateMode.SIMILAR },
+                        onClick = { if (!isDeleting) mode = DuplicateMode.SIMILAR },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -389,28 +432,63 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                 if (isScanning) {
                     PaletteCard(
                         modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(18.dp)
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
                     ) {
-                        Text(
-                            text = stringResource(
-                                if (mode == DuplicateMode.EXACT) R.string.dup_scanning_exact else R.string.dup_scanning_similar
-                            ),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        if (progress.total > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (mode == DuplicateMode.EXACT) R.string.dup_scanning_exact else R.string.dup_scanning_similar
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (groups.isNotEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.dup_scan_found_so_far, groups.size),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val progressDenom = when {
+                            mode == DuplicateMode.EXACT && progress.phase == DuplicateScanPhase.HASHING && progress.candidateCount > 0 ->
+                                progress.candidateCount
+                            else -> progress.total
+                        }
+                        if (progressDenom > 0) {
                             LinearProgressIndicator(
-                                progress = { (progress.scanned.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) },
+                                progress = { (progress.scanned.toFloat() / progressDenom.toFloat()).coerceIn(0f, 1f) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(6.dp)
                                     .clip(CircleShape)
                             )
                             Spacer(modifier = Modifier.height(6.dp))
+                            val progressText = when {
+                                mode == DuplicateMode.EXACT && progress.phase == DuplicateScanPhase.HASHING && progress.candidateCount > 0 ->
+                                    stringResource(
+                                        R.string.dup_scan_progress_exact_candidates,
+                                        progress.total,
+                                        progress.candidateCount,
+                                        progress.scanned
+                                    )
+                                mode == DuplicateMode.EXACT ->
+                                    stringResource(
+                                        R.string.dup_scan_progress_exact_index,
+                                        progress.total
+                                    )
+                                else ->
+                                    stringResource(R.string.dup_scan_progress, progress.scanned, progress.total)
+                            }
                             Text(
-                                text = stringResource(R.string.dup_scan_progress, progress.scanned, progress.total),
+                                text = progressText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -423,7 +501,9 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                             )
                         }
                     }
-                } else if (groups.isEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+                if (!isScanning && groups.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -526,7 +606,7 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                                     }
                                 },
                                 onLocatePhoto = { photo ->
-                                    PhotoLocator.openPhotoInGallery(context, photo)
+                                    PhotoLocator.openPhotoInGallery(context, photo, returnToCaller = true)
                                 }
                             )
                         }

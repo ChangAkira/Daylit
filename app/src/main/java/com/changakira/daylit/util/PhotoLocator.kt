@@ -139,11 +139,20 @@ object PhotoLocator {
 
     /**
      * 默认打开内置轻量独立相册浏览层（独立任务栈：大图 -> 所在相册网格定位 -> 全部相册列表 -> 退出回原应用）；
-     * 若异常则回退到系统相册。
+     * 当 [returnToCaller] 为 true（例如从「图片去重」页内长按定位）时，在当前任务栈内打开，
+     * 退出全部相册后会直接回到调用页；若异常则回退到系统相册。
      */
-    fun openPhotoInGallery(context: Context, photoInfo: PhotoInfo): Boolean {
+    fun openPhotoInGallery(
+        context: Context,
+        photoInfo: PhotoInfo,
+        returnToCaller: Boolean = false
+    ): Boolean {
         return try {
-            val intent = GalleryBrowserActivity.createIntent(context, photoInfo)
+            val intent = if (returnToCaller) {
+                GalleryBrowserActivity.createInTaskIntent(context, photoInfo)
+            } else {
+                GalleryBrowserActivity.createIntent(context, photoInfo)
+            }
             context.startActivity(intent)
             true
         } catch (e: Exception) {

@@ -102,7 +102,6 @@ class PhotoRepository(private val context: Context) {
             val relLeaf = relativePath
                 ?.let { normalizeRelativePath(it).trimEnd('/').substringAfterLast('/').trim() }
                 ?.takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in GENERIC_STORAGE_ROOTS }
-            if (relLeaf != null) return relLeaf
 
             val dataLeaf = dataPath
                 ?.replace('\\', '/')
@@ -110,6 +109,13 @@ class PhotoRepository(private val context: Context) {
                 ?.substringAfterLast('/')
                 ?.trim()
                 ?.takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in GENERIC_STORAGE_ROOTS }
+
+            // 部分 OEM（如 MagicOS）在系统相册或文件管理重命名目录后，可能仅刷新 DATA 而 RELATIVE_PATH 滞后；
+            // 当两者均非根目录且不一致时，优先采用真实的 DATA 父目录名。
+            if (dataLeaf != null && relLeaf != null && !dataLeaf.equals(relLeaf, ignoreCase = false)) {
+                return dataLeaf
+            }
+            if (relLeaf != null) return relLeaf
             if (dataLeaf != null) return dataLeaf
 
             return bucketDisplayName?.trim()?.takeIf { it.isNotBlank() } ?: fallback
@@ -1160,7 +1166,7 @@ class PhotoRepository(private val context: Context) {
         if (!PermissionHelper.hasStoragePermission(context)) return@withContext emptyList()
         data class MutableSummary(
             val bucketId: Long,
-            val name: String,
+            var name: String,
             val relativePath: String,
             var coverUri: String?,
             var count: Int = 0,
@@ -1241,9 +1247,10 @@ class PhotoRepository(private val context: Context) {
                         latestDateAdded = dateAdded
                     )
                 }
-                if (dateAdded > entry.latestDateAdded) {
+                if (dateAdded >= entry.latestDateAdded) {
                     entry.latestDateAdded = dateAdded
                     entry.coverUri = itemUriStr
+                    entry.name = name
                 }
                 entry.count++
             }

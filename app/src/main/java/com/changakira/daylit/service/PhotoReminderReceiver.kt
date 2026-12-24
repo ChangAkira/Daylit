@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.changakira.daylit.data.repository.PhotoReminderRepository
+import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.util.NotificationHelper
 import com.changakira.daylit.util.PermissionHelper
 import com.changakira.daylit.util.PhotoReminderScheduler
@@ -28,6 +29,13 @@ class PhotoReminderReceiver : BroadcastReceiver() {
             try {
                 val repo = PhotoReminderRepository(appContext)
                 val reminder = repo.getById(reminderId) ?: return@launch
+                val lookup = PhotoRepository(appContext).queryLivePhoto(reminder.photoUri)
+                if (lookup is PhotoRepository.LivePhotoLookup.Missing) {
+                    // 图片已不存在（外部删除或本应用已删除）：静默清理提醒记录，不震动不打扰
+                    Log.i(TAG, "提醒关联图片已不存在，自动清理提醒: $reminderId")
+                    repo.cancelAndDelete(reminder.id)
+                    return@launch
+                }
                 repo.markFired(reminder.id)
 
                 // 1. 附加轻微一次震动

@@ -28,7 +28,7 @@
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
-        <item>新增「图片待办提醒」：在整理弹窗与内置相册大图查看页右侧按钮列均新增铃铛图标，长按呼出左半圆轮盘快速选择「10 分钟后 / 1 小时后 / 自定义时间」，支持选填标题与注释（留空也可直接保存）；到期时以原有弹窗形式加系统通知提醒并附带一次轻微震动，支持稍后提醒与定位原图</item>
+        <item>新增「图片待办提醒」：在整理弹窗与内置相册大图查看页右侧按钮列均新增铃铛图标，长按呼出左半圆轮盘快速选择「10 分钟后 / 1 小时后 / 自定义时间」，支持选填注释（留空也可直接保存）；到期时以原有弹窗形式加系统通知提醒并附带一次轻微震动，支持稍后提醒与长按照片定位原图</item>
         <item>新增「全部标签展示、按标签筛选与按标签分类相册」：内置相册首页展示所有已打标签并支持多标签点击筛选；右上角排序新增「按标签……」，可将图片按标签自动归类浏览，在按标签分类的相册中查看大图时支持长按定位原图在真实相册中的位置</item>
         <item>新增「图片去重」功能：在内置相册右上角菜单进入，支持「完全相同（字节级 SHA-256）」与「相似图片（感知哈希）」两种模式，自动推荐保留高质量原图并跳过已上锁保护内容，支持一键批量清理</item>
         <item>关闭「液态玻璃」效果时自动降级为柔和的高斯模糊毛玻璃质感，保留层次通透感且更省电；免打扰（定时段 / 临时免打扰 / 系统免打扰）现对快捷方式、控制中心磁贴与公开快捷动作同样生效</item>
@@ -240,7 +240,7 @@
             
         </item>
         <item>标签：给照片打上标签，可在见光-相册中查看全部标签、按标签筛选或按标签分类浏览（在标签相册查看大图时长按可定位原图）。\n
-            待办提醒：长按铃铛呼出轮盘（10 分钟后 / 1 小时后 / 自定义时间），可附加可选标题和注释，到点以弹窗与通知提醒并轻微震动一次。\n
+            待办提醒：长按铃铛呼出轮盘（10 分钟后 / 1 小时后 / 自定义时间），可附加可选注释，到点以弹窗与通知提醒并轻微震动一次，长按预览图可定位原图。\n
             上锁：保护该照片，防止误删（仅可防止图片被见光自身误删，不可防止照片被其他应用删除）。\n
             延迟：长按该按钮呼出轮盘，移动手指并松开来选择延迟多久后再整理这张图片。\n
             喜欢：给该图片点赞，该图片会收入到“喜欢”相册中。\n
@@ -437,6 +437,8 @@
     <string name="float_defer">延迟处理</string>
     <string name="float_status_deferred">已延迟处理</string>
     <string name="float_status_deferred_with_opt">已延迟处理 · %1$s</string>
+    <string name="float_status_reminder_set">待办 · %1$s</string>
+    <string name="float_status_reminder_will_cancel">删除后将取消提醒</string>
     <string name="float_defer_wheel_release">松手延迟 · %1$s</string>
     <string name="float_defer_wheel_hint">滑动选择延迟时长</string>
     <string name="float_deferred_toast">已延迟 · %1$s后处理</string>
@@ -571,6 +573,9 @@
     <string name="dup_scanning_exact">正在扫描完全相同的图片…</string>
     <string name="dup_scanning_similar">正在分析视觉相似图片…</string>
     <string name="dup_scan_progress">已分析 %1$d / %2$d 张</string>
+    <string name="dup_scan_progress_exact_index">共扫描 %1$d 张图片，正在比对文件大小…</string>
+    <string name="dup_scan_progress_exact_candidates">共 %1$d 张图片 · 已锁定 %2$d 张同大小候选 · 校验 %3$d/%2$d</string>
+    <string name="dup_scan_found_so_far">已发现 %1$d 组</string>
     <string name="dup_empty_exact">未发现完全相同的重复图片</string>
     <string name="dup_empty_similar">未发现视觉相似的重复图片</string>
     <string name="dup_empty_hint">你的相册已经很整洁啦，可切换模式或点击右上角重新扫描</string>
@@ -619,6 +624,10 @@
     <string name="reminder_note_hint">补充注释（选填，可留空）</string>
     <string name="reminder_exact_alarm_hint">未授予精确闹钟权限，提醒可能会略有延迟，建议开启以准时送达。</string>
     <string name="reminder_delete_existing">取消已有提醒</string>
+    <string name="reminder_time_in_past">提醒时间必须晚于当前时间</string>
+    <string name="reminder_quick_preview_10m">将在 10 分钟后提醒你处理这张图片</string>
+    <string name="reminder_quick_preview_1h">将在 1 小时后提醒你处理这张图片</string>
+    <string name="reminder_long_press_locate_hint">长按照片定位原图</string>
     <string name="reminder_save_btn">保存提醒</string>
     <string name="reminder_saved_toast">已设待办提醒 · %1$s</string>
     <string name="reminder_scheduled_toast">已重新安排提醒 · %1$s</string>

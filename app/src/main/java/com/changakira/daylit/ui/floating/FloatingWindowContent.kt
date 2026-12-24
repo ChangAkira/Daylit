@@ -504,10 +504,14 @@ fun FloatingWindowContent(
                         deleteFailed.add(uri)
                     }
                 }
-                val deletedGoneCount = if (safeDeleteUris.isNotEmpty()) {
-                    photoRepository.countGonePhotos(safeDeleteUris)
+                val deletedGoneUris = if (safeDeleteUris.isNotEmpty()) {
+                    photoRepository.filterGoneUris(safeDeleteUris)
                 } else {
-                    0
+                    emptySet()
+                }
+                val deletedGoneCount = deletedGoneUris.size
+                if (deletedGoneUris.isNotEmpty()) {
+                    runCatching { photoReminderRepository.cancelAndDeleteByUris(deletedGoneUris) }
                 }
                 val stillThere = if (deletedGoneCount < safeDeleteUris.size) deleteFailed else emptyList()
                 if (stillThere.isNotEmpty()) {
@@ -2175,6 +2179,11 @@ fun PhotoViewerContent(
         }
     }
     val isDeleteStatus = !isConfirmPage && photoSelection.action == PhotoAction.MARK_DELETE
+    val currentPhotoReminder = if (!isConfirmPage) {
+        activeRemindersByUri[photoSelection.photoInfo.uri]
+    } else {
+        null
+    }
 
     val targetProgress = when {
         totalCount <= 0 -> 0f
@@ -2291,42 +2300,90 @@ fun PhotoViewerContent(
                         }
                     }
                     AnimatedVisibility(
-                        visible = statusHint != null,
+                        visible = statusHint != null || currentPhotoReminder != null,
                         enter = expandVertically(tween(180)) + fadeIn(tween(180)),
                         exit = shrinkVertically(tween(140)) + fadeOut(tween(120))
                     ) {
-                        statusHint?.let { hint ->
-                            val badgeContainer by animateColorAsState(
-                                targetValue = if (isDeleteStatus) {
-                                    MaterialTheme.colorScheme.errorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                },
-                                animationSpec = tween(200),
-                                label = "statusBadgeContainer"
-                            )
-                            val badgeContent by animateColorAsState(
-                                targetValue = if (isDeleteStatus) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                },
-                                animationSpec = tween(200),
-                                label = "statusBadgeContent"
-                            )
-                            Surface(
-                                modifier = Modifier.padding(top = 4.dp),
-                                shape = RoundedCornerShape(6.dp),
-                                color = badgeContainer
-                            ) {
-                                Text(
-                                    text = hint,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = badgeContent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        Row(
+                            modifier = Modifier.padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            statusHint?.let { hint ->
+                                val badgeContainer by animateColorAsState(
+                                    targetValue = if (isDeleteStatus) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    },
+                                    animationSpec = tween(200),
+                                    label = "statusBadgeContainer"
                                 )
+                                val badgeContent by animateColorAsState(
+                                    targetValue = if (isDeleteStatus) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    },
+                                    animationSpec = tween(200),
+                                    label = "statusBadgeContent"
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = badgeContainer
+                                ) {
+                                    Text(
+                                        text = hint,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = badgeContent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            currentPhotoReminder?.let { activeRem ->
+                                val remTimeLabel = PhotoReminderScheduler.formatTriggerTimeLabel(activeRem.triggerAtMillis)
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (isDeleteStatus) {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiaryContainer
+                                    }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_reminder_bell),
+                                            contentDescription = null,
+                                            tint = if (isDeleteStatus) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.onTertiaryContainer
+                                            },
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Text(
+                                            text = if (isDeleteStatus) {
+                                                stringResource(R.string.float_status_reminder_will_cancel)
+                                            } else {
+                                                stringResource(R.string.float_status_reminder_set, remTimeLabel)
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isDeleteStatus) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.onTertiaryContainer
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

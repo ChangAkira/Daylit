@@ -31,7 +31,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import android.widget.Toast
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -39,6 +41,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.style.TextAlign
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -433,6 +441,7 @@ fun PhotoReminderEditorDialog(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PhotoReminderEditorBody(
     initialOption: ReminderWheelOption,
@@ -442,6 +451,7 @@ private fun PhotoReminderEditorBody(
     onCancelExisting: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val baseNow = remember { System.currentTimeMillis() }
 
     var selectedOption by remember { mutableStateOf(initialOption) }
@@ -475,15 +485,55 @@ private fun PhotoReminderEditorBody(
         val diffDays = ((targetDay.timeInMillis - today.timeInMillis) / (24L * 3600L * 1000L)).toInt().coerceIn(0, 30)
         mutableIntStateOf(diffDays)
     }
-    var customHour by remember { mutableIntStateOf(initialCal.get(Calendar.HOUR_OF_DAY)) }
-    var customMinute by remember { mutableIntStateOf(initialCal.get(Calendar.MINUTE)) }
 
-    var title by remember { mutableStateOf(existingReminder?.title.orEmpty()) }
-    var note by remember { mutableStateOf(existingReminder?.note.orEmpty()) }
+    val is24Hour = remember(context) {
+        runCatching { android.text.format.DateFormat.is24HourFormat(context) }.getOrDefault(true)
+    }
+    val timePickerState = rememberTimePickerState(
+        initialHour = initialCal.get(Calendar.HOUR_OF_DAY),
+        initialMinute = initialCal.get(Calendar.MINUTE),
+        is24Hour = is24Hour
+    )
+
+    var note by remember {
+        mutableStateOf(
+            existingReminder?.let {
+                it.note.ifBlank { it.title }
+            }.orEmpty()
+        )
+    }
     var previewNow by remember { mutableLongStateOf(baseNow) }
 
-    val computedTriggerMillis = remember(selectedOption, customDayOffset, customHour, customMinute, previewNow) {
-        val now = System.currentTimeMillis()
+    // 实时刷新当前时间（确保停留在弹窗内跨分钟后边界校验依然准确）
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(15_000L)
+            previewNow = System.currentTimeMillis()
+        }
+    }
+
+    var exactAlarmGranted by remember {
+        mutableStateOf(PermissionHelper.canScheduleExactAlarms(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                exactAlarmGranted = PermissionHelper.canScheduleExactAlarms(context)
+                previewNow = System.currentTimeMillis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val computedTriggerMillis = remember(
+        selectedOption,
+        customDayOffset,
+        timePickerState.hour,
+        timePickerState.minute,
+        previewNow
+    ) {
+        val now = previewNow
         when (selectedOption) {
             ReminderWheelOption.MINUTES_10 -> PhotoReminderScheduler.computeTriggerTimeMillis(
                 ReminderWheelOption.MINUTES_10, now
@@ -491,26 +541,17 @@ private fun PhotoReminderEditorBody(
             ReminderWheelOption.HOUR_1 -> PhotoReminderScheduler.computeTriggerTimeMillis(
                 ReminderWheelOption.HOUR_1, now
             )
-            ReminderWheelOption.CUSTOM -> {
-                val cal = Calendar.getInstance().apply {
-                    timeInMillis = now
-                    add(Calendar.DAY_OF_YEAR, customDayOffset)
-                    set(Calendar.HOUR_OF_DAY, customHour)
-                    set(Calendar.MINUTE, customMinute)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }
-                if (cal.timeInMillis <= now + 30_000L) {
-                    cal.add(Calendar.DAY_OF_YEAR, 1)
-                }
-                cal.timeInMillis
-            }
+            ReminderWheelOption.CUSTOM -> PhotoReminderScheduler.computeExactCustomTriggerMillis(
+                dayOffset = customDayOffset,
+                hourOfDay = timePickerState.hour,
+                minute = timePickerState.minute,
+                nowMillis = now
+            )
         }
     }
 
-    val exactAlarmGranted = remember {
-        PermissionHelper.canScheduleExactAlarms(context)
-    }
+    val isTimeInvalid = selectedOption == ReminderWheelOption.CUSTOM &&
+        !PhotoReminderScheduler.isValidFutureTriggerTime(computedTriggerMillis, previewNow)
 
     Column(
         modifier = Modifier
@@ -538,10 +579,14 @@ private fun PhotoReminderEditorBody(
                 )
             }
             Text(
-                text = PhotoReminderScheduler.formatTriggerTimeLabel(computedTriggerMillis),
+                text = PhotoReminderScheduler.formatTriggerTimeLabel(computedTriggerMillis, previewNow),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary
+                color = if (isTimeInvalid) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
             )
         }
 
@@ -565,7 +610,7 @@ private fun PhotoReminderEditorBody(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp),
+                        .height(36.dp),
                     shape = RoundedCornerShape(10.dp),
                     color = if (active) {
                         MaterialTheme.colorScheme.primary
@@ -589,17 +634,32 @@ private fun PhotoReminderEditorBody(
             }
         }
 
-        // 自定义日期 + 时间选择器（纯 Compose 控件，兼容悬浮窗与普通页面）
-        if (selectedOption == ReminderWheelOption.CUSTOM) {
-            Spacer(modifier = Modifier.height(12.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    // 日期偏移选择：今天 / 明天 / 后天 / 自定义天数
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 固定高度时间区域：10分钟后 / 1小时后 / 自定义时间 切换时弹窗高度完全一致，无弹性跳动
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(412.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f),
+            border = BorderStroke(
+                1.dp,
+                if (isTimeInvalid) {
+                    MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                }
+            )
+        ) {
+            if (selectedOption == ReminderWheelOption.CUSTOM) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // 日期偏移选择：今天 / 明天 / 后天 / +1天
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -612,7 +672,10 @@ private fun PhotoReminderEditorBody(
                         ).forEach { (offset, label) ->
                             val active = customDayOffset == offset
                             Surface(
-                                onClick = { customDayOffset = offset },
+                                onClick = {
+                                    customDayOffset = offset
+                                    previewNow = System.currentTimeMillis()
+                                },
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                                 border = BorderStroke(
@@ -631,64 +694,100 @@ private fun PhotoReminderEditorBody(
                         }
                         Spacer(modifier = Modifier.weight(1f))
                         TextButton(
-                            onClick = { customDayOffset = (customDayOffset + 1).coerceAtMost(30) },
+                            onClick = {
+                                customDayOffset = (customDayOffset + 1).coerceAtMost(30)
+                                previewNow = System.currentTimeMillis()
+                            },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text("+1天", fontSize = 12.sp)
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                    // 小时与分钟步进器
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
+                    // 复用免打扰时段的 Material 3 时钟轮盘（小时/分钟/冒号原生精准对齐）
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
                     ) {
-                        TimeStepperColumn(
-                            label = stringResource(R.string.reminder_hour_label),
-                            valueText = String.format(Locale.US, "%02d", customHour),
-                            onDecrement = { customHour = (customHour + 23) % 24 },
-                            onIncrement = { customHour = (customHour + 1) % 24 }
-                        )
-                        Text(
-                            text = ":",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        TimeStepperColumn(
-                            label = stringResource(R.string.reminder_minute_label),
-                            valueText = String.format(Locale.US, "%02d", customMinute),
-                            onDecrement = { customMinute = (customMinute + 59) % 60 },
-                            onIncrement = { customMinute = (customMinute + 1) % 60 },
-                            onFastStep = { customMinute = (customMinute + 5) % 60 }
+                        ThemedTimePickerDial(
+                            state = timePickerState,
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = 0.88f
+                                scaleY = 0.88f
+                            }
                         )
                     }
+
+                    if (isTimeInvalid) {
+                        Text(
+                            text = stringResource(R.string.reminder_time_in_past),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                }
+            } else {
+                // 10 分钟后 / 1 小时后：保持与自定义时间完全一致的容器高度，呈现简洁居中的时间预览
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_reminder_bell),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Text(
+                        text = PhotoReminderScheduler.formatTriggerTimeLabel(computedTriggerMillis, previewNow),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(
+                            if (selectedOption == ReminderWheelOption.MINUTES_10) {
+                                R.string.reminder_quick_preview_10m
+                            } else {
+                                R.string.reminder_quick_preview_1h
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        OutlinedTextField(
-            value = title,
-            onValueChange = { title = it.take(60) },
-            label = { Text(stringResource(R.string.reminder_title_hint)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp)
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
+        // 仅保留注释输入框（去掉标题）
         OutlinedTextField(
             value = note,
             onValueChange = { note = it.take(300) },
             label = { Text(stringResource(R.string.reminder_note_hint)) },
             minLines = 2,
-            maxLines = 4,
+            maxLines = 3,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp)
         )
@@ -723,7 +822,7 @@ private fun PhotoReminderEditorBody(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -749,64 +848,37 @@ private fun PhotoReminderEditorBody(
                     Text(stringResource(R.string.action_cancel))
                 }
                 Button(
-                    onClick = { onSave(computedTriggerMillis, title, note) },
+                    enabled = !isTimeInvalid,
+                    onClick = {
+                        val now = System.currentTimeMillis()
+                        val finalTrigger = when (selectedOption) {
+                            ReminderWheelOption.MINUTES_10 -> PhotoReminderScheduler.computeTriggerTimeMillis(
+                                ReminderWheelOption.MINUTES_10, now
+                            )
+                            ReminderWheelOption.HOUR_1 -> PhotoReminderScheduler.computeTriggerTimeMillis(
+                                ReminderWheelOption.HOUR_1, now
+                            )
+                            ReminderWheelOption.CUSTOM -> PhotoReminderScheduler.computeExactCustomTriggerMillis(
+                                dayOffset = customDayOffset,
+                                hourOfDay = timePickerState.hour,
+                                minute = timePickerState.minute,
+                                nowMillis = now
+                            )
+                        }
+                        if (!PhotoReminderScheduler.isValidFutureTriggerTime(finalTrigger, now)) {
+                            previewNow = now
+                            Toast.makeText(
+                                context,
+                                R.string.reminder_time_in_past,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return@Button
+                        }
+                        onSave(finalTrigger, "", note)
+                    },
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(stringResource(R.string.reminder_save_btn))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TimeStepperColumn(
-    label: String,
-    valueText: String,
-    onDecrement: () -> Unit,
-    onIncrement: () -> Unit,
-    onFastStep: (() -> Unit)? = null
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = label,
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                onClick = onDecrement,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.size(30.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("-", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                }
-            }
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = if (onFastStep != null) {
-                    Modifier.clickable(onClick = onFastStep)
-                } else {
-                    Modifier
-                }
-            )
-            Surface(
-                onClick = onIncrement,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.size(30.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("+", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
             }
         }
