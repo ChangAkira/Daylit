@@ -2207,6 +2207,7 @@ fun PhotoViewerContent(
     var reminderBtnCenterInRoot by remember { mutableStateOf(Offset.Zero) }
     var reminderWheelActive by remember { mutableStateOf(false) }
     var hoveredReminderOption by remember { mutableStateOf<ReminderWheelOption?>(null) }
+    var sideActionsVisible by remember { mutableStateOf(true) }
     LaunchedEffect(activeAnchorKey) {
         deferWheelActive = false
         hoveredDeferOption = null
@@ -2820,6 +2821,7 @@ fun PhotoViewerContent(
                                 var lastTapDownMs = -1L
                                 var lastTapUpMs = -1L
                                 var lastTapPos = Offset.Zero
+                                var pendingSingleTapJob: Job? = null
 
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -2840,6 +2842,8 @@ fun PhotoViewerContent(
                                         val event = awaitPointerEvent()
                                         val pressedCount = event.changes.count { it.pressed }
                                         if (pressedCount >= 2) {
+                                            pendingSingleTapJob?.cancel()
+                                            pendingSingleTapJob = null
                                             hadMultiTouch = true
                                             zoomGestureActive = true
                                             if (pullDismissActive) {
@@ -2958,6 +2962,8 @@ fun PhotoViewerContent(
                                             maxTapDistancePx = maxDoubleTapDistPx
                                         )
                                         if (isDouble) {
+                                            pendingSingleTapJob?.cancel()
+                                            pendingSingleTapJob = null
                                             lastTapUpMs = -1L
                                             if (zoomScale.value > 1.05f) {
                                                 viewerScope.launch {
@@ -3016,11 +3022,21 @@ fun PhotoViewerContent(
                                                 lastTapDownMs = downTime
                                                 lastTapUpMs = upTime
                                                 lastTapPos = downPos
+                                                pendingSingleTapJob?.cancel()
+                                                pendingSingleTapJob = viewerScope.launch {
+                                                    delay(STRICT_DOUBLE_TAP_MAX_GAP_MS + 15L)
+                                                    lastTapUpMs = -1L
+                                                    sideActionsVisible = !sideActionsVisible
+                                                }
                                             } else {
+                                                pendingSingleTapJob?.cancel()
+                                                pendingSingleTapJob = null
                                                 lastTapUpMs = -1L
                                             }
                                         }
                                     } else {
+                                        pendingSingleTapJob?.cancel()
+                                        pendingSingleTapJob = null
                                         lastTapUpMs = -1L
                                     }
 
@@ -3503,11 +3519,15 @@ fun PhotoViewerContent(
             )
             val lockAmberColor = Color(0xFFD99A2B)
             val floatingOrbSize = 38.dp
-            if (!isConfirmPage) {
-            Column(
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !isConfirmPage && sideActionsVisible,
+                enter = fadeIn(tween(170)) + scaleIn(tween(180), initialScale = 0.90f),
+                exit = fadeOut(tween(130)) + scaleOut(tween(140), targetScale = 0.90f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 12.dp, bottom = 12.dp),
+                    .padding(end = 12.dp, bottom = 12.dp)
+            ) {
+            Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
