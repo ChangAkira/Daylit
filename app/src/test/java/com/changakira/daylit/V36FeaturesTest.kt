@@ -53,7 +53,7 @@ class V36FeaturesTest {
     fun externalAlbumRename_fallsBackToDataPathAndBucketDisplayNameWhenGenericRoot() {
         val fromData = PhotoRepository.resolveEffectiveAlbumName(
             bucketDisplayName = "OldName",
-            relativePath = "Pictures/",
+            relativePath = "",
             dataPath = "/storage/emulated/0/DCIM/RenamedFolder/IMG_002.jpg",
             fallback = "Unknown"
         )
@@ -61,8 +61,8 @@ class V36FeaturesTest {
 
         val fromBucket = PhotoRepository.resolveEffectiveAlbumName(
             bucketDisplayName = "Screenshots",
-            relativePath = "Pictures/",
-            dataPath = "/storage/emulated/0/Pictures/IMG_003.jpg",
+            relativePath = "0/",
+            dataPath = "/storage/emulated/0/IMG_003.jpg",
             fallback = "Unknown"
         )
         assertEquals("Screenshots", fromBucket)
