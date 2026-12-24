@@ -90,9 +90,12 @@ jobs:
         run: |
           TAG="${{ steps.apk.outputs.tag }}"
           APK_OUT="${{ steps.apk.outputs.apk_path }}"
-          TITLE="${TAG} 视频支持、防误删上锁、彩蛋小游戏与设置重排"
-          NOTES_FILE="docs/RELEASE_NOTES.md"
-          if [ ! -f "$NOTES_FILE" ]; then
+          TITLE="${TAG}"
+          if [ -f "docs/RELEASE_NOTES_${TAG}.md" ]; then
+            NOTES_FILE="docs/RELEASE_NOTES_${TAG}.md"
+          elif [ -f "docs/RELEASE_NOTES.md" ]; then
+            NOTES_FILE="docs/RELEASE_NOTES.md"
+          else
             echo "Daylit ${TAG}" > /tmp/release_notes.md
             NOTES_FILE="/tmp/release_notes.md"
           fi
