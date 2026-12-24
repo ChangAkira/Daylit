@@ -28,11 +28,11 @@
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
-        <item>新增「图片待办提醒」：在整理弹窗与内置相册大图查看页右侧按钮列均新增铃铛图标，长按呼出左半圆轮盘快速选择「10 分钟后 / 1 小时后 / 自定义时间」，支持选填注释（留空也可直接保存）；到期时以原有弹窗形式加系统通知提醒并附带一次轻微震动，支持稍后提醒与长按照片定位原图</item>
-        <item>新增「全部标签展示、按标签筛选与按标签分类相册」：内置相册首页展示所有已打标签并支持多标签点击筛选；右上角排序新增「按标签……」，可将图片按标签自动归类浏览，在按标签分类的相册中查看大图时支持长按定位原图在真实相册中的位置</item>
-        <item>新增「图片去重」功能：在内置相册右上角菜单进入，支持「完全相同（字节级 SHA-256）」与「相似图片（感知哈希）」两种模式，自动推荐保留高质量原图并跳过已上锁保护内容，支持一键批量清理</item>
-        <item>关闭「液态玻璃」效果时自动降级为柔和的高斯模糊毛玻璃质感，保留层次通透感且更省电；免打扰（定时段 / 临时免打扰 / 系统免打扰）现对快捷方式、控制中心磁贴与公开快捷动作同样生效</item>
-        <item>修复在系统相册或文件管理等外部应用修改相册名称后，见光内置相册、设置页与浮窗内相册名称文本未及时同步更新的问题</item>
+        <item>新增「图片待办提醒」：新增铃铛图标，长按呼出轮盘选择「10 分钟后 / 1 小时后 / 自定义时间」，支持选填注释；到期时以弹窗形式加系统通知提醒，支持长按照片定位原图</item>
+        <item>新增「按标签筛选，并支持长按定位原图位置</item>
+        <item>新增「图片去重」功能：在内置相册右上角菜单进入，支持「完全相同（字节级 SHA-256）」与「相似图片（感知哈希）」两种模式</item>
+        <item>关闭「液态玻璃」效果时自动降级为高斯模糊；免打扰现对快捷方式、控制中心磁贴与公开快捷动作同样生效</item>
+        <item>修复在外部应用修改相册名称后，见光文本未及时更新的问题</item>
     </string-array>
     <string-array name="changelog_v35_items">
         <item>整理确认页并入弹窗最后一页，支持随时向回滑动到任意照片页修改决定并实时同步更新确认清单；修复弹窗新建相册后在下一张照片选择相册时不显示的问题</item>
@@ -622,7 +622,7 @@
     <string name="reminder_hour_label">小时</string>
     <string name="reminder_minute_label">分钟</string>
     <string name="reminder_title_hint">待办标题（选填，可留空）</string>
-    <string name="reminder_note_hint">补充注释（选填，可留空）</string>
+    <string name="reminder_note_hint">注释（选填）</string>
     <string name="reminder_exact_alarm_hint">未授予精确闹钟权限，提醒可能会略有延迟，建议开启以准时送达。</string>
     <string name="reminder_delete_existing">取消已有提醒</string>
     <string name="reminder_time_in_past">提醒时间必须晚于当前时间</string>
