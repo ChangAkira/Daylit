@@ -24,8 +24,8 @@ android {
         applicationId = "com.changakira.daylit"
         minSdk = 24
         targetSdk = 36
-        versionCode = 37
-        versionName = "3.6.1"
+        versionCode = 38
+        versionName = "3.6.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -48,7 +48,8 @@ android {
             }
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

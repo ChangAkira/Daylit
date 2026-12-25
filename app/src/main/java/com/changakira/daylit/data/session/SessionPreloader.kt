@@ -13,6 +13,7 @@ import coil.size.Size
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.model.PhotoSelection
 import com.changakira.daylit.data.repository.DeferredPhotoRecord
+import com.changakira.daylit.data.repository.DeleteEffect
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.SortingMode
@@ -34,6 +35,31 @@ import kotlinx.coroutines.sync.withLock
 object SessionPreloader {
     private const val TAG = "SessionPreloader"
 
+    enum class AutoWakeDecision {
+        SHOW_NOW,
+        SKIP_QUIETLY
+    }
+
+    data class CachedUiPrefs(
+        val deleteEffect: DeleteEffect = PreferencesRepository.DEFAULT_DELETE_EFFECT,
+        val deferAnimationEnabled: Boolean = PreferencesRepository.DEFAULT_DEFER_ANIMATION_ENABLED,
+        val likedPhotoUris: List<String> = emptyList(),
+        val lockedPhotoUris: Set<String> = emptySet(),
+        val lockedAlbums: Set<String> = emptySet(),
+        val sortingMode: SortingMode = PreferencesRepository.DEFAULT_SORTING_MODE,
+        val createdAlbums: List<String> = emptyList(),
+        val recentMoveTargets: List<String> = emptyList(),
+        val flaggedAlbums: Set<String> = emptySet(),
+        val incrementalFlaggedAlbums: Set<String> = emptySet()
+    )
+
+    internal data class RoundCompletionEval(
+        val allReviewed: Boolean,
+        val sleepingDeferredCount: Int,
+        val hasRoundBasedSleepingDeferred: Boolean,
+        val earliestSleepingDueAtMillis: Long?
+    )
+
     data class PreparedRound(
         val selections: List<PhotoSelection>,
         val enabledAlbums: Set<String>,
@@ -43,7 +69,10 @@ object SessionPreloader {
         val consumedIncrementalUris: List<String> = emptyList(),
         val consumedDeferredUris: List<String> = emptyList(),
         val sortingMode: SortingMode = SortingMode.default,
-        val unlimitedIncremental: Boolean = PreferencesRepository.DEFAULT_UNLIMITED_INCREMENTAL
+        val unlimitedIncremental: Boolean = PreferencesRepository.DEFAULT_UNLIMITED_INCREMENTAL,
+        val sleepingDeferredCount: Int = 0,
+        val hasRoundBasedSleepingDeferred: Boolean = false,
+        val earliestSleepingDueAtMillis: Long? = null
     )
 
     internal data class PlannedRoundQueue(
@@ -60,7 +89,8 @@ object SessionPreloader {
         val nearbyCount: Int,
         val allReviewed: Boolean,
         val reviewedTotal: Int,
-        val needsLoading: Boolean
+        val needsLoading: Boolean,
+        val sleepingDeferredCount: Int = 0
     )
 
     private val lock = Any()
@@ -73,6 +103,10 @@ object SessionPreloader {
 
     @Volatile
     var mediaVersion: Long = 1L
+        private set
+
+    @Volatile
+    var cachedUiPrefs: CachedUiPrefs = CachedUiPrefs()
         private set
 
     @Volatile
@@ -91,6 +125,40 @@ object SessionPreloader {
     private var cachedUnlimitedIncremental: Boolean = PreferencesRepository.DEFAULT_UNLIMITED_INCREMENTAL
 
     private var preparedRound: PreparedRound? = null
+
+    internal fun isPreparedRoundTimeExpired(round: PreparedRound, nowMillis: Long): Boolean {
+        val earliestDue = round.earliestSleepingDueAtMillis ?: return false
+        return nowMillis >= earliestDue
+    }
+
+    /**
+     * 统一评估「全部判断完成」与「延迟等待中」的边界关系：
+     * 只要仍有存活照片处于延迟等待（无论是延迟 3 轮还是 1 天/3 天），就绝不提前误判为「全部判断完成」。
+     */
+    internal fun evaluateCompletionAndSleepingState(
+        eligibleStockCount: Int,
+        priorityCount: Int,
+        normalTotalCount: Int,
+        liveSleepingRecords: List<DeferredPhotoRecord>,
+        includeStock: Boolean,
+        hasEnabledAlbums: Boolean
+    ): RoundCompletionEval {
+        val sleepingCount = liveSleepingRecords.size
+        val hasRoundSleeping = liveSleepingRecords.any { it.dueAtRound != null }
+        val earliestDueMs = liveSleepingRecords.mapNotNull { it.dueAtMillis }.minOrNull()
+        val trulyAllReviewed = priorityCount == 0 &&
+            includeStock &&
+            hasEnabledAlbums &&
+            eligibleStockCount == 0 &&
+            normalTotalCount > 0 &&
+            sleepingCount == 0
+        return RoundCompletionEval(
+            allReviewed = trulyAllReviewed,
+            sleepingDeferredCount = sleepingCount,
+            hasRoundBasedSleepingDeferred = hasRoundSleeping,
+            earliestSleepingDueAtMillis = earliestDueMs
+        )
+    }
 
     fun markMediaDirty() {
         mediaDirty = true
@@ -123,6 +191,7 @@ object SessionPreloader {
         cachedNearbyCount = nearbyCount
         cachedSortingMode = sortingMode
         cachedUnlimitedIncremental = unlimitedIncremental
+        cachedUiPrefs = cachedUiPrefs.copy(sortingMode = sortingMode)
         if (albumsChanged || countChanged || modeChanged || unlimChanged) {
             invalidatePreparedRound()
         }
@@ -136,6 +205,61 @@ object SessionPreloader {
         val metrics = Resources.getSystem().displayMetrics
         val horizontalPaddingPx = (32f * metrics.density).toInt()
         return (metrics.widthPixels - horizontalPaddingPx).coerceAtLeast(360)
+    }
+
+    /**
+     * 解锁瞬间主线程零 IO 快速查询：
+     * - 已有活跃队列、或已预热出待整理照片 / 真正的全部整理完成时，直接返回 [AutoWakeDecision.SHOW_NOW]；
+     * - 若其余照片已整理完、仅剩「按轮延迟」照片尚未到期，自动把本次亮屏计作跳过一轮并在后台预热下一轮，返回 [AutoWakeDecision.SKIP_QUIETLY]；
+     * - 若仅剩「按天延迟」未到期或无照片可整理，返回 [AutoWakeDecision.SKIP_QUIETLY]；
+     * - 若缓存尚未就绪或存在已到期的按天延迟照片，返回 null 交由 IO 线程刷新后决策。
+     */
+    fun peekAutoWakeDecision(
+        context: Context,
+        nowMillis: Long = System.currentTimeMillis()
+    ): AutoWakeDecision? {
+        if (SessionStore.isActive && SessionStore.queue.isNotEmpty()) {
+            return AutoWakeDecision.SHOW_NOW
+        }
+        val albums = cachedEnabledAlbums
+        val sessionCount = cachedPhotosPerSession
+        val mode = cachedSortingMode
+        val unlim = cachedUnlimitedIncremental
+
+        var advanceSleepingRoundInBg = false
+        val decision = synchronized(lock) {
+            val candidate = preparedRound ?: return@synchronized null
+            if (candidate.sortingMode != mode ||
+                candidate.unlimitedIncremental != unlim ||
+                (albums.isNotEmpty() && candidate.enabledAlbums != albums) ||
+                candidate.photosPerSession != sessionCount ||
+                isPreparedRoundTimeExpired(candidate, nowMillis)
+            ) {
+                preparedRound = null
+                return@synchronized null
+            }
+            when {
+                candidate.selections.isNotEmpty() || candidate.allReviewed ->
+                    AutoWakeDecision.SHOW_NOW
+                candidate.hasRoundBasedSleepingDeferred -> {
+                    preparedRound = null
+                    advanceSleepingRoundInBg = true
+                    AutoWakeDecision.SKIP_QUIETLY
+                }
+                else ->
+                    AutoWakeDecision.SKIP_QUIETLY
+            }
+        }
+        if (advanceSleepingRoundInBg) {
+            val appCtx = context.applicationContext
+            preloadScope.launch {
+                runCatching {
+                    PreferencesRepository(appCtx).incrementSessionRoundSeq()
+                    prepareInBackground(appCtx, forceSync = false)
+                }
+            }
+        }
+        return decision
     }
 
     /**
@@ -165,15 +289,23 @@ object SessionPreloader {
 
         val mode = cachedSortingMode
         val unlim = cachedUnlimitedIncremental
+        val nowMillis = System.currentTimeMillis()
         val ready = synchronized(lock) {
             val candidate = preparedRound
             if (candidate != null &&
+                isPreparedRoundTimeExpired(candidate, nowMillis)
+            ) {
+                preparedRound = null
+                null
+            } else if (candidate != null &&
                 candidate.sortingMode == mode &&
                 candidate.unlimitedIncremental == unlim &&
                 (albums.isEmpty() || candidate.enabledAlbums == albums) &&
                 candidate.photosPerSession == sessionCount
             ) {
-                preparedRound = null
+                if (candidate.selections.isNotEmpty() || candidate.allReviewed) {
+                    preparedRound = null
+                }
                 candidate
             } else {
                 null
@@ -217,6 +349,19 @@ object SessionPreloader {
                     needsLoading = false
                 )
             }
+            if (ready.sleepingDeferredCount > 0) {
+                return InstantSnapshot(
+                    photos = emptyList(),
+                    index = 0,
+                    enabledAlbums = ready.enabledAlbums,
+                    photosPerSession = ready.photosPerSession,
+                    nearbyCount = nearby,
+                    allReviewed = false,
+                    reviewedTotal = ready.reviewedTotal,
+                    needsLoading = false,
+                    sleepingDeferredCount = ready.sleepingDeferredCount
+                )
+            }
         }
 
         return InstantSnapshot(
@@ -253,6 +398,28 @@ object SessionPreloader {
                 val nearby = prefsRepo.nearbyPhotosCount.first()
                 val sortingMode = prefsRepo.sortingMode.first()
                 val unlimitedInc = prefsRepo.unlimitedIncremental.first()
+                val delEffect = prefsRepo.deleteEffect.first()
+                val deferAnim = prefsRepo.deferAnimationEnabled.first()
+                val likedList = prefsRepo.likedPhotoUris.first()
+                val lockedUris = prefsRepo.lockedPhotoUris.first()
+                val lockedAlbs = prefsRepo.lockedAlbums.first()
+                val createdAlbs = prefsRepo.createdAlbums.first()
+                val recentMoves = prefsRepo.recentMoveTargets.first()
+                val flaggedAlbs = prefsRepo.flaggedAlbums.first()
+                val incFlaggedAlbs = prefsRepo.incrementalFlaggedAlbums.first()
+                cachedUiPrefs = CachedUiPrefs(
+                    deleteEffect = delEffect,
+                    deferAnimationEnabled = deferAnim,
+                    likedPhotoUris = likedList,
+                    lockedPhotoUris = lockedUris,
+                    lockedAlbums = lockedAlbs,
+                    sortingMode = sortingMode,
+                    createdAlbums = createdAlbs,
+                    recentMoveTargets = recentMoves,
+                    flaggedAlbums = flaggedAlbs,
+                    incrementalFlaggedAlbums = incFlaggedAlbs
+                )
+
                 val albums = if (forceSync || mediaDirty) {
                     val cleaned = photoRepo.syncStoredAlbums(prefsRepo)
                     SessionStore.syncWithMediaStore(appContext, cleaned)
@@ -270,6 +437,7 @@ object SessionPreloader {
                 if (SessionStore.isActive) {
                     synchronized(lock) { preparedRound = null }
                     prefetchAround(appContext, SessionStore.queue, SessionStore.currentIndex)
+                    runCatching { photoRepo.getAllAlbums() }
                     return
                 }
 
@@ -278,38 +446,32 @@ object SessionPreloader {
                 } else {
                     emptyList()
                 }
+                val nowMillis = System.currentTimeMillis()
                 val nextRoundSeq = prefsRepo.sessionRoundSeq.first() + 1L
                 val allDeferred = prefsRepo.deferredPhotos.first()
                 val (dueDeferred, sleepingDeferred) = PreferencesRepository.splitDueDeferred(
                     records = allDeferred,
                     currentRound = nextRoundSeq,
-                    nowMillis = System.currentTimeMillis()
+                    nowMillis = nowMillis
                 )
                 val dueDeferredUris = dueDeferred.map { it.uri }
-                val sleepingDeferredUris = sleepingDeferred.map { it.uri }.toSet()
-
-                if (!sortingMode.includesStockPhotos && pendingIncUris.isEmpty() && dueDeferredUris.isEmpty()) {
-                    synchronized(lock) { preparedRound = null }
-                    return
-                }
-                if (albums.isEmpty() && pendingIncUris.isEmpty() && dueDeferredUris.isEmpty()) {
-                    synchronized(lock) { preparedRound = null }
-                    return
-                }
 
                 val existing = synchronized(lock) { preparedRound }
                 if (!forceSync &&
                     existing != null &&
+                    !isPreparedRoundTimeExpired(existing, nowMillis) &&
                     existing.sortingMode == sortingMode &&
                     existing.unlimitedIncremental == unlimitedInc &&
                     existing.enabledAlbums == albums &&
                     existing.photosPerSession == sessionCount &&
-                    (existing.allReviewed || existing.selections.isNotEmpty()) &&
+                    (existing.allReviewed || existing.selections.isNotEmpty() || existing.sleepingDeferredCount > 0) &&
+                    dueDeferredUris.isEmpty() &&
                     (if (unlimitedInc) existing.consumedIncrementalUris == pendingIncUris else pendingIncUris.startsWithAll(existing.consumedIncrementalUris))
                 ) {
                     if (existing.selections.isNotEmpty()) {
                         prefetchAround(appContext, existing.selections, 0)
                     }
+                    runCatching { photoRepo.getAllAlbums() }
                     return
                 }
 
@@ -327,8 +489,53 @@ object SessionPreloader {
                 val missingDueUris = dueDeferredUris.filterNot { uri ->
                     dueDeferredPhotos.any { it.uri == uri }
                 }
-                if (missingDueUris.isNotEmpty()) {
-                    prefsRepo.removeDeferredUris(missingDueUris)
+
+                val liveSleepingPhotos = if (sleepingDeferred.isNotEmpty()) {
+                    photoRepo.getPhotosByUris(sleepingDeferred.map { it.uri })
+                } else {
+                    emptyList()
+                }
+                val liveSleepingUriSet = liveSleepingPhotos.map { it.uri }.toHashSet()
+                val missingSleepingUris = sleepingDeferred.map { it.uri }.filterNot { it in liveSleepingUriSet }
+                val allMissingDeferred = missingDueUris + missingSleepingUris
+                if (allMissingDeferred.isNotEmpty()) {
+                    prefsRepo.removeDeferredUris(allMissingDeferred)
+                }
+                val liveSleepingRecords = sleepingDeferred.filter { it.uri in liveSleepingUriSet }
+
+                if (!sortingMode.includesStockPhotos && incPhotos.isEmpty() && dueDeferredPhotos.isEmpty()) {
+                    synchronized(lock) {
+                        preparedRound = PreparedRound(
+                            selections = emptyList(),
+                            enabledAlbums = albums,
+                            photosPerSession = sessionCount,
+                            allReviewed = false,
+                            reviewedTotal = 0,
+                            sortingMode = sortingMode,
+                            unlimitedIncremental = unlimitedInc,
+                            sleepingDeferredCount = liveSleepingRecords.size,
+                            hasRoundBasedSleepingDeferred = liveSleepingRecords.any { it.dueAtRound != null },
+                            earliestSleepingDueAtMillis = liveSleepingRecords.mapNotNull { it.dueAtMillis }.minOrNull()
+                        )
+                    }
+                    return
+                }
+                if (albums.isEmpty() && incPhotos.isEmpty() && dueDeferredPhotos.isEmpty()) {
+                    synchronized(lock) {
+                        preparedRound = PreparedRound(
+                            selections = emptyList(),
+                            enabledAlbums = albums,
+                            photosPerSession = sessionCount,
+                            allReviewed = false,
+                            reviewedTotal = 0,
+                            sortingMode = sortingMode,
+                            unlimitedIncremental = unlimitedInc,
+                            sleepingDeferredCount = liveSleepingRecords.size,
+                            hasRoundBasedSleepingDeferred = liveSleepingRecords.any { it.dueAtRound != null },
+                            earliestSleepingDueAtMillis = liveSleepingRecords.mapNotNull { it.dueAtMillis }.minOrNull()
+                        )
+                    }
+                    return
                 }
 
                 val priorityUriSet = HashSet<String>(incPhotos.size + dueDeferredPhotos.size).apply {
@@ -342,27 +549,34 @@ object SessionPreloader {
                     normalTotalCount = normalPhotos.size
                     val reviewed = reviewRepo.getReviewedUris()
                     normalPhotos.filterNot {
-                        it.uri in reviewed || it.uri in priorityUriSet || it.uri in sleepingDeferredUris
+                        it.uri in reviewed || it.uri in priorityUriSet || it.uri in liveSleepingUriSet
                     }
                 } else {
                     emptyList()
                 }
 
-                if (priorityUriSet.isEmpty() &&
-                    sortingMode.includesStockPhotos &&
-                    albums.isNotEmpty() &&
-                    eligibleNormal.isEmpty() &&
-                    normalTotalCount > 0
-                ) {
+                val completionEval = evaluateCompletionAndSleepingState(
+                    eligibleStockCount = eligibleNormal.size,
+                    priorityCount = priorityUriSet.size,
+                    normalTotalCount = normalTotalCount,
+                    liveSleepingRecords = liveSleepingRecords,
+                    includeStock = sortingMode.includesStockPhotos,
+                    hasEnabledAlbums = albums.isNotEmpty()
+                )
+
+                if (priorityUriSet.isEmpty() && eligibleNormal.isEmpty()) {
                     synchronized(lock) {
                         preparedRound = PreparedRound(
                             selections = emptyList(),
                             enabledAlbums = albums,
                             photosPerSession = sessionCount,
-                            allReviewed = true,
+                            allReviewed = completionEval.allReviewed,
                             reviewedTotal = normalTotalCount,
                             sortingMode = sortingMode,
-                            unlimitedIncremental = unlimitedInc
+                            unlimitedIncremental = unlimitedInc,
+                            sleepingDeferredCount = completionEval.sleepingDeferredCount,
+                            hasRoundBasedSleepingDeferred = completionEval.hasRoundBasedSleepingDeferred,
+                            earliestSleepingDueAtMillis = completionEval.earliestSleepingDueAtMillis
                         )
                     }
                     return
@@ -387,16 +601,20 @@ object SessionPreloader {
                         enabledAlbums = albums,
                         photosPerSession = sessionCount,
                         allReviewed = false,
-                        reviewedTotal = 0,
+                        reviewedTotal = normalTotalCount,
                         consumedIncrementalUris = planned.consumedIncrementalUris,
                         consumedDeferredUris = planned.consumedDeferredUris,
                         sortingMode = sortingMode,
-                        unlimitedIncremental = unlimitedInc
+                        unlimitedIncremental = unlimitedInc,
+                        sleepingDeferredCount = completionEval.sleepingDeferredCount,
+                        hasRoundBasedSleepingDeferred = completionEval.hasRoundBasedSleepingDeferred,
+                        earliestSleepingDueAtMillis = completionEval.earliestSleepingDueAtMillis
                     )
                 }
                 if (planned.selections.isNotEmpty()) {
                     prefetchAround(appContext, planned.selections, 0)
                 }
+                runCatching { photoRepo.getAllAlbums() }
             } catch (e: Exception) {
                 Log.w(TAG, "后台预加载照片队列失败", e)
             }
@@ -404,27 +622,23 @@ object SessionPreloader {
     }
 
     /**
-     * 亮屏自动弹出前检查：在「仅增量」模式下若既无活跃会话、也无新保存照片与到期延迟照片，
-     * 则静默跳过本次自动弹窗，避免每次解锁都弹出空白整理卡。
+     * 亮屏自动弹出兜底检查（当内存缓存未命中时在 IO 线程执行）：
+     * - 有活跃会话、有待整理照片或真正全部判断完成时返回 [AutoWakeDecision.SHOW_NOW]；
+     * - 仅剩未到期的按轮延迟照片时，将本次亮屏计为跳过一轮并预热下一轮，返回 [AutoWakeDecision.SKIP_QUIETLY]；
+     * - 仅剩未到期的按天延迟照片或无可用照片时静默跳过。
      */
-    suspend fun hasAutoWakeWork(context: Context): Boolean {
+    suspend fun resolveAutoWakeDecision(context: Context): AutoWakeDecision {
         val appContext = context.applicationContext
         SessionStore.restoreIfNeeded(appContext)
-        if (SessionStore.isActive) return true
-        val prefs = PreferencesRepository(appContext)
-        val mode = prefs.sortingMode.first()
-        if (mode.includesStockPhotos) return true
-        IncrementalPhotoTracker.scanAndEnqueue(appContext)
-        if (SessionStore.isActive) return true
-        if (prefs.pendingIncrementalUris.first().isNotEmpty()) return true
-        val nextRound = prefs.sessionRoundSeq.first() + 1L
-        val (dueDeferred, _) = PreferencesRepository.splitDueDeferred(
-            records = prefs.deferredPhotos.first(),
-            currentRound = nextRound,
-            nowMillis = System.currentTimeMillis()
-        )
-        return dueDeferred.isNotEmpty()
+        if (SessionStore.isActive && SessionStore.queue.isNotEmpty()) {
+            return AutoWakeDecision.SHOW_NOW
+        }
+        prepareInBackground(appContext, forceSync = false)
+        return peekAutoWakeDecision(appContext) ?: AutoWakeDecision.SKIP_QUIETLY
     }
+
+    suspend fun hasAutoWakeWork(context: Context): Boolean =
+        resolveAutoWakeDecision(context) == AutoWakeDecision.SHOW_NOW
 
     internal fun planRoundSelections(
         pendingIncUris: List<String>,

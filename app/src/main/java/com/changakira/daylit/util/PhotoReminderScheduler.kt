@@ -105,18 +105,24 @@ object PhotoReminderScheduler {
         dayOfMonth: Int,
         nowMillis: Long = System.currentTimeMillis()
     ): String {
+        val loc = Locale.getDefault()
+        val isZh = loc.language.startsWith("zh", ignoreCase = true)
         val offset = dayOffsetFromToday(year, month, dayOfMonth, nowMillis)
-        if (offset == 0) return "今天"
-        if (offset == 1) return "明天"
+        if (offset == 0) return if (isZh) "今天" else "Today"
+        if (offset == 1) return if (isZh) "明天" else "Tomorrow"
         val todayYear = Calendar.getInstance().apply { timeInMillis = nowMillis }.get(Calendar.YEAR)
-        val pattern = if (year == todayYear) "M月d日" else "yyyy年M月d日"
+        val pattern = if (isZh) {
+            if (year == todayYear) "M月d日" else "yyyy年M月d日"
+        } else {
+            if (year == todayYear) "MMM d" else "MMM d, yyyy"
+        }
         val cal = Calendar.getInstance().apply {
             set(Calendar.YEAR, year)
             set(Calendar.MONTH, month.coerceIn(Calendar.JANUARY, Calendar.DECEMBER))
             set(Calendar.DAY_OF_MONTH, dayOfMonth.coerceIn(1, 31))
             set(Calendar.HOUR_OF_DAY, 12)
         }
-        return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(cal.timeInMillis))
+        return SimpleDateFormat(pattern, loc).format(Date(cal.timeInMillis))
     }
 
     /**
@@ -139,19 +145,22 @@ object PhotoReminderScheduler {
     }
 
     fun formatTriggerTimeLabel(triggerAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+        val loc = Locale.getDefault()
+        val isZh = loc.language.startsWith("zh", ignoreCase = true)
         val target = Calendar.getInstance().apply { timeInMillis = triggerAtMillis }
         val today = Calendar.getInstance().apply { timeInMillis = nowMillis }
         val tomorrow = Calendar.getInstance().apply {
             timeInMillis = nowMillis
             add(Calendar.DAY_OF_YEAR, 1)
         }
-        val timePart = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(triggerAtMillis))
+        val timePart = SimpleDateFormat("HH:mm", loc).format(Date(triggerAtMillis))
         return when {
-            isSameDay(target, today) -> "今天 $timePart"
-            isSameDay(target, tomorrow) -> "明天 $timePart"
+            isSameDay(target, today) -> if (isZh) "今天 $timePart" else "Today $timePart"
+            isSameDay(target, tomorrow) -> if (isZh) "明天 $timePart" else "Tomorrow $timePart"
             target.get(Calendar.YEAR) == today.get(Calendar.YEAR) ->
-                SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date(triggerAtMillis))
-            else -> SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.getDefault()).format(Date(triggerAtMillis))
+                SimpleDateFormat(if (isZh) "M月d日 HH:mm" else "MMM d, HH:mm", loc).format(Date(triggerAtMillis))
+            else ->
+                SimpleDateFormat(if (isZh) "yyyy年M月d日 HH:mm" else "MMM d, yyyy HH:mm", loc).format(Date(triggerAtMillis))
         }
     }
 

@@ -863,6 +863,93 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    /**
+     * 当相册重命名因个别文件失败且无法完全回滚、导致新旧两个目录同时存续时：
+     * 不移除原相册的整理范围、标记与整册锁，而是同步复制给新相册，避免任一半照片丢失上锁保护或整理配置。
+     */
+    suspend fun copyAlbumPreferencesOnPartialRename(
+        oldName: String,
+        newName: String
+    ) {
+        if (oldName.isBlank() || newName.isBlank() || oldName == newName) return
+        context.dataStore.edit { preferences ->
+            val enabled = preferences[KEY_ENABLED_ALBUMS] ?: emptySet()
+            if (oldName in enabled) {
+                preferences[KEY_ENABLED_ALBUMS] = enabled + newName
+            }
+            val flagged = preferences[KEY_FLAGGED_ALBUMS] ?: emptySet()
+            if (oldName in flagged) {
+                preferences[KEY_FLAGGED_ALBUMS] = flagged + newName
+            }
+            val incAlbums = preferences[KEY_INCREMENTAL_ALBUMS] ?: emptySet()
+            if (oldName in incAlbums) {
+                preferences[KEY_INCREMENTAL_ALBUMS] = incAlbums + newName
+            }
+            val incFlagged = preferences[KEY_INCREMENTAL_FLAGGED_ALBUMS] ?: emptySet()
+            if (oldName in incFlagged) {
+                preferences[KEY_INCREMENTAL_FLAGGED_ALBUMS] = incFlagged + newName
+            }
+            val locked = preferences[KEY_LOCKED_ALBUMS] ?: emptySet()
+            if (oldName in locked) {
+                preferences[KEY_LOCKED_ALBUMS] = locked + newName
+            }
+        }
+    }
+
+    /**
+     * 当照片移动走兜底复制删除或文件级迁移导致 MediaStore URI 变化时：
+     * 原子迁移喜欢列表（保持原有排序位置）、单张上锁、自定义相册封面、延迟处理记录与增量待处理队列。
+     */
+    suspend fun migratePhotoUri(oldUri: String, newUri: String) {
+        val cleanOld = oldUri.trim()
+        val cleanNew = newUri.trim()
+        if (cleanOld.isEmpty() || cleanNew.isEmpty() || cleanOld == cleanNew) return
+        context.dataStore.edit { preferences ->
+            val currentLiked = preferences[KEY_LIKED_PHOTOS].orEmpty()
+                .split(LINE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (cleanOld in currentLiked) {
+                val migratedLiked = currentLiked
+                    .map { if (it == cleanOld) cleanNew else it }
+                    .distinct()
+                preferences[KEY_LIKED_PHOTOS] = migratedLiked.joinToString(LINE_DELIMITER)
+            }
+
+            val currentLocked = preferences[KEY_LOCKED_PHOTO_URIS] ?: emptySet()
+            if (cleanOld in currentLocked) {
+                preferences[KEY_LOCKED_PHOTO_URIS] = (currentLocked - cleanOld) + cleanNew
+            }
+
+            val currentCovers = parseCoverOverrides(preferences[KEY_ALBUM_COVER_OVERRIDES])
+            if (currentCovers.values.any { it == cleanOld }) {
+                val updatedCovers = currentCovers.mapValues { (_, v) ->
+                    if (v == cleanOld) cleanNew else v
+                }
+                preferences[KEY_ALBUM_COVER_OVERRIDES] = encodeCoverOverrides(updatedCovers)
+            }
+
+            val currentDeferred = decodeDeferredRecords(preferences[KEY_DEFERRED_PHOTOS])
+            if (currentDeferred.any { it.uri == cleanOld }) {
+                val updatedDeferred = currentDeferred.map { rec ->
+                    if (rec.uri == cleanOld) rec.copy(uri = cleanNew) else rec
+                }
+                preferences[KEY_DEFERRED_PHOTOS] = encodeDeferredRecords(updatedDeferred)
+            }
+
+            val currentPendingInc = preferences[KEY_PENDING_INCREMENTAL_URIS].orEmpty()
+                .split(LINE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (cleanOld in currentPendingInc) {
+                val migratedInc = currentPendingInc
+                    .map { if (it == cleanOld) cleanNew else it }
+                    .distinct()
+                preferences[KEY_PENDING_INCREMENTAL_URIS] = migratedInc.joinToString(LINE_DELIMITER)
+            }
+        }
+    }
+
     val createdAlbums: Flow<List<String>> = context.dataStore.data.map { preferences ->
         val raw = preferences[KEY_CREATED_ALBUMS].orEmpty()
         if (raw.isBlank()) emptyList()
@@ -1104,6 +1191,12 @@ class PreferencesRepository(private val context: Context) {
             if (remaining.size != current.size) {
                 preferences[KEY_DEFERRED_PHOTOS] = encodeDeferredRecords(remaining)
             }
+        }
+    }
+
+    suspend fun clearAllDeferredPhotos() {
+        context.dataStore.edit { preferences ->
+            preferences.remove(KEY_DEFERRED_PHOTOS)
         }
     }
 

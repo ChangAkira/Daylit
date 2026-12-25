@@ -117,4 +117,15 @@ class PhotoReminderRepository(private val context: Context) {
     suspend fun getAllPending(): List<PhotoReminder> = withContext(Dispatchers.IO) {
         dao.getAllPending()
     }
+
+    suspend fun migrateUriOnMove(
+        oldUri: String,
+        newUri: String,
+        newAlbumName: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val cleanOld = oldUri.trim()
+        val cleanNew = newUri.trim()
+        if (cleanOld.isEmpty() || cleanNew.isEmpty() || cleanOld == cleanNew) return@withContext
+        dao.migrateUri(cleanOld, cleanNew, newAlbumName?.takeIf { it.isNotBlank() })
+    }
 }

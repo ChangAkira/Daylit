@@ -102,6 +102,11 @@ internal fun resolveHomeServiceStatus(
 
 class MainActivity : ComponentActivity() {
     private lateinit var preferencesRepository: PreferencesRepository
+    private var appliedLanguage = com.changakira.daylit.util.AppLanguage.SYSTEM
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(com.changakira.daylit.util.LocaleHelper.wrapContext(newBase))
+    }
 
     /**
      * 权限与电池优化状态均由系统控制，每次回到前台（onResume）同步刷新一次。
@@ -162,6 +167,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        appliedLanguage = com.changakira.daylit.util.LocaleHelper.getLanguage(this)
         preferencesRepository = PreferencesRepository(this)
         permissionsGranted.value = PermissionHelper.hasAllCorePermissions(this)
         batteryOptimizationIgnored.value = isIgnoringBatteryOptimizations(this)
@@ -195,6 +201,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (com.changakira.daylit.util.LocaleHelper.getLanguage(this) != appliedLanguage) {
+            recreate()
+            return
+        }
         batteryOptimizationIgnored.value = isIgnoringBatteryOptimizations(this)
         systemBackgroundRestricted.value = AutostartHelper.isSystemBackgroundRestricted(this)
         completePendingServiceEnableIfReady()
@@ -722,7 +732,9 @@ fun MainScreen(
             text = {
                 val changelogReleases = remember(context) {
                     listOf(
-                        "v3.6" to context.resources.getStringArray(R.array.home_whats_new_items),
+                        "v3.6.2" to context.resources.getStringArray(R.array.home_whats_new_items),
+                        "v3.6.1" to context.resources.getStringArray(R.array.changelog_v361_items),
+                        "v3.6" to context.resources.getStringArray(R.array.changelog_v36_items),
                         "v3.5" to context.resources.getStringArray(R.array.changelog_v35_items),
                         "v3.4" to context.resources.getStringArray(R.array.changelog_v34_items),
                         "v3.3" to context.resources.getStringArray(R.array.changelog_v33_items),

@@ -51,6 +51,9 @@ import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import com.changakira.daylit.ui.trigger.TriggerSessionActivity
 
 class ShortcutGuideActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(com.changakira.daylit.util.LocaleHelper.wrapContext(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

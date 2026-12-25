@@ -28,11 +28,20 @@
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
+        <item>修复在旧机型部分系统上无法正常重命名相册和移动图片的问题。修复重命名相册可能带来的隐患问题。</item>
+        <item>修复「全部判断完成」与「延迟处理」的冲突。</item>
+        <item>优化了部分动画的速度。</item>
+        <item>加入了更多更新方式。</item>
+        <item>增加了英文支持。</item>
+    </string-array>
+    <string-array name="changelog_v361_items">
+        <item>修复在外部应用修改相册名称后，见光文本未及时更新的问题</item>
+    </string-array>
+    <string-array name="changelog_v36_items">
         <item>新增「图片待办提醒」：新增铃铛图标，长按呼出轮盘选择「10 分钟后 / 1 小时后 / 自定义时间」，支持选填注释；到期时以弹窗形式加系统通知提醒，支持长按照片定位原图</item>
-        <item>新增「按标签筛选，并支持长按定位原图位置</item>
+        <item>新增「按标签筛选」，并支持长按定位原图位置</item>
         <item>新增「图片去重」功能（v3.6.1修复一处逻辑错误）：在内置相册右上角菜单进入，支持「完全相同（字节级 SHA-256）」与「相似图片（感知哈希）」两种模式</item>
         <item>关闭「液态玻璃」效果时自动降级为高斯模糊；免打扰现对快捷方式、控制中心磁贴与公开快捷动作同样生效</item>
-        <item>修复在外部应用修改相册名称后，见光文本未及时更新的问题</item>
     </string-array>
     <string-array name="changelog_v35_items">
         <item>整理确认页并入弹窗最后一页，支持随时向回滑动到任意照片页修改决定并实时同步更新确认清单；修复弹窗新建相册后在下一张照片选择相册时不显示的问题</item>
@@ -147,17 +156,38 @@
     <string name="about_title">关于</string>
     <string name="about_version">版本 %1$s (%2$d)</string>
     <string name="about_body">让你的相册井井有条！\n
-    存量模式 - 随机展示所选相册中的照片，快速决定保留、移动或删除。\n
-    增量模式 - 每当保存新照片时尽快安排一次整理，帮助养成整理习惯。\n
-    相册定位 - 长按图片定位其在相册中的位置，还能顺便整理附近照片。\n
-    操作便捷 - 每次亮屏时自动唤起。也可通过绑定快捷手势等方式唤起。\n
-    隐私安全 - 完全离线运行，不保存照片副本，所有变更均需二次确认。\n
-    用户交流QQ群：1128458383
+    存量模式 - 随机展示照片，快速决定去留。\n
+    增量模式 - 保存新照片后，尽快安排整理。\n
+    相册定位 - 长按图片定位，顺便整理附近。\n
+    操作便捷 - 亮屏自动唤起，也有快捷方式。\n
+    隐私安全 - 完全离线运行，不存照片副本。\n
+    用户交流QQ群：1128458383。\n
+    如果您觉得有帮助，在GitHub上点一个star就是最大的支持！【去GitHub】
     </string>
+    <string name="about_github_link_marker">【去GitHub】</string>
     <string name="about_check_update">检查更新</string>
-    <string name="about_check_update_value">GitHub Releases</string>
+    <string name="about_check_update_value">多渠道下载</string>
     <string name="about_license">开源协议</string>
     <string name="about_license_value">MIT</string>
+
+    <string name="update_dialog_title">获取更新</string>
+    <string name="update_dialog_subtitle">可前往以下任一渠道查看并下载最新版本：</string>
+    <string name="update_channel_lanzou">蓝奏云</string>
+    <string name="update_channel_lanzou_sub">密码：%1$s（点击自动复制密码并前往）</string>
+    <string name="update_lanzou_copied_toast">已复制密码 %1$s，正在打开蓝奏云</string>
+    <string name="update_channel_github">GitHub</string>
+    <string name="update_channel_github_sub">GitHub Releases 官方发行页</string>
+    <string name="update_channel_gitee">Gitee</string>
+    <string name="update_channel_gitee_sub">Gitee Releases 国内镜像发行页</string>
+    <string name="update_channel_qq">QQ 群</string>
+    <string name="update_channel_qq_sub">交流群：%1$s（点击复制群号）</string>
+    <string name="update_qq_copied_toast">已复制 QQ 群号：%1$s</string>
+    <string name="update_qq_copied_opening_toast">已复制群号 %1$s，正在打开 QQ</string>
+
+    <string name="settings_language">语言</string>
+    <string name="settings_language_system">跟随系统</string>
+    <string name="settings_language_zh">简体中文</string>
+    <string name="settings_language_en">English</string>
 
     <string name="confirm_title">确认删除</string>
     <string name="confirm_title_move">确认移动</string>
@@ -181,6 +211,9 @@
     <string name="float_done_hint">可以去设置里关闭服务或更换相册</string>
     <string name="float_go_settings">去设置</string>
     <string name="float_restart_round">重新整理一轮</string>
+    <string name="float_deferred_waiting_title">其余照片已整理完</string>
+    <string name="float_deferred_waiting_body">仍有 %1$d 张照片处于延迟等待中，到期后会自动弹出整理</string>
+    <string name="float_deferred_pull_now">立即整理延迟项（%1$d 张）</string>
     <string name="float_album_from">来自于 %1$s</string>
     <string name="float_status_move_to">将移至：%1$s</string>
     <string name="float_status_marked_delete">已标记删除</string>
@@ -363,6 +396,9 @@
     <string name="gallery_rename_hint">输入新的相册名称</string>
     <string name="gallery_rename_success">已重命名为「%1$s」</string>
     <string name="gallery_rename_failed">相册重命名失败，请检查名称或权限</string>
+    <string name="gallery_rename_duplicate">已存在同名相册或目标文件夹已占用</string>
+    <string name="gallery_rename_rolled_back">部分文件无法移动，已回滚并保持原相册不变</string>
+    <string name="gallery_rename_partial">重命名部分完成：%1$d 张已移至「%2$s」，%3$d 张留在原相册</string>
     <string name="gallery_album_set_cover">设置封面</string>
     <string name="gallery_pick_cover_title">轻点一张照片设为封面</string>
     <string name="gallery_cover_updated">已更新相册封面</string>
@@ -653,6 +689,17 @@
     <string name="reminder_picker_done">确定</string>
     <string name="reminder_time_picker_title">选择提醒时间</string>
     <string name="reminder_calendar_title">选择提醒日期</string>
+    <string name="reminder_am">上午</string>
+    <string name="reminder_pm">下午</string>
+    <string-array name="reminder_weekdays">
+        <item>一</item>
+        <item>二</item>
+        <item>三</item>
+        <item>四</item>
+        <item>五</item>
+        <item>六</item>
+        <item>日</item>
+    </string-array>
     <string name="gallery_force_refresh_albums">刷新全部相册名称</string>
     <string name="gallery_force_refreshing_albums">正在重新扫描相册…</string>
     <string name="gallery_force_refresh_done">已刷新 %1$d 个相册</string>

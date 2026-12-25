@@ -1,0 +1,666 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Daylit</string>
+
+    <string name="ch_service">Sorting Milestones</string>
+    <string name="ch_service_desc">Notifications for photo sorting milestones</string>
+    <string name="ch_bg">Background Service</string>
+    <string name="ch_bg_desc">Keeps Daylit active to show sorting cards when the screen turns on</string>
+    <string name="notif_background_body">Background service is running</string>
+    <string name="notif_background_body_temp_dnd">Running · Temporary DND active</string>
+    <string name="notif_milestone_body">You\'ve sorted over %1$d photos! o(^▽^)o</string>
+
+    <string name="home_subtitle">Declutter and organize your gallery in spare moments</string>
+    <string name="main_running">Running · %1$d per round</string>
+    <string name="main_stopped">Stopped</string>
+    <string name="main_need_permissions">Required permissions missing</string>
+    <string name="home_request_perms">Grant Permissions</string>
+    <string name="home_request_perms_done">Permissions Granted</string>
+    <string name="home_open_gallery">Gallery</string>
+    <string name="home_open_settings">Settings</string>
+    <string name="home_battery_title">Battery Optimization</string>
+    <string name="home_battery_body">Set to \"Unrestricted\" so the system won\'t stop Daylit in the background</string>
+    <string name="home_battery_settings">Open Settings</string>
+    <string name="home_autostart_title">Auto-start &amp; Background Activity</string>
+    <string name="home_autostart_body">Allow auto-start and background activity in system app settings so screen-on sorting works reliably</string>
+    <string name="home_autostart_restricted_body">Background activity is restricted by the system. Please lift background limits and enable auto-start in App Settings</string>
+    <string name="home_autostart_dismiss">Don\'t show again</string>
+    <string name="home_changelog_title">What\'s New</string>
+    <string name="home_whats_new_version">v%1$s</string>
+    <string-array name="home_whats_new_items">
+        <item>Fixed album renaming and photo moving issues on older systems/ROMs, and resolved edge-case hazards during album rename.</item>
+        <item>Fixed a conflict between \"All Photos Reviewed\" and deferred photos.</item>
+        <item>Improved animation smoothness and popup responsiveness.</item>
+        <item>Added multiple update &amp; download channels.</item>
+        <item>Added full English language support.</item>
+    </string-array>
+    <string-array name="changelog_v361_items">
+        <item>Fixed an issue where album names modified in external apps were not updated promptly in Daylit.</item>
+    </string-array>
+    <string-array name="changelog_v36_items">
+        <item>Added Photo Reminders: long-press the bell icon to pick 10 min, 1 hr, or custom time with an optional note; triggers a popup card, notification, and gentle haptic alert, with long-press to locate the original photo.</item>
+        <item>Added multi-tag filtering and virtual tag albums with long-press to locate original photos.</item>
+        <item>Added Duplicate Finder (v3.6.1 fixed a verification edge case): available in the Gallery menu with Exact Match (SHA-256) and Visually Similar (perceptual hash) modes.</item>
+        <item>Turning off Liquid Glass now falls back to Gaussian blur frosted glass; Do Not Disturb now also applies to shortcuts, Quick Settings tiles, and public intent triggers.</item>
+    </string-array>
+    <string-array name="changelog_v35_items">
+        <item>Merged the confirmation step into the final page of the popup pager—swipe back anytime to adjust choices; fixed newly created albums not appearing on the next photo in the same round.</item>
+        <item>Upgraded real-time optical Liquid Glass and 8 low-saturation color themes, added custom Home &amp; Settings wallpaper with blur and tint mask, and improved overall UI smoothness.</item>
+        <item>Upgraded media notes into a multi-tag system (semicolon-separated, quick tag chips, and search by tag or initials); video previews now display their first frame.</item>
+        <item>Added Temporary DND (Settings, notification, Quick Settings tile, and launcher shortcut); Defer button now opens a radial wheel (3 rounds / 1 day / 3 days) with a new \"None\" delete effect and defer animation toggle.</item>
+        <item>Refined nested settings layout, added Incremental Mode Settings (unlimited incremental toggle &amp; incremental release), made auto-start prompt dismissible, and added illustrated onboarding guides.</item>
+    </string-array>
+    <string-array name="changelog_v34_items">
+        <item>Switched Quick Settings tile to standard ACTIVE_TILE mode to eliminate 5-second reconnect delays on Honor MagicOS, with lifecycle timestamp diagnostics.</item>
+        <item>Added Swap Puzzle mode to Daylit Puzzle (3×3 / 4×4) alongside Sliding Puzzle mode.</item>
+        <item>Grouped related sections in Settings for a cleaner, more compact layout.</item>
+    </string-array>
+    <string-array name="changelog_v33_items">
+        <item>Full video support across screen-on sorting, incremental mode, deferring, moving/deleting, and built-in playback.</item>
+        <item>Added Lock protection for individual photos, videos, and entire albums; added long-press album menu for locking, renaming, and deleting albums.</item>
+        <item>Added two mini-games at the bottom of Home: Daylit Puzzle (using Liked photos) and Light Dust Catcher; expanded changelog history.</item>
+        <item>Reorganized Settings layout and added a dedicated Shortcut Setup Guide page.</item>
+    </string-array>
+    <string-array name="changelog_v32_items">
+        <item>Added long-press rapid batch keep/delete in the sorting popup.</item>
+        <item>Added initial-letter matching to album search across the app and refined the defer rewind animation.</item>
+        <item>Made Sorting Mode collapsible in Settings and aligned Home prompt cards.</item>
+    </string-array>
+    <string-array name="changelog_v31_items">
+        <item>Added Defer Processing (clock rewind) to postpone undecided photos for later.</item>
+        <item>Added Sorting Mode selector at the top of Settings and live mode status on Home, with dual flag/bookmark indicators.</item>
+        <item>Removed Like/Unlike toast popups for quieter interaction.</item>
+    </string-array>
+    <string-array name="changelog_v30_items">
+        <item>Added Incremental Mode to detect newly saved photos and prioritize them for sorting.</item>
+        <item>Supported creating new albums in All Albums and fixed an instant-dismiss bug on quick triggers.</item>
+        <item>Restored translucent glass appearance for the Move to Album overlay.</item>
+    </string-array>
+    <string-array name="changelog_v25_items">
+        <item>Added pinned \"Liked\" album and quick Like buttons across the app, plus album rename, custom cover, and sorting options.</item>
+        <item>Added Share button in the popup, \"Set as…\" wallpaper action in photo info, and staggered thumbnail fade-in.</item>
+        <item>Fixed single-item long-press selection in Gallery and close-button ghosting on the Move overlay.</item>
+    </string-array>
+    <string-array name="changelog_v24_items">
+        <item>Added instant manual triggers (Quick Settings tile, app shortcuts, notification action, and public Intent Action).</item>
+        <item>Added optional Liquid Glass look and three haptic-free delete animations (Light Dust, Fade &amp; Settle, Fold In).</item>
+        <item>Redesigned Settings sections, smoothed drag-to-dismiss physics, and fixed a permission request crash.</item>
+    </string-array>
+    <string-array name="changelog_v23_items">
+        <item>Added built-in Gallery entry on Home with drag-range multi-select and scroll position memory.</item>
+        <item>Fixed cache sync after single-photo deletion and simplified viewer top bars.</item>
+        <item>Unified compact search bar and Home card dimensions; adjusted milestone notifications to every 50 photos.</item>
+    </string-array>
+
+    <string name="settings_title">Settings</string>
+    <string name="main_service_switch">Enable Service</string>
+    <string name="dial_session">Per Round</string>
+    <string name="dial_nearby">Nearby Count</string>
+    <string name="unit_pics">pics</string>
+    <string name="dnd_title">Scheduled DND</string>
+    <string name="dnd_system_follow_note">Scheduled DND, Temporary DND, and system Do Not Disturb work independently—when any of them is active, both screen-on popups and manual shortcuts are paused.</string>
+    <string name="temp_dnd_label">Temporary DND</string>
+    <string name="temp_dnd_long_label">Toggle Temporary Do Not Disturb</string>
+    <string name="temp_dnd_notif_action_off">Turn Off Temp DND</string>
+    <string name="temp_dnd_tile_sub_on">On</string>
+    <string name="temp_dnd_toast_on">Temporary DND enabled</string>
+    <string name="temp_dnd_toast_off">Temporary DND disabled</string>
+    <string name="temp_dnd_info_title">Temporary DND</string>
+    <string name="temp_dnd_info_body">Pauses screen-on popups and shortcut triggers—handy when lending your phone to someone.\nYou can also toggle it from the ongoing notification, Quick Settings tile, or app shortcut.</string>
+    <string name="dnd_start">Start</string>
+    <string name="dnd_end">End</string>
+    <string name="dnd_time_desc">%1$s %2$s</string>
+    <string name="dnd_picker_title">Select %1$s Time</string>
+    <string name="dnd_picker_confirm">OK</string>
+    <string name="settings_album">Existing Albums</string>
+    <string name="settings_album_none">None</string>
+    <string name="settings_album_count">%1$d selected</string>
+    <string name="settings_theme">Theme Color</string>
+    <string name="main_open_guide">User Guide</string>
+    <string name="settings_about">About</string>
+    <string name="settings_all_files">Seamless Delete</string>
+    <string name="settings_all_files_on">Enabled · No prompt</string>
+    <string name="settings_all_files_off">Not granted</string>
+    <string name="settings_all_files_warn">About Seamless Delete</string>
+    <string name="settings_all_files_warn_title">About Seamless Delete</string>
+    <string name="settings_all_files_warn_body">When enabled, moving and deleting photos on the confirmation page apply immediately without system confirmation prompts.\nNote: On some devices, deleted items may bypass the system gallery trash. Enable with care.</string>
+    <string name="settings_all_files_warn_ok">Got it</string>
+
+    <string name="palette_dynamic">Dynamic Wallpaper</string>
+    <string name="palette_dynamic_sub">Android 12+ Material You colors</string>
+    <string name="palette_flexoki">Flexoki · Mist</string>
+    <string name="palette_flexoki_sub">Celadon · Mist Teal · Warm Paper</string>
+    <string name="palette_rosepine">Rosé Pine · Rose</string>
+    <string name="palette_rosepine_sub">Dusty Rose · Mauve · Soft Blush</string>
+    <string name="palette_catppuccin">Catppuccin · Lavender</string>
+    <string name="palette_catppuccin_sub">Haze · Mica · Moonlight</string>
+    <string name="palette_nord">Nord · Glacier</string>
+    <string name="palette_nord_sub">Arctic Blue · Frost · Silver</string>
+    <string name="palette_everforest">Everforest · Pine</string>
+    <string name="palette_everforest_sub">Moss · Mist · Pine Shadow</string>
+    <string name="palette_tokyonight">Tokyo Dusk · Ocean</string>
+    <string name="palette_tokyonight_sub">Deep Sea · Twilight · Silver Blue</string>
+    <string name="palette_kanagawa">Kanagawa · Wave</string>
+    <string name="palette_kanagawa_sub">Distant Hills · Ink Gray · Foam</string>
+    <string name="palette_gruvbox">Warm Sand · Amber</string>
+    <string name="palette_gruvbox_sub">Tea Amber · Walnut · Linen</string>
+
+    <string name="album_title">Select Albums</string>
+    <string name="album_empty">No albums found</string>
+    <string name="album_hold_hint">Long-press to flag an album (flag = existing albums mark, bookmark = incremental albums mark).</string>
+    <string name="cd_album_flagged">Flagged</string>
+    <string name="album_unknown">Unknown Album</string>
+
+    <string name="about_title">About</string>
+    <string name="about_version">Version %1$s (%2$d)</string>
+    <string name="about_body">Keep your photo gallery neat and organized!\nExisting Mode - Randomly resurface older photos and quickly decide what stays.\nIncremental Mode - Promptly review newly saved photos before clutter builds up.\nLocate &amp; Nearby - Long-press any photo to locate it in its album or pull in nearby shots.\nEasy Triggers - Auto-popup on unlock, plus tiles, shortcuts, and public Intent triggers.\n100%% Offline - Runs completely offline with zero network permissions or photo copies.\nUser QQ Group: 1128458383.\nIf Daylit helps you, starring it on GitHub is the biggest support! [Visit GitHub]</string>
+    <string name="about_github_link_marker">[Visit GitHub]</string>
+    <string name="about_check_update">Check for Updates</string>
+    <string name="about_check_update_value">Download Channels</string>
+    <string name="about_license">Open Source License</string>
+    <string name="about_license_value">MIT</string>
+
+    <string name="update_dialog_title">Get Updates</string>
+    <string name="update_dialog_subtitle">Choose any channel below to check and download the latest release:</string>
+    <string name="update_channel_lanzou">Lanzou Cloud</string>
+    <string name="update_channel_lanzou_sub">Password: %1$s (auto-copied on tap)</string>
+    <string name="update_lanzou_copied_toast">Copied password %1$s, opening Lanzou Cloud</string>
+    <string name="update_channel_github">GitHub</string>
+    <string name="update_channel_github_sub">Official GitHub Releases page</string>
+    <string name="update_channel_gitee">Gitee</string>
+    <string name="update_channel_gitee_sub">Gitee Releases mirror</string>
+    <string name="update_channel_qq">QQ Group</string>
+    <string name="update_channel_qq_sub">Group ID: %1$s (tap to copy)</string>
+    <string name="update_qq_copied_toast">Copied QQ Group ID: %1$s</string>
+    <string name="update_qq_copied_opening_toast">Copied Group ID %1$s, opening QQ</string>
+
+    <string name="settings_language">Language</string>
+    <string name="settings_language_system">Follow System</string>
+    <string name="settings_language_zh">简体中文</string>
+    <string name="settings_language_en">English</string>
+
+    <string name="confirm_title">Confirm Delete</string>
+    <string name="confirm_title_move">Confirm Move</string>
+    <string name="confirm_title_mixed">Confirm Changes</string>
+    <string name="confirm_cancel">Cancel</string>
+    <string name="confirm_delete_n">Delete %1$d</string>
+    <string name="confirm_move_n">Move %1$d</string>
+    <string name="confirm_mixed_n">Move %1$d · Delete %2$d</string>
+    <string name="confirm_section_move">To Move (%1$d)</string>
+    <string name="confirm_section_delete">To Delete (%1$d)</string>
+    <string name="confirm_move_route">%1$s → %2$s</string>
+    <string name="confirm_toast_moved_only">Moved %1$d photos</string>
+    <string name="confirm_toast_moved_and_deleted">Moved %1$d, deleted %2$d</string>
+    <string name="confirm_toast_moved_partial">Moved %1$d, %2$d failed</string>
+    <string name="confirm_toast_move_failed">Failed to move %1$d photos</string>
+    <string name="dialog_preview">View Photo</string>
+
+    <string name="float_no_photo">No photos available</string>
+    <string name="float_done_title">All Photos Reviewed</string>
+    <string name="float_done_body">All %1$d existing photos in your selected albums have been reviewed</string>
+    <string name="float_done_hint">You can disable the service or pick other albums in Settings</string>
+    <string name="float_go_settings">Open Settings</string>
+    <string name="float_restart_round">Start New Cycle</string>
+    <string name="float_deferred_waiting_title">Other Photos Reviewed</string>
+    <string name="float_deferred_waiting_body">%1$d deferred photos are still waiting and will pop up automatically when due</string>
+    <string name="float_deferred_pull_now">Review Deferred Now (%1$d)</string>
+    <string name="float_album_from">From %1$s</string>
+    <string name="float_status_move_to">Move to: %1$s</string>
+    <string name="float_status_marked_delete">Marked for deletion</string>
+    <string name="float_load_failed">Unable to load image</string>
+    <string name="float_keep">Keep</string>
+    <string name="float_move">Move</string>
+    <string name="float_delete">Delete</string>
+    <string name="float_nearby">Nearby</string>
+    <string name="float_progress">%1$d / %2$d</string>
+    <string name="float_progress_confirm">Confirm</string>
+    <string name="float_confirm_round_title">Confirm This Round</string>
+    <string name="float_confirm_swipe_back_hint">Swipe back to revise any photo; this list updates live</string>
+    <string name="float_confirm_no_changes_title">No Moves or Deletions This Round</string>
+    <string name="float_confirm_no_changes_body">%1$d total (Keep %2$d · Deferred %3$d). Swipe back to revise any photo.</string>
+    <string name="float_confirm_finish_round">Finish Round</string>
+    <string name="float_confirm_back_prev">Previous Photo</string>
+    <string name="float_confirm_skip_unchecked">Finish Without Changes</string>
+
+    <string name="move_picker_title">Move to Album</string>
+    <string name="move_new_album">New Album</string>
+    <string name="move_new_album_hint">Enter new album name</string>
+    <string name="move_new_album_path_note">Will be saved under Pictures/</string>
+    <string name="move_new_album_invalid">Name cannot be empty or contain slashes/special characters</string>
+    <string name="move_new_album_confirm">Create</string>
+    <string name="move_picker_empty">No other albums available. Tap \"New Album\" at top right.</string>
+    <string name="move_recent_tag">Recent</string>
+    <string name="move_album_count">%1$d</string>
+
+    <string name="onb_skip">Skip</string>
+    <string name="onb_page_label">%1$d / %2$d</string>
+    <string name="onb_next">Next</string>
+    <string name="onb_prev">Back</string>
+    <string name="onb_start">Get Started</string>
+    <string-array name="onb_titles">
+        <item>Declutter in Spare Moments</item>
+        <item>Four Sorting Modes</item>
+        <item>Sorting Actions</item>
+        <item>Organizing Tools</item>
+        <item>Confirm Before Changes</item>
+        <item>Permissions</item>
+        <item>Ready to Go</item>
+    </string-array>
+    <string-array name="onb_bodies">
+        <item>Review a few random photos whenever you unlock your screen, or trigger a session anytime via the Quick Settings tile, app shortcut, or ongoing notification.\n(Tap images below to zoom in)</item>
+        <item>Choose from Existing Only, Incremental · All Albums, Incremental · Selected Albums, or Incremental Only:\n1. Existing Mode - Randomly resurfaces older photos from selected albums to keep, move, or delete.\n2. Incremental Mode - Queues newly saved photos right away so clutter never piles up.\n3. Existing Albums and Incremental Albums can be configured independently.</item>
+        <item>Keep, Move (to another album), Nearby (pull in adjacent photos), or Delete.\nLong-press photo: Locate and open it in its album (pauses current round).\nPinch / Double-tap: Zoom in.\nSwipe down, tap outside, or tap Close: Dismiss popup.</item>
+        <item>Tags: Add semicolon-separated tags; browse all tags, filter by multiple tags, or group by tag in Gallery (long-press in tag view to locate original).\nReminders: Long-press the bell to open a radial wheel (10 min / 1 hr / Custom) with an optional note.\nLock: Protect important items or albums against accidental deletion in Daylit.\nDefer: Long-press to postpone a photo for 3 rounds, 1 day, or 3 days.\nLike: Add favorite shots to your pinned Liked album.</item>
+        <item>Nothing is moved or deleted until you confirm on the final page—swipe back anytime to change your mind.</item>
+        <item>Media access reads your photos and videos; Display over other apps shows sorting and reminder cards; Notifications keep the background service and reminders reliable.\nOptional: All Files Access enables Seamless Delete without system confirmation dialogs.\nOptional: Alarms &amp; Reminders (Android 12+) ensures photo reminders fire on the exact minute.</item>
+        <item>Pick your mode and albums in Settings, flip on Enable Service on the Home screen, and your next screen unlock will begin!</item>
+    </string-array>
+    <string-array name="onb_images">
+        <item>磁贴.jpg;桌面快捷方式.jpg;通知.jpg</item>
+        <item>四种模式.jpg</item>
+        <item>功能图1.jpg</item>
+        <item>功能图2.jpg;功能图3.jpg</item>
+        <item>二次确认.jpg</item>
+        <item></item>
+        <item></item>
+    </string-array>
+
+    <string name="dial_desc_with_label">%1$s, currently %2$d %3$s</string>
+    <string name="dial_value_desc">%1$d %2$s</string>
+    <string name="dial_error_two_presets">DetentDial requires at least two presets</string>
+
+    <string name="cd_back">Back</string>
+    <string name="cd_close">Close</string>
+    <string name="album_search_hint">Search album name</string>
+    <string name="album_search_empty">No matching albums</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="float_locate_fallback">Located in \"%1$s\" / %2$s</string>
+    <string name="float_locate_chooser">View photo in gallery</string>
+    <string name="gallery_title">Daylit Gallery</string>
+    <string name="gallery_all_albums">All Albums</string>
+    <string name="gallery_photo_count">%1$d items</string>
+    <string name="gallery_current_badge">Current</string>
+    <string name="gallery_locate_btn">Locate</string>
+    <string name="gallery_open_system">System Gallery</string>
+    <string name="gallery_share">Share</string>
+    <string name="gallery_origin_album">Original Album</string>
+    <string name="gallery_empty_album">No items in this album</string>
+    <string name="gallery_empty_all">No local albums found</string>
+    <string name="gallery_toast_deleted">Deleted %1$d items</string>
+    <string name="gallery_confirm_delete_body">Delete %1$d selected items?</string>
+    <string name="gallery_selected_count">%1$d selected</string>
+    <string name="gallery_select_all">Select All</string>
+    <string name="gallery_deselect_all">Deselect All</string>
+    <string name="gallery_move_n">Move (%1$d)</string>
+    <string name="gallery_delete_n">Delete (%1$d)</string>
+    <string name="gallery_info_title">Media Info</string>
+    <string name="gallery_info_name">File Name</string>
+    <string name="gallery_info_album">Album</string>
+    <string name="gallery_info_time">Date</string>
+    <string name="gallery_info_resolution">Resolution</string>
+    <string name="gallery_info_size">File Size</string>
+
+    <string name="quick_sort_label">Sort Now</string>
+    <string name="quick_sort_long_label">Start a photo sorting round now</string>
+    <string name="trigger_need_perms">Please grant media and overlay permissions first</string>
+
+    <string name="settings_permissions">Permissions</string>
+    <string name="settings_perms_granted">Granted</string>
+    <string name="settings_perms_missing">Not granted</string>
+    <string name="settings_liquid_glass">Liquid Glass</string>
+    <string name="settings_delete_effect">Delete Animation</string>
+    <string name="delete_effect_dust">Light Dust</string>
+    <string name="delete_effect_dust_desc">Dissolves gently into drifting motes of light</string>
+    <string name="delete_effect_fade">Fade &amp; Settle</string>
+    <string name="delete_effect_fade_desc">Steps back and desaturates before gliding on</string>
+    <string name="delete_effect_fold">Fold In</string>
+    <string name="delete_effect_fold_desc">Folds with subtle perspective into the Delete button</string>
+    <string name="delete_effect_none">None</string>
+    <string name="delete_effect_none_desc">Skip delete animation</string>
+    <string name="settings_defer_anim">Defer Animation</string>
+    <string name="settings_bg_section_title">Home &amp; Settings Wallpaper</string>
+    <string name="settings_bg_upload">Upload Image</string>
+    <string name="settings_bg_replace">Change Image</string>
+    <string name="settings_bg_clear">Reset</string>
+    <string name="settings_bg_blur_label">Blur Radius</string>
+    <string name="settings_bg_mask_style_label">Readability Tint</string>
+    <string name="settings_bg_mask_white">Soft White</string>
+    <string name="settings_bg_mask_theme">Theme Tint</string>
+    <string name="settings_bg_mask_alpha_label">Tint Opacity</string>
+    <string name="settings_bg_upload_ok">Applied custom background</string>
+    <string name="settings_bg_upload_failed">Failed to load image, please try again</string>
+    <string name="settings_bg_cleared">Restored default background</string>
+    <string name="settings_inc_box_title">Incremental Mode Settings</string>
+    <string name="settings_inc_unlimited_label">Unlimited Incremental Queue</string>
+    <string name="settings_inc_unlimited_on_desc">On: All newly saved photos queue up immediately regardless of round size</string>
+    <string name="settings_inc_unlimited_off_desc">Off: Round size cap still applies; new photos take priority over older ones</string>
+    <string name="settings_inc_release_label">Release Queue</string>
+    <string name="settings_inc_release_desc"> </string>
+    <string name="settings_inc_release_info_title">About Incremental Release</string>
+    <string name="settings_inc_release_info_body">Keeps all currently queued incremental photos without prompting.\nIf they belong to enabled Existing Albums, they can still be picked later as regular existing photos.</string>
+    <string name="settings_inc_release_pending_n">%1$d queued</string>
+    <string name="settings_inc_release_empty">None queued</string>
+    <string name="settings_inc_release_btn">Release</string>
+    <string name="settings_inc_release_dialog_title">Release queued incremental photos?</string>
+    <string name="settings_inc_release_dialog_body">Directly keep %1$d currently queued new photos without prompting.\nIf they belong to enabled Existing Albums, they may still appear later as regular photos.</string>
+    <string name="settings_inc_release_confirm">Release</string>
+    <string name="settings_inc_release_done_toast">Released %1$d incremental photos</string>
+    <string name="settings_inc_release_none_toast">No queued incremental photos right now</string>
+    <string name="gallery_like">Like</string>
+    <string name="gallery_like_album_name">Liked</string>
+    <string name="gallery_toast_liked">Added to Liked</string>
+    <string name="gallery_toast_unliked">Removed from Liked</string>
+    <string name="gallery_info_set_as">Set as…</string>
+    <string name="gallery_set_as_chooser">Set photo as</string>
+    <string name="gallery_set_as_failed">No compatible wallpaper app found</string>
+    <string name="gallery_album_more">Album Options</string>
+    <string name="gallery_album_rename">Rename</string>
+    <string name="gallery_rename_hint">Enter new album name</string>
+    <string name="gallery_rename_success">Renamed to \"%1$s\"</string>
+    <string name="gallery_rename_failed">Failed to rename album. Check name or permissions.</string>
+    <string name="gallery_rename_duplicate">An album or folder with this name already exists</string>
+    <string name="gallery_rename_rolled_back">Some files could not be moved; rolled back to keep original album intact</string>
+    <string name="gallery_rename_partial">Partially renamed: %1$d moved to \"%2$s\", %3$d remained</string>
+    <string name="gallery_album_set_cover">Set Cover</string>
+    <string name="gallery_pick_cover_title">Tap a photo to set as cover</string>
+    <string name="gallery_cover_updated">Album cover updated</string>
+    <string name="gallery_cover_reset">Restored default cover</string>
+    <string name="gallery_cover_reset_btn">Reset Cover</string>
+    <string name="gallery_sort_albums">Sort Albums</string>
+    <string name="gallery_sort_recent">Recently Updated</string>
+    <string name="gallery_sort_count">Item Count</string>
+    <string name="gallery_sort_name">Album Name</string>
+    <string name="gallery_sort_custom">Custom Order…</string>
+    <string name="gallery_sort_custom_title">Arrange Album Order</string>
+    <string name="gallery_sort_move_up">Move Up</string>
+    <string name="gallery_sort_move_down">Move Down</string>
+    <string name="gallery_sort_save">Save</string>
+    <string name="float_incremental_badge">NEW</string>
+    <string name="gallery_create_album">New Album</string>
+    <string name="gallery_create_album_hint">Enter new album name</string>
+    <string name="gallery_create_album_duplicate">An album with this name already exists</string>
+    <string name="gallery_create_album_confirm">Create</string>
+    <string name="gallery_create_album_success">Created album \"%1$s\"</string>
+    <string name="gallery_create_album_invalid">Invalid album name</string>
+    <string name="settings_incremental_title">Incremental Mode</string>
+    <string name="settings_incremental_desc">Queue newly saved photos right away without per-round limit</string>
+    <string name="settings_incremental_scope_all">All Albums</string>
+    <string name="settings_incremental_scope_all_desc">Track newly saved photos across all albums on device</string>
+    <string name="settings_incremental_scope_selected">Selected Only</string>
+    <string name="settings_incremental_scope_selected_desc">Only track newly saved photos in selected incremental albums</string>
+    <string name="settings_incremental_albums">Incremental Albums</string>
+    <string name="settings_incremental_albums_title">Select Incremental Albums</string>
+    <string name="main_running_with_mode">Running · %1$s · %2$d/round</string>
+    <string name="main_running_mode_only">Running · %1$s</string>
+    <string name="main_running_temp_dnd">Running · Temp DND</string>
+    <string name="main_stopped_with_mode">Stopped · %1$s</string>
+    <string name="mode_short_stock_only">Existing</string>
+    <string name="mode_short_incremental_all">Inc (All)</string>
+    <string name="mode_short_incremental_selected">Inc (Selected)</string>
+    <string name="mode_short_incremental_only">Inc Only</string>
+    <string name="settings_mode_title">Mode</string>
+    <string name="mode_stock_only_title">Existing Only</string>
+    <string name="mode_stock_only_desc">Only sort existing photos from selected albums</string>
+    <string name="mode_incremental_all_title">Incremental · All Albums</string>
+    <string name="mode_incremental_all_desc">Sort existing albums while prioritizing newly saved photos from all albums</string>
+    <string name="mode_incremental_selected_title">Incremental · Selected Albums</string>
+    <string name="mode_incremental_selected_desc">Sort existing albums while prioritizing new photos from incremental albums</string>
+    <string name="mode_incremental_only_title">Incremental Only</string>
+    <string name="mode_incremental_only_desc">Do not pick older photos; only sort newly saved photos</string>
+    <string name="album_incremental_hold_hint">Long-press to bookmark (flag = existing albums mark, bookmark = incremental albums mark).</string>
+    <string name="cd_album_incremental_flagged">Bookmarked for incremental</string>
+    <string name="settings_defer_title">Defer</string>
+    <string name="settings_defer_prefix">Review again after</string>
+    <string name="settings_defer_suffix"> </string>
+    <string name="defer_picker_title">Defer Duration</string>
+    <string name="defer_group_rounds">By Rounds</string>
+    <string name="defer_group_days">By Days</string>
+    <string name="defer_group_joke">Just for Fun (No Guarantees)</string>
+    <string name="defer_opt_r1">1 Round</string>
+    <string name="defer_opt_r3">3 Rounds</string>
+    <string name="defer_opt_r5">5 Rounds</string>
+    <string name="defer_opt_r7">7 Rounds</string>
+    <string name="defer_opt_r10">10 Rounds</string>
+    <string name="defer_opt_r15">15 Rounds</string>
+    <string name="defer_opt_d1">1 Day</string>
+    <string name="defer_opt_d3">3 Days</string>
+    <string name="defer_opt_d5">5 Days</string>
+    <string name="defer_opt_d7">7 Days</string>
+    <string name="defer_opt_d10">10 Days</string>
+    <string name="defer_opt_d15">15 Days</string>
+    <string name="defer_opt_y1">1 Year</string>
+    <string name="defer_opt_y5">5 Years</string>
+    <string name="defer_opt_y1_desc">No guarantees—you might have forgotten this photo in a year</string>
+    <string name="defer_opt_y5_desc">No guarantees—you will probably have a new phone by then</string>
+    <string name="defer_joke_disclaimer_inline">* Just for fun; does not persist across uninstalls or device transfers</string>
+    <string name="float_defer">Defer</string>
+    <string name="float_status_deferred">Deferred</string>
+    <string name="float_status_deferred_with_opt">Deferred · %1$s</string>
+    <string name="float_status_reminder_set">Reminder · %1$s</string>
+    <string name="float_status_reminder_will_cancel">Deleting will cancel reminder</string>
+    <string name="float_defer_wheel_release">Release to defer · %1$s</string>
+    <string name="float_defer_wheel_hint">Slide to choose defer duration</string>
+    <string name="float_deferred_toast">Deferred for %1$s</string>
+    <string name="float_no_incremental_photo">No new photos waiting to be sorted</string>
+    <string name="settings_incremental_albums_all_mode">Using All Albums</string>
+    <string name="float_rapid_keep_count">Rapid Keep · %1$d marked</string>
+    <string name="float_rapid_delete_count">Rapid Delete · %1$d marked</string>
+
+    <string name="lock_action_lock">Lock</string>
+    <string name="lock_action_unlock">Unlock</string>
+    <string name="lock_photo_on">Locked against accidental deletion</string>
+    <string name="lock_photo_off">Unlocked</string>
+    <string name="lock_photo_album_locked">Album \"%1$s\" is locked. Unlock the album in All Albums first.</string>
+    <string name="lock_batch_on">Locked %1$d items</string>
+    <string name="lock_batch_off">Unlocked %1$d items</string>
+    <string name="lock_album_on">Locked entire album \"%1$s\"</string>
+    <string name="lock_album_off">Unlocked album \"%1$s\"</string>
+    <string name="lock_delete_blocked_single">This item is locked and cannot be deleted</string>
+    <string name="lock_delete_blocked_all">All selected items are locked and cannot be deleted</string>
+    <string name="lock_delete_skipped_batch">Skipped %1$d locked items automatically</string>
+    <string name="lock_album_delete_blocked">This album is locked and cannot be deleted</string>
+    <string name="lock_album_has_locked_items">All items in this album are individually locked</string>
+
+    <string name="gallery_info_duration">Duration</string>
+    <string name="gallery_info_note">Tags</string>
+    <string name="gallery_info_note_empty">Tap to add tags (separate multiple tags with ;)…</string>
+    <string name="note_action_label">Tags</string>
+    <string name="note_dialog_title">Edit Tags</string>
+    <string name="note_input_hint">Enter tags separated by semicolons (;)</string>
+    <string name="note_input_sub_hint"> </string>
+    <string name="note_preview_tags_label">Current Tags</string>
+    <string name="note_existing_tags_label">Existing Tags</string>
+    <string name="note_save">Save</string>
+    <string name="note_clear">Clear</string>
+    <string name="note_saved_toast">Tags saved</string>
+    <string name="note_cleared_toast">Tags cleared</string>
+    <string name="gallery_search_albums_or_notes_hint">Search albums or tags</string>
+    <string name="gallery_search_in_album_hint">Search tags or file names in album</string>
+    <string name="gallery_search_in_album_btn">Search tags</string>
+    <string name="gallery_note_matches_section">Matching Tagged Media (%1$d)</string>
+    <string name="gallery_albums_section">Matching Albums (%1$d)</string>
+    <string name="gallery_search_all_empty">No matching albums or tagged items</string>
+    <string name="gallery_album_menu_lock">Lock Album</string>
+    <string name="gallery_album_menu_unlock">Unlock Album</string>
+    <string name="gallery_album_menu_delete">Delete Entire Album</string>
+    <string name="gallery_delete_album_title">Delete entire album?</string>
+    <string name="gallery_delete_album_message">This will permanently delete all %2$d unlocked items in \"%1$s\".</string>
+    <string name="gallery_delete_album_done">Deleted album \"%1$s\"</string>
+
+    <string name="settings_album_info_title">Existing Albums</string>
+    <string name="settings_album_info_body">Daylit will randomly pick older photos from these selected albums.</string>
+    <string name="settings_incremental_albums_info_title">Incremental Albums</string>
+    <string name="settings_incremental_albums_info_body">Newly saved photos in these albums will be queued promptly for sorting.</string>
+    <string name="settings_defer_suffix_short">later</string>
+    <string name="dnd_info_title">Scheduled DND</string>
+    <string name="settings_shortcut_guide">Shortcut Setup Guide</string>
+
+    <string name="shortcut_guide_title">Shortcut Setup Guide</string>
+    <string name="shortcut_guide_copied">Copied to clipboard</string>
+    <string name="shortcut_guide_copy">Copy</string>
+    <string name="shortcut_guide_builtin_title">Built-in Shortcuts</string>
+    <string name="shortcut_guide_tile_title">Quick Settings Tiles</string>
+    <string name="shortcut_guide_tile_body">Swipe down your Quick Settings panel → tap Edit → drag \"Sort Now\" or \"Temporary DND\" into your active tiles for one-tap access anytime.\nOn Honor MagicOS, if a tile responds slowly after an update, re-add the tile and allow Auto-start &amp; Background Activity under Settings → App Launch → Daylit.</string>
+    <string name="shortcut_guide_launcher_title">App Icon Long-Press Shortcuts</string>
+    <string name="shortcut_guide_launcher_body">Long-press the Daylit launcher icon to reveal \"Sort Now\" and \"Temporary DND\", or drag either item onto your home screen as a standalone shortcut.</string>
+    <string name="shortcut_guide_notif_title">Ongoing Notification Actions</string>
+    <string name="shortcut_guide_notif_body">While the background service is running, expand the ongoing notification to tap \"Sort Now\" or \"Temporary DND\" directly.</string>
+
+    <string name="shortcut_guide_api_title">Public Intent API</string>
+    <string name="shortcut_guide_api_intro">Daylit exposes standard Android Intent Actions for system gestures, sidebars, and automation tools:</string>
+    <string name="shortcut_guide_action_label">Sort Now Intent Action</string>
+    <string name="shortcut_guide_temp_dnd_action_label">Toggle Temp DND Intent Action</string>
+    <string name="shortcut_guide_component_label">Component Name</string>
+    <string name="shortcut_guide_adb_label">ADB Test Command</string>
+
+    <string name="shortcut_guide_oem_title">System Integration Tips</string>
+    <string name="shortcut_guide_oem_honor_title">Honor MagicOS / Huawei HarmonyOS</string>
+    <string name="shortcut_guide_oem_honor_body">Long-press the app icon to pin \"Sort Now\" to your home screen or multi-window sidebar, or add the Quick Settings tile.</string>
+    <string name="shortcut_guide_oem_xiaomi_title">Xiaomi HyperOS / MIUI</string>
+    <string name="shortcut_guide_oem_xiaomi_body">Bind the \"Sort Now\" shortcut to Back Tap or double-press power gestures under Settings → Additional settings → Gesture shortcuts, or add the Quick Settings tile.</string>
+    <string name="shortcut_guide_oem_oppo_title">OPPO ColorOS / OnePlus / realme</string>
+    <string name="shortcut_guide_oem_oppo_body">Pin the \"Sort Now\" app shortcut to Smart Sidebar or trigger it via Breeno Routines.</string>
+    <string name="shortcut_guide_oem_vivo_title">vivo OriginOS / iQOO</string>
+    <string name="shortcut_guide_oem_vivo_body">Select App Shortcut → Daylit → Sort Now in Jovi / Origin shortcuts, or add the Quick Settings tile.</string>
+    <string name="shortcut_guide_oem_samsung_title">Samsung One UI</string>
+    <string name="shortcut_guide_oem_samsung_body">Trigger the Daylit app shortcut from Modes &amp; Routines, Edge Panels, or Good Lock RegiStar Back-Tap.</string>
+    <string name="shortcut_guide_oem_tasker_title">Tasker / MacroDroid / Automation</string>
+    <string name="shortcut_guide_oem_tasker_body">Create a Send Intent / Launch Activity action with Action set to com.changakira.daylit.action.START_SESSION and Target set to Activity.</string>
+
+    <string name="game_puzzle_title">Daylit Puzzle</string>
+    <string name="game_puzzle_card_sub">Liked Photos Puzzle</string>
+    <string name="game_puzzle_empty_title">Your Liked Album Is Empty</string>
+    <string name="game_puzzle_empty_body">Tap the heart icon on a few favorite photos first—Daylit Puzzle exclusively uses photos from your Liked album.</string>
+    <string name="game_puzzle_go_gallery">Open Gallery</string>
+    <string name="game_puzzle_mode_swap">Swap</string>
+    <string name="game_puzzle_mode_sliding">Sliding</string>
+    <string name="game_puzzle_hint_swap">Tap any two tiles to swap them</string>
+    <string name="game_puzzle_hint_sliding">Tap a tile next to the empty slot to slide it</string>
+    <string name="game_puzzle_stats">Moves %1$d · %2$s</string>
+    <string name="game_puzzle_solved_title">Daylit · Puzzle Solved!</string>
+    <string name="game_puzzle_preview">Original</string>
+    <string name="game_puzzle_hide_preview">Back</string>
+    <string name="game_puzzle_restart">Restart</string>
+    <string name="game_puzzle_next">Next Photo</string>
+
+    <string name="game_dust_title">Light Dust</string>
+    <string name="game_dust_card_sub">Catch Drifting Motes</string>
+    <string name="game_dust_mode_timed">45s</string>
+    <string name="game_dust_mode_endless">Zen Endless</string>
+    <string name="game_dust_score_time">Score %1$d · %2$ds</string>
+    <string name="game_dust_score_only">Score %1$d</string>
+    <string name="game_dust_best">Best %1$d</string>
+    <string name="game_dust_finished_title">Session Complete</string>
+    <string name="game_dust_finished_summary">Score %1$d · Caught %2$d motes</string>
+    <string name="game_dust_play_again">Play Again</string>
+    <string name="game_dust_hint">Slide the glass prism left and right to catch falling motes of light</string>
+
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+    <string name="perm_grant_now">Grant</string>
+    <string name="locked_delete_blocked">This photo is locked and cannot be deleted</string>
+    <string name="trigger_blocked_by_dnd">Do Not Disturb is active; sorting popup paused</string>
+
+    <string name="dup_menu_entry">Duplicate Finder</string>
+    <string name="dup_title">Duplicate Finder</string>
+    <string name="dup_rescan">Rescan</string>
+    <string name="dup_mode_exact">Exact Match</string>
+    <string name="dup_mode_similar">Similar Photos</string>
+    <string name="dup_scanning_exact">Scanning for byte-identical files…</string>
+    <string name="dup_scanning_similar">Analyzing visually similar photos…</string>
+    <string name="dup_scan_progress">Analyzed %1$d / %2$d</string>
+    <string name="dup_scan_progress_exact_index">Scanned %1$d photos, grouping by file size…</string>
+    <string name="dup_scan_progress_exact_candidates">%1$d photos · %2$d size-matched · verifying %3$d/%2$d</string>
+    <string name="dup_scan_found_so_far">%1$d groups found</string>
+    <string name="dup_empty_exact">No exact duplicate photos found</string>
+    <string name="dup_empty_similar">No visually similar duplicates found</string>
+    <string name="dup_empty_hint">Your gallery looks clean! Try switching modes or tap Rescan at top right.</string>
+    <string name="dup_summary_title">%1$d duplicate groups · Free ~%2$s</string>
+    <string name="dup_long_press_hint">Tap to select, long-press to locate original</string>
+    <string name="dup_smart_select">Smart Select</string>
+    <string name="dup_clear_select">Clear</string>
+    <string name="dup_group_header">%1$d items · Save %2$s</string>
+    <string name="dup_badge_exact">Exact</string>
+    <string name="dup_badge_similar">Similar</string>
+    <string name="dup_suggested_keep">Best Keep</string>
+    <string name="dup_selected_count">%1$d selected to delete</string>
+    <string name="dup_reclaimable_size">Reclaim ~%1$s</string>
+    <string name="dup_delete_selected">Delete Selected</string>
+    <string name="dup_confirm_delete_title">Delete duplicate photos?</string>
+    <string name="dup_confirm_delete_body">Delete %1$d selected photos (~%2$s freed). Locked items are automatically protected.</string>
+    <string name="dup_deleted_toast">Cleaned up %1$d duplicate photos</string>
+    <string name="dup_delete_failed">Delete failed. Please check storage permissions.</string>
+
+    <string name="gallery_sort_by_tag">By Tag…</string>
+    <string name="gallery_all_tags_header">All Tags (%1$d)</string>
+    <string name="gallery_tag_filter_clear">Clear Filter</string>
+    <string name="gallery_tags_expand">More</string>
+    <string name="gallery_tags_collapse">Less</string>
+    <string name="gallery_tag_filter_results">Tags %1$s (%2$d)</string>
+    <string name="gallery_tag_filter_empty">No items match all selected tags</string>
+    <string name="gallery_tag_albums_empty">No tagged photos yet. Tap the Tag button while viewing or sorting photos to add tags.</string>
+    <string name="gallery_tag_long_press_hint">Long-press to locate original</string>
+    <string name="gallery_tag_locate_toast">Located in \"%1$s\"</string>
+
+    <string name="ch_photo_reminder">Photo Reminders</string>
+    <string name="ch_photo_reminder_desc">Shows a popup card and notification when a scheduled photo reminder is due</string>
+    <string name="reminder_action_label">Photo Reminder</string>
+    <string name="reminder_wheel_10m">In 10 min</string>
+    <string name="reminder_wheel_1h">In 1 hour</string>
+    <string name="reminder_wheel_custom">Custom Time</string>
+    <string name="reminder_dialog_title">Photo Reminder</string>
+    <string name="reminder_day_today">Today</string>
+    <string name="reminder_day_tomorrow">Tomorrow</string>
+    <string name="reminder_day_after_tomorrow">In 2 Days</string>
+    <string name="reminder_hour_label">Hour</string>
+    <string name="reminder_minute_label">Min</string>
+    <string name="reminder_title_hint">Reminder title (optional)</string>
+    <string name="reminder_note_hint">Note (optional)</string>
+    <string name="reminder_exact_alarm_hint">Exact alarm permission is not granted; reminders may be slightly delayed in battery saver mode.</string>
+    <string name="reminder_delete_existing">Cancel Reminder</string>
+    <string name="reminder_time_in_past">Reminder time must be in the future</string>
+    <string name="reminder_quick_preview_10m">Will remind you about this photo in 10 minutes</string>
+    <string name="reminder_quick_preview_1h">Will remind you about this photo in 1 hour</string>
+    <string name="reminder_long_press_locate_hint">Long-press photo to locate original</string>
+    <string name="reminder_save_btn">Save Reminder</string>
+    <string name="reminder_saved_toast">Reminder set · %1$s</string>
+    <string name="reminder_scheduled_toast">Rescheduled · %1$s</string>
+    <string name="reminder_canceled_toast">Reminder canceled</string>
+    <string name="reminder_default_title">Photo Reminder</string>
+    <string name="reminder_default_body">Tap to view your scheduled photo reminder</string>
+    <string name="reminder_default_body_with_album">Scheduled photo from \"%1$s\" is due</string>
+    <string name="reminder_photo_missing">Original photo may have been moved or deleted</string>
+    <string name="reminder_snooze_10m">Snooze 10 min</string>
+    <string name="reminder_snooze_1h">Snooze 1 hour</string>
+    <string name="reminder_locate_photo">Locate Original</string>
+    <string name="reminder_done_btn">Done</string>
+    <string name="settings_exact_alarm">Exact Alarm</string>
+    <string name="settings_exact_alarm_on">Enabled · On time</string>
+    <string name="settings_exact_alarm_off">Not granted</string>
+    <string name="settings_exact_alarm_info_title">About Exact Alarm</string>
+    <string name="settings_exact_alarm_info_body">Ensures Photo Reminders trigger the popup card, notification, and gentle haptic alert at the exact scheduled minute.\nWithout it, reminders will still be delivered, though battery saver may delay them by a few minutes.</string>
+
+    <string name="reminder_pick_date">Pick Date</string>
+    <string name="reminder_tap_adjust_time">Tap to adjust time</string>
+    <string name="reminder_picker_back">Back</string>
+    <string name="reminder_picker_done">OK</string>
+    <string name="reminder_time_picker_title">Select Time</string>
+    <string name="reminder_calendar_title">Select Date</string>
+    <string name="reminder_am">AM</string>
+    <string name="reminder_pm">PM</string>
+    <string-array name="reminder_weekdays">
+        <item>Mo</item>
+        <item>Tu</item>
+        <item>We</item>
+        <item>Th</item>
+        <item>Fr</item>
+        <item>Sa</item>
+        <item>Su</item>
+    </string-array>
+    <string name="gallery_force_refresh_albums">Refresh All Album Names</string>
+    <string name="gallery_force_refreshing_albums">Rescanning albums…</string>
+    <string name="gallery_force_refresh_done">Refreshed %1$d albums</string>
+    <string name="gallery_force_refresh_renamed">Synced %1$d renamed albums (%2$d total)</string>
+    <string name="album_refresh_cd">Force refresh all album names</string>
+
+</resources>

@@ -94,6 +94,10 @@ import kotlinx.coroutines.launch
  *   或 `app/src/main/res/drawable-nodpi/`（填不带后缀资源名，如 `guide_step_1`），点击配图可放大全屏查看。
  */
 class OnboardingActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(com.changakira.daylit.util.LocaleHelper.wrapContext(newBase))
+    }
+
     companion object {
         const val EXTRA_FROM_SETTINGS = "from_settings"
     }

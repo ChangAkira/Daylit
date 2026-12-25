@@ -1,5 +1,6 @@
 package com.changakira.daylit.ui.settings
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -118,11 +119,14 @@ import com.changakira.daylit.ui.components.LiquidGlassTopBar
 import com.changakira.daylit.ui.components.PaletteCard
 import com.changakira.daylit.ui.components.SectionDivider
 import com.changakira.daylit.ui.components.SettingRow
+import com.changakira.daylit.ui.components.UpdateChannelsDialog
 import com.changakira.daylit.ui.onboarding.OnboardingActivity
 import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import com.changakira.daylit.ui.theme.PaletteCatalog
 import com.changakira.daylit.ui.theme.ThemeState
+import com.changakira.daylit.util.AppLanguage
 import com.changakira.daylit.util.CustomWallpaperManager
+import com.changakira.daylit.util.LocaleHelper
 import com.changakira.daylit.util.PermissionHelper
 import com.changakira.daylit.util.TempDndManager
 import java.io.File
@@ -174,12 +178,23 @@ private fun deleteEffectDescRes(effect: DeleteEffect): Int = when (effect) {
     DeleteEffect.NONE -> R.string.delete_effect_none_desc
 }
 
+@StringRes
+private fun appLanguageNameRes(language: AppLanguage): Int = when (language) {
+    AppLanguage.SYSTEM -> R.string.settings_language_system
+    AppLanguage.ZH -> R.string.settings_language_zh
+    AppLanguage.EN -> R.string.settings_language_en
+}
+
 /**
  * 设置页五块：
  * ① 两个旋钮 ② 权限组（权限授予 + 无感删除）③ 外观与动效组（液态玻璃开关 + 主题颜色折叠 + 删除时折叠）
  * ④ 免打扰时段 ⑤ 相册与次级入口。
  */
 class SettingsActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(LocaleHelper.wrapContext(newBase))
+    }
+
     private val corePermissionsGranted = mutableStateOf(false)
     private var hasAttemptedRuntimePrompt = false
 
@@ -1283,9 +1298,70 @@ fun SettingsScreen(
                 }
             }
 
-            // ⑧ 其他次级入口
+            // ⑧ 其他次级入口（语言切换、使用引导、快捷方式教程、检查更新、关于）
             item {
+                var languageExpanded by remember { mutableStateOf(false) }
+                var showUpdateDialog by remember { mutableStateOf(false) }
+                var currentLanguage by remember { mutableStateOf(LocaleHelper.getLanguage(context)) }
+                val langArrowRotation by animateFloatAsState(
+                    targetValue = if (languageExpanded) 180f else 0f,
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    label = "languageChevron"
+                )
                 PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
+                    ExpandableSettingRow(
+                        label = stringResource(R.string.settings_language),
+                        value = stringResource(appLanguageNameRes(currentLanguage)),
+                        arrowRotation = langArrowRotation,
+                        onClick = { languageExpanded = !languageExpanded }
+                    )
+                    AnimatedVisibility(
+                        visible = languageExpanded,
+                        enter = expandVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) + fadeIn(tween(200)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                        SettingsNestedBox {
+                            AppLanguage.ordered.forEachIndexed { idx, lang ->
+                                if (idx > 0) {
+                                    SettingsNestedDivider()
+                                }
+                                val selected = lang == currentLanguage
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            currentLanguage = lang
+                                            languageExpanded = false
+                                            LocaleHelper.setLanguage(context, lang)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    LiquidGlassRadioIndicator(
+                                        selected = selected,
+                                        onClick = {
+                                            currentLanguage = lang
+                                            languageExpanded = false
+                                            LocaleHelper.setLanguage(context, lang)
+                                        }
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = stringResource(appLanguageNameRes(lang)),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    SectionDivider()
                     SettingRow(
                         label = stringResource(R.string.main_open_guide),
                         onClick = {
@@ -1304,11 +1380,20 @@ fun SettingsScreen(
                     )
                     SectionDivider()
                     SettingRow(
+                        label = stringResource(R.string.about_check_update),
+                        value = stringResource(R.string.about_check_update_value),
+                        onClick = { showUpdateDialog = true }
+                    )
+                    SectionDivider()
+                    SettingRow(
                         label = stringResource(R.string.settings_about),
                         onClick = {
                             context.startActivity(Intent(context, AboutActivity::class.java))
                         }
                     )
+                }
+                if (showUpdateDialog) {
+                    UpdateChannelsDialog(onDismiss = { showUpdateDialog = false })
                 }
             }
         }

@@ -498,6 +498,10 @@ internal fun computeGridStaggerDelayMs(
 }
 
 class GalleryBrowserActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(com.changakira.daylit.util.LocaleHelper.wrapContext(newBase))
+    }
+
     companion object {
         private const val TAG = "GalleryBrowserActivity"
         private const val EXTRA_START_ALBUM_LIST = "extra_start_album_list"
@@ -1301,6 +1305,35 @@ private fun GalleryBrowserScreen(
     fun openMovePickerFor(targets: List<PhotoInfo>) {
         if (targets.isEmpty() || isMutating) return
         val first = targets.first()
+        val cachedDeviceAlbums = PhotoRepository.peekCachedAllAlbums()
+        if (cachedDeviceAlbums != null) {
+            val all = PhotoRepository.mergeCreatedMoveAlbums(cachedDeviceAlbums, createdAlbums)
+            moveAvailableAlbums = PhotoRepository.sortAlbumsForMove(
+                albums = all,
+                currentBucketId = first.bucketId,
+                currentAlbumName = first.albumName,
+                recentRelativePaths = recentTargets
+            )
+            isMoveAlbumsLoading = false
+            pendingMovePhotos = targets
+            if (PhotoRepository.isAllAlbumsCacheStale()) {
+                scope.launch {
+                    runCatching {
+                        val fresh = photoRepository.getAllAlbums(forceRefresh = true)
+                        if (pendingMovePhotos != null) {
+                            val merged = PhotoRepository.mergeCreatedMoveAlbums(fresh, createdAlbums)
+                            moveAvailableAlbums = PhotoRepository.sortAlbumsForMove(
+                                albums = merged,
+                                currentBucketId = first.bucketId,
+                                currentAlbumName = first.albumName,
+                                recentRelativePaths = recentTargets
+                            )
+                        }
+                    }
+                }
+            }
+            return
+        }
         pendingMovePhotos = targets
         isMoveAlbumsLoading = true
         scope.launch {
@@ -1344,9 +1377,10 @@ private fun GalleryBrowserScreen(
                         return@launch
                     }
                 }
+                val orderedTargets = PhotoRepository.sortPhotosForOrderPreservingMove(targets)
                 val movedUris = mutableSetOf<String>()
                 var failedCount = 0
-                for (photo in targets) {
+                for (photo in orderedTargets) {
                     when (val res = photoRepository.movePhoto(photo.uri, target)) {
                         is PhotoRepository.MoveResult.Success -> movedUris.add(photo.uri)
                         is PhotoRepository.MoveResult.NeedsPermission -> {
@@ -1424,26 +1458,16 @@ private fun GalleryBrowserScreen(
         isMutating = true
         scope.launch {
             try {
-                val photosToMove = if (currentPhotos.isNotEmpty()) {
-                    currentPhotos
-                } else {
-                    photoRepository.getAlbumPhotos(bucketId, oldAlbumName)
-                }
-                if (photosToMove.isEmpty()) {
-                    Toast.makeText(
-                        context.applicationContext,
-                        context.getString(R.string.gallery_rename_failed),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    return@launch
-                }
-
+                val allDeviceAlbums = photoRepository.getAllAlbums()
                 val oldRelPath = rawAlbums
                     .firstOrNull { isSameAlbum(it.bucketId, it.name, bucketId, oldAlbumName) }
                     ?.relativePath
-                    ?: photoRepository.getAllAlbums()
+                    ?: allDeviceAlbums
                         .firstOrNull { isSameAlbum(it.bucketId, it.name, bucketId, oldAlbumName) }
                         ?.relativePath
+                    ?: createdAlbums.firstOrNull {
+                        it.trimEnd('/').substringAfterLast('/').equals(oldAlbumName, ignoreCase = true)
+                    }
                     ?: PhotoRepository.buildNewAlbumRelativePath(oldAlbumName)
                 val targetRelPath = PhotoRepository.buildRenamedRelativePath(oldRelPath, cleanName)
                 if (targetRelPath.isBlank()) {
@@ -1454,6 +1478,83 @@ private fun GalleryBrowserScreen(
                     ).show()
                     return@launch
                 }
+
+                // 1. 严格重名与物理目录占用检查：禁止静默合并进已有同名相册或非空目录
+                val hasDuplicate = PhotoRepository.hasRenameTargetConflict(
+                    oldBucketId = bucketId,
+                    oldAlbumName = oldAlbumName,
+                    oldRelativePath = oldRelPath,
+                    newAlbumName = cleanName,
+                    targetRelativePath = targetRelPath,
+                    existingAlbums = allDeviceAlbums,
+                    createdRelativePaths = createdAlbums
+                ) || photoRepository.isTargetDirectoryOccupiedOnDisk(oldRelPath, targetRelPath)
+                if (hasDuplicate) {
+                    Toast.makeText(
+                        context.applicationContext,
+                        context.getString(R.string.gallery_rename_duplicate),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@launch
+                }
+
+                val rawPhotosToMove = if (currentPhotos.isNotEmpty()) {
+                    currentPhotos
+                } else {
+                    photoRepository.getAlbumPhotos(bucketId, oldAlbumName)
+                }
+
+                // 支持空的新建相册直接重命名
+                if (rawPhotosToMove.isEmpty()) {
+                    val normOld = PhotoRepository.normalizeRelativePath(oldRelPath)
+                    val wasCreatedEmpty = createdAlbums.any {
+                        PhotoRepository.normalizeRelativePath(it).equals(normOld, ignoreCase = true) ||
+                            it.trimEnd('/').substringAfterLast('/').equals(oldAlbumName, ignoreCase = true)
+                    }
+                    if (!wasCreatedEmpty) {
+                        Toast.makeText(
+                            context.applicationContext,
+                            context.getString(R.string.gallery_rename_failed),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@launch
+                    }
+                    runCatching {
+                        val extRoot = android.os.Environment.getExternalStorageDirectory()
+                        val oldDir = java.io.File(extRoot, normOld.trimEnd('/'))
+                        val newDir = java.io.File(extRoot, targetRelPath.trimEnd('/'))
+                        if (oldDir.exists() && oldDir.isDirectory && oldDir.list()?.isEmpty() == true) {
+                            oldDir.renameTo(newDir)
+                        } else if (!newDir.exists()) {
+                            newDir.mkdirs()
+                        }
+                    }
+                    preferencesRepository.removeCreatedAlbum(oldRelPath)
+                    preferencesRepository.addCreatedAlbum(targetRelPath)
+                    val oldStableKey = PhotoRepository.galleryAlbumStableKey(bucketId, oldRelPath, oldAlbumName)
+                    val newStableKey = PhotoRepository.galleryAlbumStableKey(0L, targetRelPath, cleanName)
+                    preferencesRepository.migrateAlbumPreferencesOnRename(
+                        oldName = oldAlbumName,
+                        newName = cleanName,
+                        oldKey = oldStableKey,
+                        newKey = newStableKey
+                    )
+                    albumPhotosCache.remove(albumCacheKey(bucketId, oldAlbumName))
+                    val cur = destination
+                    if (cur is GalleryDestination.AlbumGrid) {
+                        val syntheticBucket = -((targetRelPath.lowercase().hashCode().toLong() and 0x7fffffffL) + 10_000L)
+                        destination = cur.copy(bucketId = syntheticBucket, albumName = cleanName)
+                    }
+                    Toast.makeText(
+                        context.applicationContext,
+                        context.getString(R.string.gallery_rename_success, cleanName),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@launch
+                }
+
+                // 按从旧到新顺序迁移，确保即使个别机型触发 copy+delete 回退也不会把相册照片顺序颠倒
+                val photosToMove = PhotoRepository.sortPhotosForOrderPreservingMove(rawPhotosToMove)
 
                 val needsBatchWrite = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                     !PermissionHelper.canDeleteWithoutConfirm(context)
@@ -1470,21 +1571,41 @@ private fun GalleryBrowserScreen(
                     albumName = cleanName,
                     relativePath = targetRelPath
                 )
-                var movedCount = 0
-                for (photo in photosToMove) {
+                val movedNewUris = mutableListOf<String>()
+                var failedCount = 0
+                for ((idx, photo) in photosToMove.withIndex()) {
                     when (val res = photoRepository.movePhoto(photo.uri, target)) {
-                        is PhotoRepository.MoveResult.Success -> movedCount++
+                        is PhotoRepository.MoveResult.Success -> movedNewUris.add(res.newUri)
                         is PhotoRepository.MoveResult.NeedsPermission -> {
                             val granted = requestIntentSender(res.intentSender)
-                            if (granted && photoRepository.movePhoto(photo.uri, target) is PhotoRepository.MoveResult.Success) {
-                                movedCount++
+                            if (!granted) {
+                                // 用户在逐张授权时取消：立即终止并回滚，避免相册被拆成两半
+                                failedCount += (photosToMove.size - idx)
+                                break
+                            }
+                            when (val retry = photoRepository.movePhoto(photo.uri, target)) {
+                                is PhotoRepository.MoveResult.Success -> movedNewUris.add(retry.newUri)
+                                else -> failedCount++
                             }
                         }
-                        is PhotoRepository.MoveResult.Failure -> Unit
+                        is PhotoRepository.MoveResult.Failure -> failedCount++
                     }
                 }
 
-                if (movedCount > 0) {
+                if (failedCount == 0 && movedNewUris.size == photosToMove.size) {
+                    // 全部成功：清理空的旧物理目录并完整迁移相册偏好与封面/排序/锁
+                    runCatching {
+                        val extRoot = android.os.Environment.getExternalStorageDirectory()
+                        val oldDir = java.io.File(extRoot, PhotoRepository.normalizeRelativePath(oldRelPath).trimEnd('/'))
+                        if (!oldRelPath.equals(targetRelPath, ignoreCase = true) &&
+                            oldDir.exists() && oldDir.isDirectory && oldDir.list()?.isEmpty() == true
+                        ) {
+                            oldDir.delete()
+                        }
+                    }
+                    if (createdAlbums.any { PhotoRepository.normalizeRelativePath(it).equals(PhotoRepository.normalizeRelativePath(oldRelPath), ignoreCase = true) }) {
+                        preferencesRepository.removeCreatedAlbum(oldRelPath)
+                    }
                     SessionPreloader.markMediaDirty()
                     val oldStableKey = PhotoRepository.galleryAlbumStableKey(bucketId, oldRelPath, oldAlbumName)
                     val newStableKey = PhotoRepository.galleryAlbumStableKey(0L, targetRelPath, cleanName)
@@ -1519,6 +1640,64 @@ private fun GalleryBrowserScreen(
                         context.getString(R.string.gallery_rename_success, cleanName),
                         Toast.LENGTH_SHORT
                     ).show()
+                } else if (movedNewUris.isNotEmpty()) {
+                    // 2. 部分失败：优先尝试自动回滚已移出的照片回原目录，确保相册不被拆裂
+                    val rollbackTarget = MoveTarget(
+                        albumName = oldAlbumName,
+                        relativePath = oldRelPath
+                    )
+                    var rolledBackCount = 0
+                    for (movedUri in movedNewUris) {
+                        if (photoRepository.movePhoto(movedUri, rollbackTarget) is PhotoRepository.MoveResult.Success) {
+                            rolledBackCount++
+                        }
+                    }
+                    SessionPreloader.markMediaDirty()
+                    val refreshedAlbums = photoRepository.getGalleryAlbums()
+                    rawAlbums = refreshedAlbums
+                    isAlbumsLoaded = true
+
+                    if (rolledBackCount == movedNewUris.size) {
+                        runCatching {
+                            val extRoot = android.os.Environment.getExternalStorageDirectory()
+                            val newDir = java.io.File(extRoot, targetRelPath.trimEnd('/'))
+                            if (!oldRelPath.equals(targetRelPath, ignoreCase = true) &&
+                                newDir.exists() && newDir.isDirectory && newDir.list()?.isEmpty() == true
+                            ) {
+                                newDir.delete()
+                            }
+                        }
+                        albumPhotosCache[albumCacheKey(bucketId, oldAlbumName)] =
+                            photoRepository.getAlbumPhotos(bucketId, oldAlbumName)
+                        Toast.makeText(
+                            context.applicationContext,
+                            context.getString(R.string.gallery_rename_rolled_back),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        // 极端情况下无法全部回滚：为新旧两个相册同时保留上锁与整理设置，并明确告知用户部分完成情况
+                        val stillMoved = (movedNewUris.size - rolledBackCount).coerceAtLeast(1)
+                        val stillOld = (photosToMove.size - stillMoved).coerceAtLeast(1)
+                        preferencesRepository.copyAlbumPreferencesOnPartialRename(
+                            oldName = oldAlbumName,
+                            newName = cleanName
+                        )
+                        albumPhotosCache[albumCacheKey(bucketId, oldAlbumName)] =
+                            photoRepository.getAlbumPhotos(bucketId, oldAlbumName)
+                        val newSummary = refreshedAlbums.firstOrNull {
+                            PhotoRepository.normalizeRelativePath(it.relativePath)
+                                .equals(targetRelPath, ignoreCase = true)
+                        } ?: refreshedAlbums.firstOrNull { it.name == cleanName }
+                        if (newSummary != null) {
+                            albumPhotosCache[albumCacheKey(newSummary.bucketId, cleanName)] =
+                                photoRepository.getAlbumPhotos(newSummary.bucketId, cleanName)
+                        }
+                        Toast.makeText(
+                            context.applicationContext,
+                            context.getString(R.string.gallery_rename_partial, stillMoved, cleanName, stillOld),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 } else {
                     Toast.makeText(
                         context.applicationContext,
@@ -1680,10 +1859,20 @@ private fun GalleryBrowserScreen(
                     } else {
                         null
                     }
+                    val existingAlbumNames = remember(displayAlbums) {
+                        displayAlbums
+                            .filter {
+                                it.bucketId != PhotoRepository.LIKE_ALBUM_BUCKET_ID &&
+                                    it.bucketId != PhotoRepository.TAG_ALBUM_BUCKET_ID
+                            }
+                            .map { it.name }
+                            .toSet()
+                    }
                     val rememberedGridState = albumGridStates.getOrPut(key) { LazyGridState() }
                     GalleryAlbumGridLayer(
                         albumKey = key,
                         albumName = dest.albumName,
+                        existingAlbumNames = existingAlbumNames,
                         isLikeAlbum = isLikeAlbum,
                         hasCustomCover = hasCustomCover,
                         photos = photos,
@@ -3149,6 +3338,7 @@ private fun ZoomableGalleryPhoto(
 private fun GalleryAlbumGridLayer(
     albumKey: String,
     albumName: String,
+    existingAlbumNames: Set<String> = emptySet(),
     isLikeAlbum: Boolean,
     hasCustomCover: Boolean,
     photos: List<PhotoInfo>,
@@ -3492,7 +3682,7 @@ private fun GalleryAlbumGridLayer(
                             if (!isLikeAlbum) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.gallery_album_rename)) },
-                                    enabled = photos.isNotEmpty() && !isMutating,
+                                    enabled = !isMutating,
                                     onClick = {
                                         showAlbumMenu = false
                                         showRenameDialog = true
@@ -3995,7 +4185,7 @@ private fun GalleryAlbumGridLayer(
                                 enabled = barEnabled,
                                 variant = LiquidGlassButtonVariant.NEUTRAL,
                                 cornerRadius = 12.dp,
-                                backdrop = gridSelectionBackdrop,
+                                backdrop = null,
                                 contentPadding = PaddingValues(0.dp),
                                 modifier = Modifier.size(44.dp)
                             ) {
@@ -4011,7 +4201,7 @@ private fun GalleryAlbumGridLayer(
                                 enabled = barEnabled,
                                 variant = LiquidGlassButtonVariant.NEUTRAL,
                                 cornerRadius = 12.dp,
-                                backdrop = gridSelectionBackdrop,
+                                backdrop = null,
                                 contentPadding = PaddingValues(0.dp),
                                 modifier = Modifier.size(44.dp)
                             ) {
@@ -4031,7 +4221,7 @@ private fun GalleryAlbumGridLayer(
                                 enabled = barEnabled,
                                 variant = LiquidGlassButtonVariant.SECONDARY,
                                 cornerRadius = 12.dp,
-                                backdrop = gridSelectionBackdrop,
+                                backdrop = null,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -4051,7 +4241,7 @@ private fun GalleryAlbumGridLayer(
                                 enabled = barEnabled,
                                 variant = LiquidGlassButtonVariant.DANGER,
                                 cornerRadius = 12.dp,
-                                backdrop = gridSelectionBackdrop,
+                                backdrop = null,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -4076,6 +4266,7 @@ private fun GalleryAlbumGridLayer(
     if (showRenameDialog) {
         RenameAlbumDialog(
             currentName = albumName,
+            existingAlbumNames = existingAlbumNames,
             onDismiss = { showRenameDialog = false },
             onConfirm = { newName ->
                 showRenameDialog = false
@@ -4088,12 +4279,17 @@ private fun GalleryAlbumGridLayer(
 @Composable
 private fun RenameAlbumDialog(
     currentName: String,
+    existingAlbumNames: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
     var input by remember(currentName) { mutableStateOf(currentName) }
     val cleanCandidate = PhotoRepository.sanitizeAlbumName(input)
-    val canSave = cleanCandidate != null && cleanCandidate != currentName
+    val isDuplicate = cleanCandidate != null &&
+        !cleanCandidate.equals(currentName, ignoreCase = true) &&
+        existingAlbumNames.any { it.equals(cleanCandidate, ignoreCase = true) }
+    val isInvalidChars = input.isNotBlank() && cleanCandidate == null
+    val canSave = cleanCandidate != null && cleanCandidate != currentName && !isDuplicate
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -4103,6 +4299,12 @@ private fun RenameAlbumDialog(
                 value = input,
                 onValueChange = { input = it },
                 singleLine = true,
+                isError = isDuplicate || isInvalidChars,
+                supportingText = when {
+                    isDuplicate -> ({ Text(stringResource(R.string.gallery_rename_duplicate)) })
+                    isInvalidChars -> ({ Text(stringResource(R.string.gallery_create_album_invalid)) })
+                    else -> null
+                },
                 placeholder = { Text(stringResource(R.string.gallery_rename_hint)) },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -5043,8 +5245,18 @@ private fun GalleryAlbumListLayer(
     }
 
     renameTargetAlbum?.let { album ->
+        val existingAlbumNames = remember(albums) {
+            albums
+                .filter {
+                    it.bucketId != PhotoRepository.LIKE_ALBUM_BUCKET_ID &&
+                        it.bucketId != PhotoRepository.TAG_ALBUM_BUCKET_ID
+                }
+                .map { it.name }
+                .toSet()
+        }
         RenameAlbumDialog(
             currentName = album.name,
+            existingAlbumNames = existingAlbumNames,
             onDismiss = { renameTargetAlbum = null },
             onConfirm = { newName ->
                 renameTargetAlbum = null

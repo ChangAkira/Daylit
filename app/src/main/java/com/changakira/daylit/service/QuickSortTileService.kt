@@ -78,10 +78,11 @@ class QuickSortTileService : TileService() {
 
     private fun refreshTile() {
         val tile = qsTile ?: return
+        val locCtx = com.changakira.daylit.util.LocaleHelper.wrapContext(this)
         val ready = PermissionHelper.hasQuickTriggerPermissions(this)
-        val targetLabel = getString(R.string.quick_sort_label)
+        val targetLabel = locCtx.getString(R.string.quick_sort_label)
         val targetSubtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            getString(R.string.app_name)
+            locCtx.getString(R.string.app_name)
         } else {
             null
         }

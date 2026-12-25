@@ -29,13 +29,14 @@ object NotificationHelper {
 
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val locCtx = LocaleHelper.wrapContext(context)
             val notificationManager = context.getSystemService(NotificationManager::class.java) ?: return
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                context.getString(R.string.ch_service),
+                locCtx.getString(R.string.ch_service),
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = context.getString(R.string.ch_service_desc)
+                description = locCtx.getString(R.string.ch_service_desc)
             }
             notificationManager.createNotificationChannel(channel)
         }
@@ -43,13 +44,14 @@ object NotificationHelper {
 
     fun createReminderChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val locCtx = LocaleHelper.wrapContext(context)
             val notificationManager = context.getSystemService(NotificationManager::class.java) ?: return
             val channel = NotificationChannel(
                 REMINDER_CHANNEL_ID,
-                context.getString(R.string.ch_photo_reminder),
+                locCtx.getString(R.string.ch_photo_reminder),
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = context.getString(R.string.ch_photo_reminder_desc)
+                description = locCtx.getString(R.string.ch_photo_reminder_desc)
                 // 渠道本身关闭系统长震动，由 vibrateOnceGently 提供统一的一次轻微触感提示
                 enableVibration(false)
             }
@@ -84,11 +86,12 @@ object NotificationHelper {
      * 和常驻的「后台服务运行中」不是一条，用户可以在系统设置里单独关掉它。
      */
     fun showDeletedMilestone(context: Context, milestone: Int) {
-        createNotificationChannel(context)
+        val locCtx = LocaleHelper.wrapContext(context)
+        createNotificationChannel(locCtx)
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(context.getString(R.string.notif_milestone_body, milestone))
+        val notification = NotificationCompat.Builder(locCtx, CHANNEL_ID)
+            .setContentTitle(locCtx.getString(R.string.app_name))
+            .setContentText(locCtx.getString(R.string.notif_milestone_body, milestone))
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setColor(NOTIFICATION_ACCENT_COLOR)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -105,16 +108,17 @@ object NotificationHelper {
      */
     fun showPhotoReminderNotification(context: Context, reminder: PhotoReminder) {
         if (!PermissionHelper.hasNotificationPermission(context)) return
-        createReminderChannel(context)
+        val locCtx = LocaleHelper.wrapContext(context)
+        createReminderChannel(locCtx)
 
-        val title = context.getString(R.string.reminder_default_title)
+        val title = locCtx.getString(R.string.reminder_default_title)
         val body = reminder.note.ifBlank {
             reminder.title.ifBlank {
                 val albumHint = reminder.albumName.takeIf { it.isNotBlank() }
                 if (albumHint != null) {
-                    context.getString(R.string.reminder_default_body_with_album, albumHint)
+                    locCtx.getString(R.string.reminder_default_body_with_album, albumHint)
                 } else {
-                    context.getString(R.string.reminder_default_body)
+                    locCtx.getString(R.string.reminder_default_body)
                 }
             }
         }

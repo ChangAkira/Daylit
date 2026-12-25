@@ -73,6 +73,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class ConfirmDeleteActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(com.changakira.daylit.util.LocaleHelper.wrapContext(newBase))
+    }
+
     companion object {
         const val EXTRA_PHOTOS_TO_DELETE = "photos_to_delete"
         const val EXTRA_PHOTOS_TO_MOVE_JSON = "photos_to_move_json"

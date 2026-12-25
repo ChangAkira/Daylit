@@ -278,17 +278,18 @@ fun FloatingWindowContent(
     val density = LocalDensity.current
     val isDark = isSystemInDarkTheme()
     val liquidGlassEnabled = ThemeState.liquidGlassEnabled
+    val cachedUi = remember { SessionPreloader.cachedUiPrefs }
     val deleteEffect by preferencesRepository.deleteEffect
-        .collectAsState(initial = PreferencesRepository.DEFAULT_DELETE_EFFECT)
+        .collectAsState(initial = cachedUi.deleteEffect)
     val deferAnimationEnabled by preferencesRepository.deferAnimationEnabled
-        .collectAsState(initial = PreferencesRepository.DEFAULT_DEFER_ANIMATION_ENABLED)
+        .collectAsState(initial = cachedUi.deferAnimationEnabled)
     val likedPhotoUris by preferencesRepository.likedPhotoUris
-        .collectAsState(initial = emptyList())
+        .collectAsState(initial = cachedUi.likedPhotoUris)
     val likedUriSet = remember(likedPhotoUris) { likedPhotoUris.toSet() }
     val lockedPhotoUris by preferencesRepository.lockedPhotoUris
-        .collectAsState(initial = emptySet())
+        .collectAsState(initial = cachedUi.lockedPhotoUris)
     val lockedAlbums by preferencesRepository.lockedAlbums
-        .collectAsState(initial = emptySet())
+        .collectAsState(initial = cachedUi.lockedAlbums)
     val notesMap by mediaNoteRepository.notesMapFlow
         .collectAsState(initial = emptyMap())
     val allExistingTags = remember(notesMap) {
@@ -318,18 +319,48 @@ fun FloatingWindowContent(
     var isLoading by remember { mutableStateOf(initialSnapshot.needsLoading) }
     var allReviewed by remember { mutableStateOf(initialSnapshot.allReviewed) }
     var reviewedTotal by remember { mutableIntStateOf(initialSnapshot.reviewedTotal) }
+    var sleepingDeferredCount by remember { mutableIntStateOf(initialSnapshot.sleepingDeferredCount) }
     var reloadTick by remember { mutableIntStateOf(0) }
 
     var showMovePicker by remember { mutableStateOf(false) }
     var availableAlbums by remember { mutableStateOf<List<AlbumInfo>>(emptyList()) }
-    var recentTargets by remember { mutableStateOf<List<String>>(emptyList()) }
-    var flaggedAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var incrementalFlaggedAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var recentTargets by remember { mutableStateOf<List<String>>(cachedUi.recentMoveTargets) }
+    val createdAlbumPaths by preferencesRepository.createdAlbums
+        .collectAsState(initial = cachedUi.createdAlbums)
+    val storedRecentMoveTargets by preferencesRepository.recentMoveTargets
+        .collectAsState(initial = cachedUi.recentMoveTargets)
+    val flaggedAlbums by preferencesRepository.flaggedAlbums
+        .collectAsState(initial = cachedUi.flaggedAlbums)
+    val incrementalFlaggedAlbums by preferencesRepository.incrementalFlaggedAlbums
+        .collectAsState(initial = cachedUi.incrementalFlaggedAlbums)
     val sortingMode by preferencesRepository.sortingMode
-        .collectAsState(initial = PreferencesRepository.DEFAULT_SORTING_MODE)
+        .collectAsState(initial = cachedUi.sortingMode)
     var isAlbumsLoading by remember { mutableStateOf(false) }
     var deselectedConfirmUris by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isConfirmProcessing by remember { mutableStateOf(false) }
+
+    fun assembleMovePickerAlbums(
+        deviceAlbums: List<AlbumInfo>,
+        activePhotoInfo: PhotoInfo,
+        createdPaths: List<String>,
+        storedRecents: List<String>
+    ): Pair<List<AlbumInfo>, List<String>> {
+        val queuedMovePaths = SessionStore.queue.mapNotNull { sel ->
+            if (sel.action == PhotoAction.MARK_MOVE) sel.moveTarget?.relativePath else null
+        }
+        val mergedCreatedPaths = (queuedMovePaths.asReversed() + createdPaths)
+            .distinctBy { PhotoRepository.normalizeRelativePath(it).lowercase() }
+        val all = PhotoRepository.mergeCreatedMoveAlbums(deviceAlbums, mergedCreatedPaths)
+        val effectiveRecents = (queuedMovePaths.asReversed() + storedRecents)
+            .distinctBy { PhotoRepository.normalizeRelativePath(it).lowercase() }
+        val sorted = PhotoRepository.sortAlbumsForMove(
+            albums = all,
+            currentBucketId = activePhotoInfo.bucketId,
+            currentAlbumName = activePhotoInfo.albumName,
+            recentRelativePaths = effectiveRecents
+        )
+        return sorted to effectiveRecents
+    }
 
     LaunchedEffect(Unit) {
         sheetVisible = true
@@ -396,6 +427,12 @@ fun FloatingWindowContent(
 
     LaunchedEffect(photos.size) {
         if (photos.isNotEmpty()) {
+            // 让出约 300ms 弹簧入场动画帧预算，彻底避免弹窗升起期间并发查询数据库抢占主线程帧时间
+            delay(320L)
+            runCatching {
+                // 静默预热目标相册缓存，确保点击「移动」瞬间首帧直出完整列表、无动画中途重组卡顿
+                photoRepository.getAllAlbums()
+            }
             runCatching {
                 mediaNoteRepository.reconcileAgainstPhotos(photos.map { it.photoInfo })
             }
@@ -563,11 +600,18 @@ fun FloatingWindowContent(
 
     LaunchedEffect(reloadTick) {
         val hadInstantPhotos = reloadTick == 0 && photos.isNotEmpty()
-        if (!hadInstantPhotos && !(reloadTick == 0 && allReviewed)) {
+        val hadInstantTerminalState = reloadTick == 0 && (allReviewed || sleepingDeferredCount > 0)
+        if (!hadInstantPhotos && !hadInstantTerminalState) {
             isLoading = true
             allReviewed = false
+            sleepingDeferredCount = 0
         }
         try {
+            if (hadInstantPhotos) {
+                SessionPreloader.prefetchAround(context, photos, currentIndex)
+                // 首帧已命中内存快照：等待弹簧入场动画完全落稳后再做后台增量扫描与对账
+                delay(320L)
+            }
             val sessionCount = preferencesRepository.photosPerSession.first()
             val nearby = preferencesRepository.nearbyPhotosCount.first()
             val activeMode = preferencesRepository.sortingMode.first()
@@ -592,7 +636,6 @@ fun FloatingWindowContent(
                     photos = SessionStore.queue
                     currentIndex = SessionStore.currentIndex
                 }
-                SessionPreloader.prefetchAround(context, photos, currentIndex)
                 if (SessionPreloader.mediaDirty) {
                     val changed = SessionStore.syncWithMediaStore(context, albums)
                     if (changed) {
@@ -621,9 +664,8 @@ fun FloatingWindowContent(
                 nowMillis = System.currentTimeMillis()
             )
             val dueDeferredUris = dueDeferred.map { it.uri }
-            val sleepingDeferredUris = sleepingDeferred.map { it.uri }.toSet()
 
-            if (reloadTick == 0 && allReviewed && !SessionPreloader.mediaDirty &&
+            if (reloadTick == 0 && (allReviewed || sleepingDeferredCount > 0) && !SessionPreloader.mediaDirty &&
                 pendingIncUris.isEmpty() && dueDeferredUris.isEmpty()
             ) {
                 isLoading = false
@@ -634,6 +676,7 @@ fun FloatingWindowContent(
             if (SessionStore.isActive) {
                 photos = SessionStore.queue
                 currentIndex = SessionStore.currentIndex
+                sleepingDeferredCount = 0
                 SessionPreloader.prefetchAround(context, photos, currentIndex)
                 isLoading = false
                 return@LaunchedEffect
@@ -653,9 +696,18 @@ fun FloatingWindowContent(
             val missingDueUris = dueDeferredUris.filterNot { uri ->
                 dueDeferredPhotos.any { it.uri == uri }
             }
-            if (missingDueUris.isNotEmpty()) {
-                preferencesRepository.removeDeferredUris(missingDueUris)
+            val liveSleepingPhotos = if (sleepingDeferred.isNotEmpty()) {
+                photoRepository.getPhotosByUris(sleepingDeferred.map { it.uri })
+            } else {
+                emptyList()
             }
+            val liveSleepingUriSet = liveSleepingPhotos.map { it.uri }.toHashSet()
+            val missingSleepingUris = sleepingDeferred.map { it.uri }.filterNot { it in liveSleepingUriSet }
+            val allMissingDeferred = missingDueUris + missingSleepingUris
+            if (allMissingDeferred.isNotEmpty()) {
+                preferencesRepository.removeDeferredUris(allMissingDeferred)
+            }
+            val liveSleepingRecords = sleepingDeferred.filter { it.uri in liveSleepingUriSet }
 
             val priorityUriSet = HashSet<String>(incPhotos.size + dueDeferredPhotos.size).apply {
                 incPhotos.forEach { add(it.uri) }
@@ -663,23 +715,33 @@ fun FloatingWindowContent(
             }
 
             val canUseStock = activeMode.includesStockPhotos && albums.isNotEmpty()
-            if (canUseStock || priorityUriSet.isNotEmpty()) {
+            if (canUseStock || priorityUriSet.isNotEmpty() || liveSleepingRecords.isNotEmpty()) {
+                var totalStockCount = 0
                 val eligibleStock = if (canUseStock) {
                     val uniquePhotos = photoRepository.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
+                    totalStockCount = uniquePhotos.size
                     val reviewed = reviewRepository.getReviewedUris()
-                    val eligible = uniquePhotos.filterNot {
-                        it.uri in reviewed || it.uri in priorityUriSet || it.uri in sleepingDeferredUris
+                    uniquePhotos.filterNot {
+                        it.uri in reviewed || it.uri in priorityUriSet || it.uri in liveSleepingUriSet
                     }
-                    if (priorityUriSet.isEmpty() && eligible.isEmpty() && uniquePhotos.isNotEmpty()) {
-                        photos = emptyList()
-                        allReviewed = true
-                        reviewedTotal = uniquePhotos.size
-                        isLoading = false
-                        return@LaunchedEffect
-                    }
-                    eligible
                 } else {
                     emptyList()
+                }
+                if (priorityUriSet.isEmpty() && eligibleStock.isEmpty()) {
+                    val eval = SessionPreloader.evaluateCompletionAndSleepingState(
+                        eligibleStockCount = 0,
+                        priorityCount = 0,
+                        normalTotalCount = totalStockCount,
+                        liveSleepingRecords = liveSleepingRecords,
+                        includeStock = activeMode.includesStockPhotos,
+                        hasEnabledAlbums = albums.isNotEmpty()
+                    )
+                    photos = emptyList()
+                    allReviewed = eval.allReviewed
+                    reviewedTotal = totalStockCount
+                    sleepingDeferredCount = eval.sleepingDeferredCount
+                    isLoading = false
+                    return@LaunchedEffect
                 }
                 val planned = SessionPreloader.planRoundSelections(
                     pendingIncUris = pendingIncUris,
@@ -704,11 +766,13 @@ fun FloatingWindowContent(
                     }
                     photos = SessionStore.queue
                     currentIndex = 0
+                    sleepingDeferredCount = 0
                     deselectedConfirmUris = emptySet()
                     SessionPreloader.prefetchAround(context, photos, 0)
                 }
                 isLoading = false
             } else {
+                sleepingDeferredCount = 0
                 isLoading = false
             }
         } catch (e: Exception) {
@@ -811,17 +875,17 @@ fun FloatingWindowContent(
                     visible = sheetVisible,
                     modifier = Modifier.fillMaxSize(),
                     enter = slideInVertically(
-                animationSpec = spring(
-                    dampingRatio = 0.88f,
-                    stiffness = Spring.StiffnessMedium
-                ),
-                initialOffsetY = { it / 3 }
-            ) + fadeIn(tween(140, easing = FastOutSlowInEasing)),
-            exit = slideOutVertically(
-                animationSpec = tween(170, easing = FastOutSlowInEasing),
-                targetOffsetY = { it / 2 }
-            ) + fadeOut(tween(150))
-        ) {
+                        animationSpec = spring(
+                            dampingRatio = 0.88f,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        initialOffsetY = { it / 3 }
+                    ) + fadeIn(tween(140, easing = FastOutSlowInEasing)),
+                    exit = slideOutVertically(
+                        animationSpec = tween(170, easing = FastOutSlowInEasing),
+                        targetOffsetY = { it / 2 }
+                    ) + fadeOut(tween(150))
+                ) {
             val sheetDragModifier = Modifier.pointerInput(dismissDragThresholdPx, dismissVelocityThresholdPx) {
                 val velocityTracker = VelocityTracker()
                 detectVerticalDragGestures(
@@ -965,6 +1029,55 @@ fun FloatingWindowContent(
                                     onRestartCycle = {
                                         scope.launch {
                                             reviewRepository.startNewCycle()
+                                            preferencesRepository.clearAllDeferredPhotos()
+                                            SessionPreloader.invalidatePreparedRound()
+                                            reloadTick++
+                                        }
+                                    }
+                                )
+                            } else if (photos.isEmpty() && sleepingDeferredCount > 0) {
+                                DeferredWaitingContent(
+                                    sleepingCount = sleepingDeferredCount,
+                                    headerDragModifier = sheetDragModifier,
+                                    onDismiss = { closeWithAnimation(onDismiss) },
+                                    onPullDeferredNow = {
+                                        scope.launch {
+                                            isLoading = true
+                                            val allDef = preferencesRepository.deferredPhotos.first()
+                                            val defUris = allDef.map { it.uri }
+                                            val liveDefPhotos = photoRepository.getPhotosByUris(defUris)
+                                            val byUri = allDef.associateBy { it.uri }
+                                            if (liveDefPhotos.isNotEmpty()) {
+                                                val cap = photosPerSession.coerceAtLeast(1)
+                                                val unlimitedInc = preferencesRepository.unlimitedIncremental.first()
+                                                val chosen = if (unlimitedInc) liveDefPhotos else liveDefPhotos.take(cap)
+                                                val selections = chosen.map { info ->
+                                                    PhotoSelection(
+                                                        photoInfo = info,
+                                                        fromIncremental = byUri[info.uri]?.fromIncremental == true
+                                                    )
+                                                }
+                                                SessionStore.startRound(context, selections)
+                                                preferencesRepository.incrementSessionRoundSeq()
+                                                preferencesRepository.removeDeferredUris(chosen.map { it.uri })
+                                                SessionPreloader.invalidatePreparedRound()
+                                                photos = SessionStore.queue
+                                                currentIndex = 0
+                                                sleepingDeferredCount = 0
+                                                deselectedConfirmUris = emptySet()
+                                                SessionPreloader.prefetchAround(context, photos, 0)
+                                                isLoading = false
+                                            } else {
+                                                preferencesRepository.clearAllDeferredPhotos()
+                                                SessionPreloader.invalidatePreparedRound()
+                                                reloadTick++
+                                            }
+                                        }
+                                    },
+                                    onRestartCycle = {
+                                        scope.launch {
+                                            reviewRepository.startNewCycle()
+                                            preferencesRepository.clearAllDeferredPhotos()
                                             SessionPreloader.invalidatePreparedRound()
                                             reloadTick++
                                         }
@@ -1162,37 +1275,61 @@ fun FloatingWindowContent(
                                                 advanceToNextOrConfirm(position)
                                             }
                                             PhotoAction.MARK_MOVE -> {
-                                                showMovePicker = true
-                                                scope.launch {
-                                                    isAlbumsLoading = true
-                                                    try {
-                                                        val deviceAlbums = photoRepository.getAllAlbums()
-                                                        val createdPaths = preferencesRepository.createdAlbums.first()
-                                                        val queuedMovePaths = SessionStore.queue.mapNotNull { sel ->
-                                                            if (sel.action == PhotoAction.MARK_MOVE) sel.moveTarget?.relativePath else null
+                                                val cachedDeviceAlbums = PhotoRepository.peekCachedAllAlbums()
+                                                if (cachedDeviceAlbums != null) {
+                                                    val (sorted, effectiveRecents) = assembleMovePickerAlbums(
+                                                        deviceAlbums = cachedDeviceAlbums,
+                                                        activePhotoInfo = activePhoto.photoInfo,
+                                                        createdPaths = createdAlbumPaths,
+                                                        storedRecents = storedRecentMoveTargets
+                                                    )
+                                                    recentTargets = effectiveRecents
+                                                    availableAlbums = sorted
+                                                    isAlbumsLoading = false
+                                                    showMovePicker = true
+                                                    if (PhotoRepository.isAllAlbumsCacheStale()) {
+                                                        scope.launch {
+                                                            // 等待升起动画落稳后再静默刷新过期快照，绝不打断滑入帧率
+                                                            delay(260L)
+                                                            runCatching {
+                                                                val fresh = photoRepository.getAllAlbums(forceRefresh = true)
+                                                                if (showMovePicker) {
+                                                                    val (freshSorted, freshRecents) = assembleMovePickerAlbums(
+                                                                        deviceAlbums = fresh,
+                                                                        activePhotoInfo = activePhoto.photoInfo,
+                                                                        createdPaths = createdAlbumPaths,
+                                                                        storedRecents = storedRecentMoveTargets
+                                                                    )
+                                                                    recentTargets = freshRecents
+                                                                    availableAlbums = freshSorted
+                                                                }
+                                                            }
                                                         }
-                                                        val mergedCreatedPaths = (queuedMovePaths.asReversed() + createdPaths)
-                                                            .distinctBy { PhotoRepository.normalizeRelativePath(it).lowercase() }
-                                                        val all = PhotoRepository.mergeCreatedMoveAlbums(deviceAlbums, mergedCreatedPaths)
-                                                        val storedRecents = preferencesRepository.recentMoveTargets.first()
-                                                        val effectiveRecents = (queuedMovePaths.asReversed() + storedRecents)
-                                                            .distinctBy { PhotoRepository.normalizeRelativePath(it).lowercase() }
-                                                        val flagged = preferencesRepository.flaggedAlbums.first()
-                                                        val incFlagged = preferencesRepository.incrementalFlaggedAlbums.first()
-                                                        recentTargets = effectiveRecents
-                                                        flaggedAlbums = flagged
-                                                        incrementalFlaggedAlbums = incFlagged
-                                                        availableAlbums = PhotoRepository.sortAlbumsForMove(
-                                                            albums = all,
-                                                            currentBucketId = activePhoto.photoInfo.bucketId,
-                                                            currentAlbumName = activePhoto.photoInfo.albumName,
-                                                            recentRelativePaths = effectiveRecents
-                                                        )
-                                                    } catch (e: Exception) {
-                                                        android.util.Log.e("FloatingWindowContent", "读取目标相册列表失败", e)
-                                                        availableAlbums = emptyList()
-                                                    } finally {
-                                                        isAlbumsLoading = false
+                                                    }
+                                                } else {
+                                                    isAlbumsLoading = availableAlbums.isEmpty()
+                                                    showMovePicker = true
+                                                    scope.launch {
+                                                        try {
+                                                            val deviceAlbums = photoRepository.getAllAlbums()
+                                                            val createdPaths = preferencesRepository.createdAlbums.first()
+                                                            val storedRecents = preferencesRepository.recentMoveTargets.first()
+                                                            val (sorted, effectiveRecents) = assembleMovePickerAlbums(
+                                                                deviceAlbums = deviceAlbums,
+                                                                activePhotoInfo = activePhoto.photoInfo,
+                                                                createdPaths = createdPaths,
+                                                                storedRecents = storedRecents
+                                                            )
+                                                            recentTargets = effectiveRecents
+                                                            availableAlbums = sorted
+                                                        } catch (e: Exception) {
+                                                            android.util.Log.e("FloatingWindowContent", "读取目标相册列表失败", e)
+                                                            if (availableAlbums.isEmpty()) {
+                                                                availableAlbums = emptyList()
+                                                            }
+                                                        } finally {
+                                                            isAlbumsLoading = false
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1284,21 +1421,21 @@ fun FloatingWindowContent(
                     }
 
                     CompositionLocalProvider(LocalLiquidGlassBackdrop provides sheetBackdrop) {
-                    // 移动到目标相册浮层：柔和滑入淡入，实时毛玻璃折射当前照片
+                    // 移动到目标相册浮层：纯硬件位移从底至顶弹簧升起，共享单次预模糊图层（升起全程零二次模糊重录）
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showMovePicker && currentIndex < photos.size,
                         modifier = Modifier.fillMaxSize(),
                         enter = slideInVertically(
                             animationSpec = spring(
-                                dampingRatio = 0.88f,
-                                stiffness = Spring.StiffnessMediumLow
+                                dampingRatio = 0.90f,
+                                stiffness = Spring.StiffnessMedium
                             ),
-                            initialOffsetY = { it / 5 }
-                        ) + fadeIn(tween(200)),
+                            initialOffsetY = { it }
+                        ),
                         exit = slideOutVertically(
-                            animationSpec = tween(170, easing = FastOutSlowInEasing),
-                            targetOffsetY = { it / 5 }
-                        ) + fadeOut(tween(150))
+                            animationSpec = tween(185, easing = FastOutSlowInEasing),
+                            targetOffsetY = { it }
+                        )
                     ) {
                         MoveAlbumPickerOverlay(
                             albums = availableAlbums,
@@ -1466,7 +1603,7 @@ fun FloatingWindowContent(
                     }
                 }
             }
-        }
+                }
             }
         }
     }
@@ -1637,6 +1774,8 @@ internal fun MoveAlbumPickerOverlay(
             width = if (pickerGlassEnabled) 0.95.dp else 0.5.dp
         )
     ) {
+        // 面板本身已完成底层模糊，清空子树 backdrop 避免内部搜索框嵌套重复模糊采样
+        CompositionLocalProvider(LocalLiquidGlassBackdrop provides null) {
         // 与主整理卡片保持完全一致的顶部把手与标题行垂直偏移，右上角关闭叉号精确重合
         Column(
             modifier = Modifier
@@ -1838,7 +1977,9 @@ internal fun MoveAlbumPickerOverlay(
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .animateItem(),
+                                        .then(
+                                            if (searchQuery.isNotBlank()) Modifier.animateItem() else Modifier
+                                        ),
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (isRecent) {
                                         MaterialTheme.colorScheme.primaryContainer.copy(
@@ -1922,6 +2063,7 @@ internal fun MoveAlbumPickerOverlay(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -2032,6 +2174,100 @@ fun SessionCompleteContent(
                     ) {
                         Text(stringResource(R.string.float_restart_round), fontWeight = FontWeight.Medium)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeferredWaitingContent(
+    sleepingCount: Int,
+    headerDragModifier: Modifier = Modifier,
+    onDismiss: () -> Unit,
+    onPullDeferredNow: () -> Unit,
+    onRestartCycle: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(headerDragModifier),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_close))
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 24.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_defer_rewind),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = stringResource(R.string.float_deferred_waiting_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.float_deferred_waiting_body, sleepingCount),
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+                LiquidGlassButton(
+                    onClick = onPullDeferredNow,
+                    variant = LiquidGlassButtonVariant.PRIMARY,
+                    cornerRadius = 14.dp,
+                    modifier = Modifier
+                        .fillMaxWidth(0.80f)
+                        .height(46.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.float_deferred_pull_now, sleepingCount),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                LiquidGlassButton(
+                    onClick = onRestartCycle,
+                    variant = LiquidGlassButtonVariant.NEUTRAL,
+                    cornerRadius = 14.dp,
+                    modifier = Modifier
+                        .fillMaxWidth(0.80f)
+                        .height(46.dp)
+                ) {
+                    Text(stringResource(R.string.float_restart_round), fontWeight = FontWeight.Medium)
                 }
             }
         }

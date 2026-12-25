@@ -97,6 +97,10 @@ import kotlinx.coroutines.withContext
  * 相册选择从设置主页收进来的一级页面。
  */
 class AlbumPickerActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(com.changakira.daylit.util.LocaleHelper.wrapContext(newBase))
+    }
+
     companion object {
         private const val EXTRA_INCREMENTAL_MODE = "extra_incremental_mode"
 

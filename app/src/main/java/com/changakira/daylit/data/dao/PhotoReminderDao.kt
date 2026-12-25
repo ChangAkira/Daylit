@@ -42,4 +42,7 @@ interface PhotoReminderDao {
 
     @Query("DELETE FROM photo_reminders WHERE photoUri IN (:uris)")
     suspend fun deleteByUris(uris: List<String>)
+
+    @Query("UPDATE photo_reminders SET photoUri = :newUri, albumName = COALESCE(:newAlbumName, albumName) WHERE photoUri = :oldUri")
+    suspend fun migrateUri(oldUri: String, newUri: String, newAlbumName: String?)
 }

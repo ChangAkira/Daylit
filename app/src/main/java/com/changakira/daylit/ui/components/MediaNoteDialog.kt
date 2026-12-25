@@ -29,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -188,6 +189,7 @@ fun EmbeddedMediaNoteSheet(
         tonalElevation = if (glassEnabled) 0.dp else 2.dp,
         shadowElevation = 12.dp
     ) {
+        CompositionLocalProvider(LocalLiquidGlassBackdrop provides null) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -246,6 +248,7 @@ fun EmbeddedMediaNoteSheet(
                     Text(stringResource(R.string.note_save), fontWeight = FontWeight.SemiBold)
                 }
             }
+        }
         }
     }
 }

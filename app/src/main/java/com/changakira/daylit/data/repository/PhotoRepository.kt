@@ -27,7 +27,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import java.io.File
 import java.util.Locale
@@ -38,6 +41,9 @@ import java.io.FileOutputStream
 class PhotoRepository(private val context: Context) {
     private val database = AppDatabase.getDatabase(context)
     private val mediaNoteRepository = MediaNoteRepository(context)
+    private val preferencesRepository by lazy { PreferencesRepository(context.applicationContext) }
+    private val reviewRepository by lazy { ReviewRepository(context.applicationContext) }
+    private val photoReminderRepository by lazy { PhotoReminderRepository(context.applicationContext) }
     private val unknownAlbum: String get() = context.getString(R.string.album_unknown)
 
     private val projection = arrayOf(
@@ -81,6 +87,14 @@ class PhotoRepository(private val context: Context) {
         @Volatile
         private var cachedAlbumNamesAtMs: Long = 0L
 
+        @Volatile
+        private var cachedAllAlbumsSnapshot: List<AlbumInfo>? = null
+        @Volatile
+        private var cachedAllAlbumsMediaVersion: Long = -1L
+        @Volatile
+        private var cachedAllAlbumsAtMs: Long = 0L
+        private const val ALL_ALBUMS_CACHE_TTL_MS = 45_000L
+
         private val GENERIC_STORAGE_ROOTS = setOf(
             "0", "emulated", "storage", "sdcard", "external_primary"
         )
@@ -89,6 +103,23 @@ class PhotoRepository(private val context: Context) {
             cachedAlbumNamesSnapshot = null
             cachedAlbumNamesMediaVersion = -1L
             cachedAlbumNamesAtMs = 0L
+            cachedAllAlbumsSnapshot = null
+            cachedAllAlbumsMediaVersion = -1L
+            cachedAllAlbumsAtMs = 0L
+        }
+
+        /**
+         * 主线程零延迟读取已预热的设备相册列表快照（同 mediaVersion 下可直接用于首帧直出）。
+         */
+        fun peekCachedAllAlbums(): List<AlbumInfo>? {
+            val snap = cachedAllAlbumsSnapshot ?: return null
+            return if (cachedAllAlbumsMediaVersion == SessionPreloader.mediaVersion) snap else null
+        }
+
+        fun isAllAlbumsCacheStale(): Boolean {
+            val snap = cachedAllAlbumsSnapshot ?: return true
+            if (cachedAllAlbumsMediaVersion != SessionPreloader.mediaVersion) return true
+            return SystemClock.elapsedRealtime() - cachedAllAlbumsAtMs > ALL_ALBUMS_CACHE_TTL_MS && snap.isNotEmpty()
         }
 
         /**
@@ -162,6 +193,80 @@ class PhotoRepository(private val context: Context) {
             } else {
                 buildNewAlbumRelativePath(cleanNew)
             }
+        }
+
+        /**
+         * 检查相册重命名目标是否与其它已存在相册冲突（同相对路径或同名相册），
+         * 同时允许对同一相册仅修改英文字母大小写（如 `meme` -> `Meme`）。
+         */
+        fun hasRenameTargetConflict(
+            oldBucketId: Long,
+            oldAlbumName: String,
+            oldRelativePath: String,
+            newAlbumName: String,
+            targetRelativePath: String,
+            existingAlbums: List<AlbumInfo>,
+            createdRelativePaths: Collection<String> = emptyList()
+        ): Boolean {
+            val cleanNew = sanitizeAlbumName(newAlbumName) ?: return true
+            val normOld = normalizeRelativePath(oldRelativePath)
+            val normTarget = normalizeRelativePath(targetRelativePath)
+            if (normTarget.isBlank()) return true
+            // 仅修改当前相册自身的大小写（路径忽略大小写相同且相册名忽略大小写相同）时不视为重名冲突
+            if (normOld.isNotBlank() &&
+                normOld.equals(normTarget, ignoreCase = true) &&
+                oldAlbumName.equals(cleanNew, ignoreCase = true)
+            ) {
+                return false
+            }
+
+            val conflictInMediaStore = existingAlbums.any { album ->
+                val albumNormPath = normalizeRelativePath(album.relativePath)
+                val isSelf = (oldBucketId > 0L && album.bucketId > 0L && album.bucketId == oldBucketId) ||
+                    (normOld.isNotBlank() && albumNormPath.equals(normOld, ignoreCase = true)) ||
+                    (normOld.isBlank() && album.name.equals(oldAlbumName, ignoreCase = true))
+                if (isSelf) {
+                    false
+                } else {
+                    (albumNormPath.isNotBlank() && albumNormPath.equals(normTarget, ignoreCase = true)) ||
+                        album.name.equals(cleanNew, ignoreCase = true)
+                }
+            }
+            if (conflictInMediaStore) return true
+
+            return createdRelativePaths.any { rawCreated ->
+                val createdNorm = normalizeRelativePath(rawCreated)
+                if (createdNorm.isBlank()) return@any false
+                val isSelfCreated = (normOld.isNotBlank() && createdNorm.equals(normOld, ignoreCase = true)) ||
+                    createdNorm.trimEnd('/').substringAfterLast('/').equals(oldAlbumName, ignoreCase = true)
+                if (isSelfCreated) {
+                    false
+                } else {
+                    val createdLeaf = createdNorm.trimEnd('/').substringAfterLast('/')
+                    createdNorm.equals(normTarget, ignoreCase = true) ||
+                        createdLeaf.equals(cleanNew, ignoreCase = true)
+                }
+            }
+        }
+
+        /**
+         * 批量移动/重命名时按「最早添加 -> 最新添加」升序排列执行：
+         * - 常规 `MediaStore.update(RELATIVE_PATH)` 原地改路径时本身不改 `DATE_ADDED` 与 `_ID`；
+         * - 即使在旧系统或特殊 ROM 上退化到 `copy+delete`，按从旧到新顺序插入也能使新分配的 `DATE_ADDED` 与 `_ID`
+         *   严格保持原有的新旧相对顺序，彻底杜绝整本相册时间线倒序错乱。
+         */
+        fun sortPhotosForOrderPreservingMove(photos: List<PhotoInfo>): List<PhotoInfo> {
+            if (photos.size <= 1) return photos
+            return photos.sortedWith(
+                compareBy<PhotoInfo> { it.dateAdded }
+                    .thenBy { it.dateModified }
+                    .thenBy { extractNumericTailId(it.uri) }
+            )
+        }
+
+        private fun extractNumericTailId(uriString: String): Long {
+            val tail = uriString.substringAfterLast('/', "")
+            return tail.toLongOrNull() ?: Long.MAX_VALUE
         }
 
         /**
@@ -968,7 +1073,19 @@ class PhotoRepository(private val context: Context) {
         }
     }
 
-    suspend fun getAllAlbums(): List<AlbumInfo> = withContext(Dispatchers.IO) {
+    suspend fun getAllAlbums(forceRefresh: Boolean = false): List<AlbumInfo> = withContext(Dispatchers.IO) {
+        val currentMediaVersion = SessionPreloader.mediaVersion
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!forceRefresh) {
+            val cached = cachedAllAlbumsSnapshot
+            if (cached != null &&
+                cachedAllAlbumsMediaVersion == currentMediaVersion &&
+                nowElapsed - cachedAllAlbumsAtMs <= ALL_ALBUMS_CACHE_TTL_MS
+            ) {
+                return@withContext cached
+            }
+        }
+
         data class MutableAlbum(
             val bucketId: Long,
             val name: String,
@@ -978,6 +1095,7 @@ class PhotoRepository(private val context: Context) {
         )
 
         val albumsByKey = linkedMapOf<String, MutableAlbum>()
+        val fastByRawRelAndBucket = HashMap<String, MutableAlbum>(64)
         val cols = mutableListOf(
             MediaStore.Images.Media.BUCKET_ID,
             MediaStore.Images.Media.BUCKET_DISPLAY_NAME
@@ -991,6 +1109,7 @@ class PhotoRepository(private val context: Context) {
         val externalRoot = runCatching {
             Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
         }.getOrNull()
+        val externalPrefix = if (externalRoot != null) "$externalRoot/" else null
 
         for ((collectionUri, _) in activeMediaCollections()) {
             runCatching {
@@ -1001,55 +1120,75 @@ class PhotoRepository(private val context: Context) {
                     null,
                     null
                 )?.use { cursor ->
-            val bucketIdCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
-            val bucketNameCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
-            } else {
-                -1
-            }
-            @Suppress("DEPRECATION")
-            val dataCol = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
+                    val bucketIdCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
+                    val bucketNameCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                    val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                    } else {
+                        -1
+                    }
+                    @Suppress("DEPRECATION")
+                    val dataCol = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
 
-            while (cursor.moveToNext()) {
-                val bucketId = if (bucketIdCol >= 0) cursor.getLong(bucketIdCol) else -1L
-                val rawName = if (bucketNameCol >= 0) cursor.getString(bucketNameCol) else null
-                val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
-                val dirPath = dataPath?.let { runCatching { File(it).parent }.getOrNull() }
+                    while (cursor.moveToNext()) {
+                        val bucketId = if (bucketIdCol >= 0) cursor.getLong(bucketIdCol) else -1L
+                        val rawRelPath = if (relPathCol >= 0) cursor.getString(relPathCol) else null
+                        if (!rawRelPath.isNullOrBlank()) {
+                            val fastKey = "$bucketId|$rawRelPath"
+                            val hit = fastByRawRelAndBucket[fastKey]
+                            if (hit != null) {
+                                hit.count++
+                                continue
+                            }
+                        }
 
-                val rawRelPath = if (relPathCol >= 0) cursor.getString(relPathCol) else null
-                val relPath = when {
-                    !rawRelPath.isNullOrBlank() -> normalizeRelativePath(rawRelPath)
-                    dirPath != null && externalRoot != null && dirPath.startsWith("$externalRoot/") ->
-                        normalizeRelativePath(dirPath.removePrefix("$externalRoot/"))
-                    !rawName.isNullOrBlank() -> normalizeRelativePath("Pictures/$rawName")
-                    else -> continue
+                        val rawName = if (bucketNameCol >= 0) cursor.getString(bucketNameCol) else null
+                        val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                        val dirPath = dataPath
+                            ?.replace('\\', '/')
+                            ?.substringBeforeLast('/', missingDelimiterValue = "")
+                            ?.ifEmpty { null }
+
+                        val relPath = when {
+                            !rawRelPath.isNullOrBlank() -> normalizeRelativePath(rawRelPath)
+                            dirPath != null && externalPrefix != null && dirPath.startsWith(externalPrefix) ->
+                                normalizeRelativePath(dirPath.removePrefix(externalPrefix))
+                            !rawName.isNullOrBlank() -> normalizeRelativePath("Pictures/$rawName")
+                            else -> continue
+                        }
+                        val name = resolveEffectiveAlbumName(
+                            bucketDisplayName = rawName,
+                            relativePath = relPath,
+                            dataPath = dataPath,
+                            fallback = unknownAlbum
+                        )
+
+                        val key = if (relPath.isNotBlank()) {
+                            "p:${relPath.lowercase(Locale.ROOT)}"
+                        } else if (bucketId != 0L && bucketId != -1L) {
+                            "b:$bucketId"
+                        } else {
+                            "n:${name.lowercase(Locale.ROOT)}"
+                        }
+                        val entry = albumsByKey.getOrPut(key) {
+                            MutableAlbum(
+                                bucketId = bucketId,
+                                name = name,
+                                relativePath = relPath,
+                                directoryPath = dirPath,
+                                count = 0
+                            )
+                        }
+                        entry.count++
+                        if (!rawRelPath.isNullOrBlank()) {
+                            fastByRawRelAndBucket["$bucketId|$rawRelPath"] = entry
+                        }
+                    }
                 }
-                val name = resolveEffectiveAlbumName(
-                    bucketDisplayName = rawName,
-                    relativePath = relPath,
-                    dataPath = dataPath,
-                    fallback = unknownAlbum
-                )
-
-                val key = if (relPath.isNotBlank()) "p:${relPath.lowercase()}" else if (bucketId != 0L && bucketId != -1L) "b:$bucketId" else "n:${name.lowercase()}"
-                val entry = albumsByKey.getOrPut(key) {
-                    MutableAlbum(
-                        bucketId = bucketId,
-                        name = name,
-                        relativePath = relPath,
-                        directoryPath = dirPath,
-                        count = 0
-                    )
-                }
-                entry.count++
             }
         }
 
-            }
-        }
-
-        albumsByKey.values.map {
+        val result = albumsByKey.values.map {
             AlbumInfo(
                 bucketId = it.bucketId,
                 name = it.name,
@@ -1058,6 +1197,10 @@ class PhotoRepository(private val context: Context) {
                 photoCount = it.count
             )
         }
+        cachedAllAlbumsSnapshot = result
+        cachedAllAlbumsMediaVersion = currentMediaVersion
+        cachedAllAlbumsAtMs = SystemClock.elapsedRealtime()
+        result
     }
 
     data class GalleryAlbumSummary(
@@ -1406,6 +1549,41 @@ class PhotoRepository(private val context: Context) {
         }
     }
 
+    /**
+     * 检查目标相对路径在物理文件系统中是否已被另一个非空目录或同名文件占用，
+     * 防止重命名把照片静默并入已含非媒体文件或未索引文件的同名文件夹。
+     */
+    fun isTargetDirectoryOccupiedOnDisk(
+        oldRelativePath: String,
+        targetRelativePath: String
+    ): Boolean {
+        val normOld = normalizeRelativePath(oldRelativePath)
+        val normTarget = normalizeRelativePath(targetRelativePath)
+        if (normTarget.isBlank()) return true
+        if (normOld.isNotBlank() && normOld.equals(normTarget, ignoreCase = true)) {
+            return false
+        }
+        val externalRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+            ?: return false
+        val targetDir = File(externalRoot, normTarget.trimEnd('/'))
+        if (!targetDir.exists()) return false
+        if (targetDir.isFile) return true
+        val children = runCatching { targetDir.list() }.getOrNull()
+        return !children.isNullOrEmpty()
+    }
+
+    private suspend fun migrateAllStatesForMovedUri(
+        oldUri: String,
+        newUri: String,
+        newAlbumName: String
+    ) {
+        if (oldUri == newUri || !newUri.startsWith("content://")) return
+        runCatching { mediaNoteRepository.migrateUriOnMove(oldUri, newUri) }
+        runCatching { preferencesRepository.migratePhotoUri(oldUri, newUri) }
+        runCatching { reviewRepository.migrateUri(oldUri, newUri) }
+        runCatching { photoReminderRepository.migrateUriOnMove(oldUri, newUri, newAlbumName) }
+    }
+
     suspend fun movePhoto(uri: String, target: MoveTarget): MoveResult = withContext(Dispatchers.IO) {
         try {
             val photoUri = Uri.parse(uri)
@@ -1420,7 +1598,7 @@ class PhotoRepository(private val context: Context) {
                 movePhotoLegacy(photoUri, target, normalizedTargetRelPath)
             }
             if (result is MoveResult.Success && result.newUri != uri) {
-                runCatching { mediaNoteRepository.migrateUriOnMove(uri, result.newUri) }
+                migrateAllStatesForMovedUri(uri, result.newUri, target.albumName)
             }
             result
         } catch (e: Exception) {
@@ -1447,46 +1625,68 @@ class PhotoRepository(private val context: Context) {
         }
 
         val videoItem = isVideoUri(photoUri)
-        val effectiveRelPath = if (videoItem && !PermissionHelper.canDeleteWithoutConfirm(context)) {
+        // 优先尝试目标原相对路径（Android 10+ 允许视频存放在 Pictures/、DCIM/、Movies/、Download/，
+        // 避免重命名含视频的混合相册时视频被拆散到 Movies/ 同名目录）；仅当目标根目录不被视频表接受时才回退到 Movies/。
+        val candidateRelPaths = if (videoItem) {
+            val fallbackVideoPath = normalizeVideoRelativePath(normalizedTargetRelPath)
+            listOf(normalizedTargetRelPath, fallbackVideoPath).distinct()
+        } else {
+            listOf(normalizedTargetRelPath)
+        }
+
+        var primaryDisplayName = meta.displayName
+        for ((attemptIdx, candidatePath) in candidateRelPaths.withIndex()) {
+            val existingNames = queryDisplayNamesInRelativePath(candidatePath)
+            val finalDisplayName = deduplicateFileName(meta.displayName, existingNames)
+            if (attemptIdx == 0) {
+                primaryDisplayName = finalDisplayName
+            }
+            try {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, candidatePath)
+                    if (finalDisplayName != meta.displayName) {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, finalDisplayName)
+                    }
+                }
+                val updated = context.contentResolver.update(photoUri, values, null, null)
+                if (updated > 0) {
+                    Log.d(TAG, "照片移动成功 (MediaStore.update): $rawUri -> $candidatePath$finalDisplayName")
+                    return MoveResult.Success(rawUri)
+                }
+            } catch (e: RecoverableSecurityException) {
+                Log.w(TAG, "Android 10 需要单张修改授权: $rawUri")
+                return MoveResult.NeedsPermission(e.userAction.actionIntent.intentSender)
+            } catch (e: IllegalArgumentException) {
+                if (attemptIdx < candidateRelPaths.lastIndex) {
+                    Log.d(TAG, "目标目录 $candidatePath 不接受当前媒体类型，尝试兼容目录")
+                    continue
+                }
+                Log.w(TAG, "MediaStore.update 参数受限: ${e.message}")
+            } catch (e: SecurityException) {
+                Log.w(TAG, "MediaStore.update 权限不足: ${e.message}")
+                if (PermissionHelper.canDeleteWithoutConfirm(context)) {
+                    val direct = moveViaDirectFile(photoUri, rawUri, meta.dataPath, target, normalizedTargetRelPath, finalDisplayName)
+                    if (direct != null) return direct
+                }
+                return MoveResult.Failure("permission_denied")
+            } catch (e: Exception) {
+                Log.w(TAG, "MediaStore.update 失败，尝试回退方案: ${e.message}")
+            }
+        }
+
+        if (PermissionHelper.canDeleteWithoutConfirm(context)) {
+            val direct = moveViaDirectFile(photoUri, rawUri, meta.dataPath, target, normalizedTargetRelPath, primaryDisplayName)
+            if (direct != null) return direct
+        }
+
+        val fallbackRelPath = if (videoItem && !PermissionHelper.canDeleteWithoutConfirm(context)) {
             normalizeVideoRelativePath(normalizedTargetRelPath)
         } else {
             normalizedTargetRelPath
         }
-        val existingNames = queryDisplayNamesInRelativePath(effectiveRelPath)
-        val finalDisplayName = deduplicateFileName(meta.displayName, existingNames)
-
-        try {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, effectiveRelPath)
-                if (finalDisplayName != meta.displayName) {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, finalDisplayName)
-                }
-            }
-            val updated = context.contentResolver.update(photoUri, values, null, null)
-            if (updated > 0) {
-                Log.d(TAG, "照片移动成功 (MediaStore.update): $rawUri -> $normalizedTargetRelPath$finalDisplayName")
-                return MoveResult.Success(rawUri)
-            }
-        } catch (e: RecoverableSecurityException) {
-            Log.w(TAG, "Android 10 需要单张修改授权: $rawUri")
-            return MoveResult.NeedsPermission(e.userAction.actionIntent.intentSender)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "MediaStore.update 权限不足: ${e.message}")
-            if (PermissionHelper.canDeleteWithoutConfirm(context)) {
-                val direct = moveViaDirectFile(meta.dataPath, target, normalizedTargetRelPath, finalDisplayName)
-                if (direct != null) return direct
-            }
-            return MoveResult.Failure("permission_denied")
-        } catch (e: Exception) {
-            Log.w(TAG, "MediaStore.update 失败，尝试回退方案: ${e.message}")
-        }
-
-        if (PermissionHelper.canDeleteWithoutConfirm(context)) {
-            val direct = moveViaDirectFile(meta.dataPath, target, normalizedTargetRelPath, finalDisplayName)
-            if (direct != null) return direct
-        }
-
-        return moveViaCopyThenDeleteApi29Plus(photoUri, meta, effectiveRelPath, finalDisplayName)
+        val fallbackExisting = queryDisplayNamesInRelativePath(fallbackRelPath)
+        val fallbackDisplayName = deduplicateFileName(meta.displayName, fallbackExisting)
+        return moveViaCopyThenDeleteApi29Plus(photoUri, meta, fallbackRelPath, fallbackDisplayName)
     }
 
     private fun moveViaCopyThenDeleteApi29Plus(
@@ -1500,23 +1700,35 @@ class PhotoRepository(private val context: Context) {
         }
         val videoItem = isVideoUri(sourceUri)
         val targetCollection = collectionUriFor(sourceUri)
-        val safeRelPath = if (videoItem) normalizeVideoRelativePath(normalizedTargetRelPath) else normalizedTargetRelPath
-        val insertValues = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, finalDisplayName)
-            put(MediaStore.MediaColumns.MIME_TYPE, meta.mimeType ?: if (videoItem) "video/mp4" else "image/jpeg")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, safeRelPath)
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        val candidatePaths = if (videoItem) {
+            listOf(normalizedTargetRelPath, normalizeVideoRelativePath(normalizedTargetRelPath)).distinct()
+        } else {
+            listOf(normalizedTargetRelPath)
         }
-        val newUri = context.contentResolver.insert(
-            targetCollection,
-            insertValues
-        ) ?: return MoveResult.Failure("insert_target_failed")
+
+        var newUri: Uri? = null
+        for (safeRelPath in candidatePaths) {
+            val insertValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, finalDisplayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, meta.mimeType ?: if (videoItem) "video/mp4" else "image/jpeg")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, safeRelPath)
+                if (meta.dateTakenMs != null && meta.dateTakenMs > 0L) {
+                    put(MediaStore.MediaColumns.DATE_TAKEN, meta.dateTakenMs)
+                }
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            newUri = runCatching {
+                context.contentResolver.insert(targetCollection, insertValues)
+            }.getOrNull()
+            if (newUri != null) break
+        }
+        val targetUri = newUri ?: return MoveResult.Failure("insert_target_failed")
 
         try {
             val input = context.contentResolver.openInputStream(sourceUri)
                 ?: throw IllegalStateException("open_source_stream_failed")
             input.use { src ->
-                val output = context.contentResolver.openOutputStream(newUri)
+                val output = context.contentResolver.openOutputStream(targetUri)
                     ?: throw IllegalStateException("open_target_stream_failed")
                 output.use { dst ->
                     src.copyTo(dst)
@@ -1524,28 +1736,31 @@ class PhotoRepository(private val context: Context) {
             }
             val publishValues = ContentValues().apply {
                 put(MediaStore.Images.Media.IS_PENDING, 0)
+                if (meta.dateTakenMs != null && meta.dateTakenMs > 0L) {
+                    put(MediaStore.MediaColumns.DATE_TAKEN, meta.dateTakenMs)
+                }
             }
-            context.contentResolver.update(newUri, publishValues, null, null)
+            context.contentResolver.update(targetUri, publishValues, null, null)
 
             val deleted = try {
                 context.contentResolver.delete(sourceUri, null, null)
             } catch (e: RecoverableSecurityException) {
-                runCatching { context.contentResolver.delete(newUri, null, null) }
+                runCatching { context.contentResolver.delete(targetUri, null, null) }
                 return MoveResult.NeedsPermission(e.userAction.actionIntent.intentSender)
             } catch (e: SecurityException) {
-                runCatching { context.contentResolver.delete(newUri, null, null) }
+                runCatching { context.contentResolver.delete(targetUri, null, null) }
                 return MoveResult.Failure("permission_denied")
             }
 
             if (deleted > 0) {
-                Log.d(TAG, "照片移动成功 (copy+delete): $sourceUri -> $newUri")
-                return MoveResult.Success(newUri.toString())
+                Log.d(TAG, "照片移动成功 (copy+delete): $sourceUri -> $targetUri")
+                return MoveResult.Success(targetUri.toString())
             } else {
-                runCatching { context.contentResolver.delete(newUri, null, null) }
+                runCatching { context.contentResolver.delete(targetUri, null, null) }
                 return MoveResult.Failure("delete_source_failed")
             }
         } catch (e: Exception) {
-            runCatching { context.contentResolver.delete(newUri, null, null) }
+            runCatching { context.contentResolver.delete(targetUri, null, null) }
             Log.e(TAG, "copy+delete 移动失败", e)
             return MoveResult.Failure(e.message ?: "copy_failed")
         }
@@ -1562,11 +1777,13 @@ class PhotoRepository(private val context: Context) {
             ?: return MoveResult.Failure("invalid_target_dir")
         val existingNames = targetDir.list()?.toSet().orEmpty()
         val finalName = deduplicateFileName(meta.displayName, existingNames)
-        return moveViaDirectFile(meta.dataPath, target, normalizedTargetRelPath, finalName)
+        return moveViaDirectFile(photoUri, photoUri.toString(), meta.dataPath, target, normalizedTargetRelPath, finalName)
             ?: MoveResult.Failure("legacy_move_failed")
     }
 
     private fun moveViaDirectFile(
+        sourceUri: Uri,
+        rawSourceUri: String,
         sourcePath: String?,
         target: MoveTarget,
         normalizedTargetRelPath: String,
@@ -1583,8 +1800,9 @@ class PhotoRepository(private val context: Context) {
         val finalName = deduplicateFileName(preferredFileName.ifBlank { srcFile.name }, existing)
         val dstFile = File(targetDir, finalName)
         if (srcFile.absolutePath == dstFile.absolutePath) {
-            return MoveResult.Success(Uri.fromFile(dstFile).toString())
+            return MoveResult.Success(rawSourceUri)
         }
+        val originalLastModified = srcFile.lastModified()
 
         val moved = try {
             if (srcFile.renameTo(dstFile)) {
@@ -1610,14 +1828,51 @@ class PhotoRepository(private val context: Context) {
 
         if (!moved) return null
 
-        MediaScannerConnection.scanFile(
-            context,
-            arrayOf(srcFile.absolutePath, dstFile.absolutePath),
-            null,
-            null
-        )
-        Log.d(TAG, "照片移动成功 (DirectFile): ${srcFile.absolutePath} -> ${dstFile.absolutePath}")
-        return MoveResult.Success(Uri.fromFile(dstFile).toString())
+        if (originalLastModified > 0L) {
+            runCatching { dstFile.setLastModified(originalLastModified) }
+        }
+        // 清理已移走的旧 MediaStore 记录并同步等待新路径扫描拿到标准 content:// URI，避免返回失效的 file:// URI
+        runCatching { context.contentResolver.delete(sourceUri, null, null) }
+        val scannedUriRef = AtomicReference<Uri?>(null)
+        val latch = CountDownLatch(1)
+        runCatching {
+            MediaScannerConnection.scanFile(
+                context.applicationContext,
+                arrayOf(dstFile.absolutePath, srcFile.absolutePath),
+                null
+            ) { path, uri ->
+                if (path == dstFile.absolutePath) {
+                    scannedUriRef.set(uri)
+                    latch.countDown()
+                }
+            }
+            latch.await(1500L, TimeUnit.MILLISECONDS)
+        }
+        val resolvedUri = scannedUriRef.get()?.toString()
+            ?: queryContentUriByDataPath(collectionUriFor(sourceUri), dstFile.absolutePath)
+            ?: rawSourceUri
+        Log.d(TAG, "照片移动成功 (DirectFile): ${srcFile.absolutePath} -> ${dstFile.absolutePath}, uri=$resolvedUri")
+        return MoveResult.Success(resolvedUri)
+    }
+
+    private fun queryContentUriByDataPath(collectionUri: Uri, absolutePath: String): String? {
+        @Suppress("DEPRECATION")
+        val dataCol = MediaStore.MediaColumns.DATA
+        return runCatching {
+            context.contentResolver.query(
+                collectionUri,
+                arrayOf(MediaStore.MediaColumns._ID),
+                "$dataCol = ?",
+                arrayOf(absolutePath),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    ContentUris.withAppendedId(collectionUri, cursor.getLong(0)).toString()
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
     }
 
     private fun resolveTargetDirectory(target: MoveTarget, normalizedTargetRelPath: String): File? {
@@ -1632,16 +1887,20 @@ class PhotoRepository(private val context: Context) {
         val displayName: String,
         val mimeType: String?,
         val relativePath: String?,
-        val dataPath: String?
+        val dataPath: String?,
+        val dateTakenMs: Long?,
+        val dateModifiedSec: Long?
     )
 
     private fun querySourceMetadata(photoUri: Uri): SourceMeta? {
         val cols = mutableListOf(
             MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.MIME_TYPE
+            MediaStore.Images.Media.MIME_TYPE,
+            MediaStore.MediaColumns.DATE_MODIFIED
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             cols.add(MediaStore.Images.Media.RELATIVE_PATH)
+            cols.add(MediaStore.MediaColumns.DATE_TAKEN)
         }
         @Suppress("DEPRECATION")
         cols.add(MediaStore.Images.Media.DATA)
@@ -1650,8 +1909,14 @@ class PhotoRepository(private val context: Context) {
             if (!cursor.moveToFirst()) return@use null
             val nameIdx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
             val mimeIdx = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
+            val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
             val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+            } else {
+                -1
+            }
+            val takenIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
             } else {
                 -1
             }
@@ -1661,7 +1926,9 @@ class PhotoRepository(private val context: Context) {
                 displayName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else "",
                 mimeType = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null,
                 relativePath = if (relIdx >= 0) cursor.getString(relIdx) else null,
-                dataPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
+                dataPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null,
+                dateTakenMs = if (takenIdx >= 0 && !cursor.isNull(takenIdx)) cursor.getLong(takenIdx) else null,
+                dateModifiedSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else null
             )
         }
     }

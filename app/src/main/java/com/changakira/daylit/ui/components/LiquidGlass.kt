@@ -122,17 +122,125 @@ import kotlin.math.roundToInt
 val LocalLiquidGlassBackdrop = compositionLocalOf<LiquidGlassBackdrop?> { null }
 
 class LiquidGlassBackdrop internal constructor(
-    internal val graphicsLayer: GraphicsLayer
+    internal val graphicsLayer: GraphicsLayer,
+    sharedBlurMediumLayer: GraphicsLayer,
+    sharedBlurHeavyLayer: GraphicsLayer
 ) {
     internal var rootPosition: Offset = Offset.Zero
     internal var layerSize: IntSize by mutableStateOf(IntSize.Zero)
     internal var baseColor: Color = Color.Unspecified
+    internal var recordGeneration: Long = 0L
+
+    internal val mediumBlurSlot = SharedBlurSlot(sharedBlurMediumLayer)
+    internal val heavyBlurSlot = SharedBlurSlot(sharedBlurHeavyLayer)
+
+    internal fun obtainBlurredSlot(
+        drawScope: androidx.compose.ui.graphics.drawscope.DrawScope,
+        useHeavy: Boolean,
+        slotBlurPx: Float,
+        slotPadPx: Int,
+        baseFill: Color
+    ): SharedBlurSlot {
+        val slot = if (useHeavy) heavyBlurSlot else mediumBlurSlot
+        val srcW = layerSize.width
+        val srcH = layerSize.height
+        val targetW = srcW + slotPadPx * 2
+        val targetH = srcH + slotPadPx * 2
+        if (slot.recordedGen != recordGeneration ||
+            slot.recordedWidth != targetW ||
+            slot.recordedHeight != targetH ||
+            slot.recordedPadPx != slotPadPx ||
+            abs(slot.recordedBlurPx - slotBlurPx) > 0.5f ||
+            slot.recordedBaseFillValue != baseFill.value
+        ) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                abs(slot.recordedBlurPx - slotBlurPx) > 0.5f
+            ) {
+                slot.layer.renderEffect = BlurEffect(slotBlurPx, slotBlurPx, TileMode.Clamp)
+                slot.recordedBlurPx = slotBlurPx
+            }
+            slot.layer.record(
+                density = drawScope,
+                layoutDirection = drawScope.layoutDirection,
+                size = IntSize(targetW, targetH)
+            ) {
+                drawRect(color = baseFill)
+                translate(left = slotPadPx.toFloat(), top = slotPadPx.toFloat()) {
+                    drawLayer(graphicsLayer)
+                }
+            }
+            slot.recordedGen = recordGeneration
+            slot.recordedWidth = targetW
+            slot.recordedHeight = targetH
+            slot.recordedPadPx = slotPadPx
+            slot.recordedBaseFillValue = baseFill.value
+        }
+        return slot
+    }
+}
+
+internal class SharedBlurSlot(val layer: GraphicsLayer) {
+    var recordedGen: Long = -1L
+    var recordedWidth: Int = -1
+    var recordedHeight: Int = -1
+    var recordedPadPx: Int = 0
+    var recordedBlurPx: Float = -1f
+    var recordedBaseFillValue: ULong = Color.Unspecified.value
+}
+
+private class SampleLayerCache {
+    var lastGen: Long = -1L
+    var lastRelX: Int = Int.MIN_VALUE
+    var lastRelY: Int = Int.MIN_VALUE
+    var lastBufW: Int = -1
+    var lastBufH: Int = -1
+    var lastBaseFillValue: ULong = Color.Unspecified.value
+
+    fun needsRecord(
+        gen: Long,
+        relX: Int,
+        relY: Int,
+        bufW: Int,
+        bufH: Int,
+        baseFill: Color
+    ): Boolean {
+        return lastGen != gen ||
+            lastRelX != relX ||
+            lastRelY != relY ||
+            lastBufW != bufW ||
+            lastBufH != bufH ||
+            lastBaseFillValue != baseFill.value
+    }
+
+    fun markRecorded(
+        gen: Long,
+        relX: Int,
+        relY: Int,
+        bufW: Int,
+        bufH: Int,
+        baseFill: Color
+    ) {
+        lastGen = gen
+        lastRelX = relX
+        lastRelY = relY
+        lastBufW = bufW
+        lastBufH = bufH
+        lastBaseFillValue = baseFill.value
+    }
 }
 
 @Composable
 fun rememberLiquidGlassBackdrop(): LiquidGlassBackdrop {
-    val layer = rememberGraphicsLayer()
-    return remember(layer) { LiquidGlassBackdrop(layer) }
+    val sourceLayer = rememberGraphicsLayer()
+    val sharedBlurMediumLayer = rememberGraphicsLayer()
+    val sharedBlurHeavyLayer = rememberGraphicsLayer()
+    return remember(sourceLayer, sharedBlurMediumLayer, sharedBlurHeavyLayer) {
+        LiquidGlassBackdrop(
+            graphicsLayer = sourceLayer,
+            sharedBlurMediumLayer = sharedBlurMediumLayer,
+            sharedBlurHeavyLayer = sharedBlurHeavyLayer
+        )
+    }
 }
 
 private fun packIntOffset(x: Int, y: Int): Long =
@@ -149,7 +257,7 @@ fun Modifier.liquidGlassSource(
     enabled: Boolean = true,
     backgroundColor: Color = Color.Unspecified
 ): Modifier {
-    if (backdrop == null || !enabled) return this
+    if (backdrop == null) return this
     backdrop.baseColor = backgroundColor
     return this
         .onGloballyPositioned { coords ->
@@ -159,12 +267,17 @@ fun Modifier.liquidGlassSource(
             }
         }
         .drawWithContent {
+            if (!enabled) {
+                drawContent()
+                return@drawWithContent
+            }
             backdrop.graphicsLayer.record {
                 if (backgroundColor != Color.Unspecified) {
                     drawRect(color = backgroundColor)
                 }
                 this@drawWithContent.drawContent()
             }
+            backdrop.recordGeneration++
             drawLayer(backdrop.graphicsLayer)
         }
 }
@@ -198,6 +311,7 @@ fun Modifier.liquidGlassSurface(
 
     val density = LocalDensity.current
     val sampleLayer = rememberGraphicsLayer()
+    val sampleCache = remember { SampleLayerCache() }
     var selfPosPacked by remember { mutableLongStateOf(0L) }
     val cachedShader = remember(gaussianBlurOnly) {
         if (!gaussianBlurOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -208,10 +322,15 @@ fun Modifier.liquidGlassSurface(
     }
 
     val blurPx = with(density) { blurRadius.toPx() }.coerceAtLeast(1f)
+    val useHeavySlot = blurRadius > 17.dp
+    val slotBlurPx = with(density) { (if (useHeavySlot) 20.dp else 15.5.dp).toPx() }.coerceAtLeast(1f)
+    val slotPadPx = ceil(slotBlurPx * 1.75f).roundToInt().coerceIn(12, 84)
+    val sharedBlurMinAreaPx = with(density) { (110.dp.toPx() * 44.dp.toPx()).toLong() }.coerceAtLeast(1L)
     val cornerPx = with(density) { cornerRadius.toPx() }.coerceAtLeast(0f)
     val refractionPx = if (flatSheet || gaussianBlurOnly) 0f else with(density) { refraction.toPx() }.coerceAtLeast(0f)
     val dispersionPx = if (flatSheet || gaussianBlurOnly) 0f else with(density) { dispersion.toPx() }.coerceAtLeast(0f)
-    val padPx = ceil(blurPx * 1.75f + refractionPx).roundToInt().coerceIn(10, 84)
+    val fullPadPx = ceil(blurPx * 1.75f + refractionPx).roundToInt().coerceIn(10, 84)
+    val lensOnlyPadPx = ceil(refractionPx + dispersionPx + 2f).roundToInt().coerceIn(8, 44)
     val defaultBaseFill = if (isDark) Color(0xFF121316) else Color(0xFFFCFCFD)
 
     this
@@ -227,8 +346,16 @@ fun Modifier.liquidGlassSurface(
         .drawWithCache {
             val w = size.width.roundToInt()
             val h = size.height.roundToInt()
-            val bufW = w + padPx * 2
-            val bufH = h + padPx * 2
+            val useSharedBlur = flatSheet || (w.toLong() * h.toLong() >= sharedBlurMinAreaPx)
+            val useDirectSharedDraw = useSharedBlur && (
+                gaussianBlurOnly ||
+                    flatSheet ||
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    cachedShader == null
+                )
+            val activePadPx = if (useSharedBlur && !useDirectSharedDraw) lensOnlyPadPx else fullPadPx
+            val bufW = w + activePadPx * 2
+            val bufH = h + activePadPx * 2
             val outline = shape.createOutline(size, layoutDirection, this)
             val clipOutlinePath = Path().apply {
                 when (outline) {
@@ -238,33 +365,55 @@ fun Modifier.liquidGlassSurface(
                 }
             }
 
-            sampleLayer.renderEffect = when {
-                w <= 1 || h <= 1 -> null
-                !gaussianBlurOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && cachedShader != null -> {
-                    LiquidGlassShaderCache.bindOpticalEffect(
-                        shader = cachedShader,
-                        bufferWidth = bufW.toFloat(),
-                        bufferHeight = bufH.toFloat(),
-                        boxOffsetX = padPx.toFloat(),
-                        boxOffsetY = padPx.toFloat(),
-                        boxWidth = size.width,
-                        boxHeight = size.height,
-                        cornerRadiusPx = cornerPx,
-                        blurRadiusPx = blurPx,
-                        refractionPx = refractionPx,
-                        dispersionPx = dispersionPx,
-                        tint = tint,
-                        isDark = isDark,
-                        flatSheet = flatSheet
-                    ) ?: BlurEffect(blurPx, blurPx, TileMode.Clamp)
+            if (!useDirectSharedDraw) {
+                sampleLayer.renderEffect = when {
+                    w <= 1 || h <= 1 -> null
+                    useSharedBlur && !gaussianBlurOnly &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && cachedShader != null -> {
+                        LiquidGlassShaderCache.bindOpticalLensOnlyEffect(
+                            shader = cachedShader,
+                            bufferWidth = bufW.toFloat(),
+                            bufferHeight = bufH.toFloat(),
+                            boxOffsetX = activePadPx.toFloat(),
+                            boxOffsetY = activePadPx.toFloat(),
+                            boxWidth = size.width,
+                            boxHeight = size.height,
+                            cornerRadiusPx = cornerPx,
+                            refractionPx = refractionPx,
+                            dispersionPx = dispersionPx,
+                            tint = tint,
+                            isDark = isDark,
+                            flatSheet = flatSheet
+                        )
+                    }
+                    !gaussianBlurOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && cachedShader != null -> {
+                        LiquidGlassShaderCache.bindOpticalEffect(
+                            shader = cachedShader,
+                            bufferWidth = bufW.toFloat(),
+                            bufferHeight = bufH.toFloat(),
+                            boxOffsetX = activePadPx.toFloat(),
+                            boxOffsetY = activePadPx.toFloat(),
+                            boxWidth = size.width,
+                            boxHeight = size.height,
+                            cornerRadiusPx = cornerPx,
+                            blurRadiusPx = blurPx,
+                            refractionPx = refractionPx,
+                            dispersionPx = dispersionPx,
+                            tint = tint,
+                            isDark = isDark,
+                            flatSheet = flatSheet
+                        ) ?: BlurEffect(blurPx, blurPx, TileMode.Clamp)
+                    }
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                        BlurEffect(blurPx, blurPx, TileMode.Clamp)
+                    }
+                    else -> null
                 }
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-                    BlurEffect(blurPx, blurPx, TileMode.Clamp)
-                }
-                else -> null
+                // 参数或尺寸变更导致 RenderEffect 重绑时，使本地采样纹理缓存重新录制一次
+                sampleCache.lastGen = -1L
             }
 
-            val fallbackOverlayTint = if (gaussianBlurOnly || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            val fallbackOverlayTint = if (useDirectSharedDraw || gaussianBlurOnly || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 tint
             } else {
                 Color.Transparent
@@ -293,20 +442,81 @@ fun Modifier.liquidGlassSurface(
                 ) {
                     val relX = selfX - backdrop.rootPosition.x
                     val relY = selfY - backdrop.rootPosition.y
-                    sampleLayer.record(size = IntSize(bufW, bufH)) {
-                        drawRect(color = baseFill)
-                        translate(left = -relX + padPx, top = -relY + padPx) {
-                            drawLayer(backdrop.graphicsLayer)
+                    if (useDirectSharedDraw) {
+                        val slot = backdrop.obtainBlurredSlot(
+                            drawScope = this,
+                            useHeavy = useHeavySlot,
+                            slotBlurPx = slotBlurPx,
+                            slotPadPx = slotPadPx,
+                            baseFill = baseFill
+                        )
+                        clipPath(clipOutlinePath) {
+                            translate(
+                                left = -relX - slot.recordedPadPx,
+                                top = -relY - slot.recordedPadPx
+                            ) {
+                                drawLayer(slot.layer)
+                            }
+                            if (fallbackOverlayTint.alpha > 0.001f) {
+                                drawRect(color = fallbackOverlayTint)
+                                if (!flatSheet && !gaussianBlurOnly) {
+                                    drawRect(brush = topSheen)
+                                }
+                            }
                         }
-                    }
-                    clipPath(clipOutlinePath) {
-                        translate(left = -padPx.toFloat(), top = -padPx.toFloat()) {
-                            drawLayer(sampleLayer)
+                    } else if (useSharedBlur) {
+                        val slot = backdrop.obtainBlurredSlot(
+                            drawScope = this,
+                            useHeavy = useHeavySlot,
+                            slotBlurPx = slotBlurPx,
+                            slotPadPx = slotPadPx,
+                            baseFill = baseFill
+                        )
+                        val relXInt = relX.roundToInt()
+                        val relYInt = relY.roundToInt()
+                        val gen = backdrop.recordGeneration
+                        if (sampleCache.needsRecord(gen, relXInt, relYInt, bufW, bufH, baseFill)) {
+                            sampleLayer.record(size = IntSize(bufW, bufH)) {
+                                drawRect(color = baseFill)
+                                translate(
+                                    left = (-relXInt - slot.recordedPadPx + activePadPx).toFloat(),
+                                    top = (-relYInt - slot.recordedPadPx + activePadPx).toFloat()
+                                ) {
+                                    drawLayer(slot.layer)
+                                }
+                            }
+                            sampleCache.markRecorded(gen, relXInt, relYInt, bufW, bufH, baseFill)
                         }
-                        if (fallbackOverlayTint.alpha > 0.001f) {
-                            drawRect(color = fallbackOverlayTint)
-                            if (!flatSheet && !gaussianBlurOnly) {
-                                drawRect(brush = topSheen)
+                        clipPath(clipOutlinePath) {
+                            translate(left = -activePadPx.toFloat(), top = -activePadPx.toFloat()) {
+                                drawLayer(sampleLayer)
+                            }
+                        }
+                    } else {
+                        val relXInt = relX.roundToInt()
+                        val relYInt = relY.roundToInt()
+                        val gen = backdrop.recordGeneration
+                        if (sampleCache.needsRecord(gen, relXInt, relYInt, bufW, bufH, baseFill)) {
+                            sampleLayer.record(size = IntSize(bufW, bufH)) {
+                                drawRect(color = baseFill)
+                                translate(
+                                    left = (-relXInt + activePadPx).toFloat(),
+                                    top = (-relYInt + activePadPx).toFloat()
+                                ) {
+                                    drawLayer(backdrop.graphicsLayer)
+                                }
+                            }
+                            sampleCache.markRecorded(gen, relXInt, relYInt, bufW, bufH, baseFill)
+                        }
+                        clipPath(clipOutlinePath) {
+                            translate(left = -activePadPx.toFloat(), top = -activePadPx.toFloat()) {
+                                drawLayer(sampleLayer)
+                            }
+                            if (fallbackOverlayTint.alpha > 0.001f) {
+                                drawRect(color = fallbackOverlayTint)
+                                if (!flatSheet && !gaussianBlurOnly) {
+                                    drawRect(brush = topSheen)
+                                }
                             }
                         }
                     }
@@ -397,6 +607,65 @@ private object LiquidGlassShaderCache {
         RuntimeShader(OPTICAL_LENS_AGSL)
     }.getOrNull()
 
+    private fun applyUniforms(
+        shader: RuntimeShader,
+        bufferWidth: Float,
+        bufferHeight: Float,
+        boxOffsetX: Float,
+        boxOffsetY: Float,
+        boxWidth: Float,
+        boxHeight: Float,
+        cornerRadiusPx: Float,
+        refractionPx: Float,
+        dispersionPx: Float,
+        tint: Color,
+        isDark: Boolean,
+        flatSheet: Boolean
+    ) {
+        shader.setFloatUniform("bufferSize", bufferWidth, bufferHeight)
+        shader.setFloatUniform("boxOffset", boxOffsetX, boxOffsetY)
+        shader.setFloatUniform("boxSize", boxWidth, boxHeight)
+        shader.setFloatUniform("cornerRadius", cornerRadiusPx)
+        shader.setFloatUniform("refractionStrength", refractionPx)
+        shader.setFloatUniform("dispersionStrength", dispersionPx)
+        shader.setFloatUniform("tintColor", tint.red, tint.green, tint.blue, tint.alpha)
+        shader.setFloatUniform("isDark", if (isDark) 1f else 0f)
+        shader.setFloatUniform("isFlatSheet", if (flatSheet) 1f else 0f)
+    }
+
+    fun bindOpticalLensOnlyEffect(
+        shader: RuntimeShader,
+        bufferWidth: Float,
+        bufferHeight: Float,
+        boxOffsetX: Float,
+        boxOffsetY: Float,
+        boxWidth: Float,
+        boxHeight: Float,
+        cornerRadiusPx: Float,
+        refractionPx: Float,
+        dispersionPx: Float,
+        tint: Color,
+        isDark: Boolean,
+        flatSheet: Boolean
+    ): androidx.compose.ui.graphics.RenderEffect? = runCatching {
+        applyUniforms(
+            shader = shader,
+            bufferWidth = bufferWidth,
+            bufferHeight = bufferHeight,
+            boxOffsetX = boxOffsetX,
+            boxOffsetY = boxOffsetY,
+            boxWidth = boxWidth,
+            boxHeight = boxHeight,
+            cornerRadiusPx = cornerRadiusPx,
+            refractionPx = refractionPx,
+            dispersionPx = dispersionPx,
+            tint = tint,
+            isDark = isDark,
+            flatSheet = flatSheet
+        )
+        FrameworkRenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
+    }.getOrNull()
+
     fun bindOpticalEffect(
         shader: RuntimeShader,
         bufferWidth: Float,
@@ -413,15 +682,21 @@ private object LiquidGlassShaderCache {
         isDark: Boolean,
         flatSheet: Boolean
     ): androidx.compose.ui.graphics.RenderEffect? = runCatching {
-        shader.setFloatUniform("bufferSize", bufferWidth, bufferHeight)
-        shader.setFloatUniform("boxOffset", boxOffsetX, boxOffsetY)
-        shader.setFloatUniform("boxSize", boxWidth, boxHeight)
-        shader.setFloatUniform("cornerRadius", cornerRadiusPx)
-        shader.setFloatUniform("refractionStrength", refractionPx)
-        shader.setFloatUniform("dispersionStrength", dispersionPx)
-        shader.setFloatUniform("tintColor", tint.red, tint.green, tint.blue, tint.alpha)
-        shader.setFloatUniform("isDark", if (isDark) 1f else 0f)
-        shader.setFloatUniform("isFlatSheet", if (flatSheet) 1f else 0f)
+        applyUniforms(
+            shader = shader,
+            bufferWidth = bufferWidth,
+            bufferHeight = bufferHeight,
+            boxOffsetX = boxOffsetX,
+            boxOffsetY = boxOffsetY,
+            boxWidth = boxWidth,
+            boxHeight = boxHeight,
+            cornerRadiusPx = cornerRadiusPx,
+            refractionPx = refractionPx,
+            dispersionPx = dispersionPx,
+            tint = tint,
+            isDark = isDark,
+            flatSheet = flatSheet
+        )
 
         val blur = FrameworkRenderEffect.createBlurEffect(
             blurRadiusPx,

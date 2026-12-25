@@ -16,6 +16,7 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.changakira.daylit.MainActivity
+import com.changakira.daylit.ui.floating.FloatingWindowController
 import com.changakira.daylit.ui.trigger.TriggerSessionActivity
 import com.changakira.daylit.R
 import com.changakira.daylit.data.repository.PreferencesRepository
@@ -31,6 +32,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 亮屏/解锁触发状态机：
@@ -207,12 +209,13 @@ class BackgroundService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val locCtx = com.changakira.daylit.util.LocaleHelper.wrapContext(this)
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                getString(R.string.ch_bg),
+                locCtx.getString(R.string.ch_bg),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = getString(R.string.ch_bg_desc)
+                description = locCtx.getString(R.string.ch_bg_desc)
                 setShowBadge(false)
             }
             val notificationManager = getSystemService(NotificationManager::class.java)
@@ -254,17 +257,18 @@ class BackgroundService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val locCtx = com.changakira.daylit.util.LocaleHelper.wrapContext(this)
         val tempDndActive = cachedTempDndEnabled
-        val bodyText = getString(
+        val bodyText = locCtx.getString(
             if (tempDndActive) R.string.notif_background_body_temp_dnd
             else R.string.notif_background_body
         )
-        val tempDndActionText = getString(
+        val tempDndActionText = locCtx.getString(
             if (tempDndActive) R.string.temp_dnd_notif_action_off
             else R.string.temp_dnd_label
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.app_name))
+            .setContentTitle(locCtx.getString(R.string.app_name))
             .setContentText(bodyText)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setColor(com.changakira.daylit.util.NotificationHelper.NOTIFICATION_ACCENT_COLOR)
@@ -278,7 +282,7 @@ class BackgroundService : Service() {
             )
             .addAction(
                 R.drawable.ic_tile_daylit,
-                getString(R.string.quick_sort_label),
+                locCtx.getString(R.string.quick_sort_label),
                 quickSortPendingIntent
             )
             .addAction(
@@ -339,8 +343,15 @@ class BackgroundService : Service() {
         )
     }
 
+    private fun cancelPendingWakeCallbacks() {
+        pendingShowJob?.cancel()
+        pendingShowJob = null
+        unlockWatchJob?.cancel()
+        unlockWatchJob = null
+    }
+
     /**
-     * 亮屏但仍停留在锁屏界面期间启动轻量解锁监听（300ms 间隔，息屏/解锁/弹窗关闭立即取消），
+     * 亮屏但仍停留在锁屏界面期间启动轻量解锁监听（250ms 间隔，息屏/解锁/弹窗关闭立即取消），
      * 兜底覆盖用户亮屏停留一段时间后再解锁、部分定制 ROM 延迟或漏发 ACTION_USER_PRESENT 的场景。
      */
     private fun startUnlockWatcher() {
@@ -356,7 +367,7 @@ class BackgroundService : Service() {
                         }
                         break
                     }
-                    delay(300L)
+                    delay(250L)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -366,7 +377,7 @@ class BackgroundService : Service() {
         }
     }
 
-    // ---- 亮屏 / 解锁提醒整理照片（每个亮屏周期只触发一次，解锁瞬间零延迟拉起）----
+    // ---- 亮屏 / 解锁提醒整理照片（每个亮屏周期只触发一次，待系统锁屏动画落稳后丝滑弹出）----
 
     private fun registerScreenReceiver() {
         screenReceiver?.let {
@@ -381,13 +392,13 @@ class BackgroundService : Service() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_SCREEN_OFF -> {
-                        pendingShowJob?.cancel()
-                        pendingShowJob = null
-                        unlockWatchJob?.cancel()
-                        unlockWatchJob = null
+                        cancelPendingWakeCallbacks()
                         wakeCoordinator.onScreenOff()
-                        runCatching {
-                            stopService(Intent(this@BackgroundService, FloatingWindowService::class.java))
+                        FloatingWindowController.dismiss(notifyUserDismiss = false)
+                        if (FloatingWindowService.isRunning) {
+                            runCatching {
+                                stopService(Intent(this@BackgroundService, FloatingWindowService::class.java))
+                            }
                         }
                         // 息屏阶段提前预热下一次亮屏队列与首张照片内存缓存
                         SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
@@ -395,20 +406,16 @@ class BackgroundService : Service() {
                     Intent.ACTION_USER_PRESENT -> {
                         val keyguardLocked = isKeyguardLockedNow()
                         if (!wakeCoordinator.shouldSchedule(intent.action, keyguardLocked)) return
-                        unlockWatchJob?.cancel()
-                        unlockWatchJob = null
-                        pendingShowJob?.cancel()
-                        pendingShowJob = null
+                        cancelPendingWakeCallbacks()
                         if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return
                         if (isScreenInteractiveNow() && !keyguardLocked) {
                             if (wakeCoordinator.isTriggered) return
-                            // 解锁广播到达且锁屏已解除，直接零延迟弹出
                             wakeCoordinator.markTriggered()
                             startFloatingWindow()
                             return
                         }
-                        // 部分机型派发 ACTION_USER_PRESENT 时 Keyguard 退场动画尚未结束，
-                        // isKeyguardLocked 会短暂保持 true：短间隔等待落稳后立即弹出，不再丢弃。
+                        // 部分机型（如荣耀 MagicOS）派发 ACTION_USER_PRESENT 时系统锁屏退场与桌面飞入动画尚未结束，
+                        // isKeyguardLocked 会短暂保持 true：等待锁屏退场动画落稳后再挂载跨窗模糊悬浮窗，避免争抢 GPU 导致入场掉帧。
                         pendingShowJob = serviceScope.launch {
                             try {
                                 repeat(24) {
@@ -432,7 +439,7 @@ class BackgroundService : Service() {
                     Intent.ACTION_SCREEN_ON -> {
                         val keyguardLocked = isKeyguardLockedNow()
                         if (!wakeCoordinator.shouldSchedule(intent.action, keyguardLocked)) {
-                            // 处于锁屏态时提前预热缓存，并开启解锁兜底监听，避免停留锁屏一段时间后解锁漏弹
+                            // 处于锁屏态时提前预热缓存，并开启解锁兜底监听
                             SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
                             if (keyguardLocked && !wakeCoordinator.isTriggered) {
                                 startUnlockWatcher()
@@ -440,10 +447,10 @@ class BackgroundService : Service() {
                             return
                         }
                         if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return
-                        pendingShowJob?.cancel()
+                        cancelPendingWakeCallbacks()
                         pendingShowJob = serviceScope.launch {
                             try {
-                                // 无锁屏亮屏给 40ms 帧同步缓冲，避免屏幕首帧尚未点亮
+                                // 无锁屏亮屏给 40ms 帧同步缓冲，待点亮首帧稳定后再挂载模糊悬浮窗
                                 delay(40L)
                                 if (!isScreenInteractiveNow() || wakeCoordinator.isTriggered) {
                                     return@launch
@@ -518,32 +525,39 @@ class BackgroundService : Service() {
     }
 
     private fun onOverlayDismissed() {
-        pendingShowJob?.cancel()
-        pendingShowJob = null
-        unlockWatchJob?.cancel()
-        unlockWatchJob = null
+        cancelPendingWakeCallbacks()
         wakeCoordinator.onOverlayDismissed()
     }
 
     private fun startFloatingWindow() {
-        if (cachedSortingMode == SortingMode.INCREMENTAL_ONLY) {
-            serviceScope.launch(Dispatchers.IO) {
-                val hasWork = runCatching {
-                    SessionPreloader.hasAutoWakeWork(this@BackgroundService)
-                }.getOrDefault(false)
-                if (!hasWork) return@launch
+        when (SessionPreloader.peekAutoWakeDecision(this)) {
+            SessionPreloader.AutoWakeDecision.SHOW_NOW -> {
                 try {
-                    startService(Intent(this@BackgroundService, FloatingWindowService::class.java))
+                    FloatingWindowController.show(applicationContext)
                 } catch (e: Exception) {
-                    android.util.Log.e("BackgroundService", "拉起整理界面失败", e)
+                    android.util.Log.e("BackgroundService", "直接挂载整理界面失败", e)
+                }
+                return
+            }
+            SessionPreloader.AutoWakeDecision.SKIP_QUIETLY -> return
+            null -> {
+                serviceScope.launch(Dispatchers.IO) {
+                    val decision = runCatching {
+                        SessionPreloader.resolveAutoWakeDecision(this@BackgroundService)
+                    }.getOrDefault(SessionPreloader.AutoWakeDecision.SKIP_QUIETLY)
+                    if (decision != SessionPreloader.AutoWakeDecision.SHOW_NOW) return@launch
+                    withContext(Dispatchers.Main) {
+                        if (!isScreenInteractiveNow() || !cachedServiceEnabled || inDoNotDisturbNowCached()) {
+                            return@withContext
+                        }
+                        try {
+                            FloatingWindowController.show(applicationContext)
+                        } catch (e: Exception) {
+                            android.util.Log.e("BackgroundService", "拉起整理界面失败", e)
+                        }
+                    }
                 }
             }
-            return
-        }
-        try {
-            startService(Intent(this, FloatingWindowService::class.java))
-        } catch (e: Exception) {
-            android.util.Log.e("BackgroundService", "拉起整理界面失败", e)
         }
     }
 
@@ -552,8 +566,7 @@ class BackgroundService : Service() {
         if (activeInstance === this) {
             activeInstance = null
         }
-        pendingShowJob?.cancel()
-        unlockWatchJob?.cancel()
+        cancelPendingWakeCallbacks()
         mediaSyncJob?.cancel()
         prefPrepareJob?.cancel()
         serviceScope.cancel()
@@ -589,6 +602,13 @@ class BackgroundService : Service() {
 
         fun notifyTempDndChanged(enabled: Boolean) {
             activeInstance?.onTempDndChanged(enabled)
+        }
+
+        fun notifyLocaleChanged() {
+            activeInstance?.run {
+                createNotificationChannel()
+                refreshOngoingNotification()
+            }
         }
     }
 }

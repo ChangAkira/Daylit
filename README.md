@@ -4,11 +4,12 @@
   <p>利用碎片化时间，让相册里几张吃灰的照片<b>见光</b>一次，决定保留、移动或删除。<br/>
   <p>
     <img alt="platform" src="https://img.shields.io/badge/Android-7.0%2B-green"/>
-    <img alt="release" src="https://img.shields.io/badge/release-v3.6-blue"/>
+    <img alt="release" src="https://img.shields.io/badge/release-v3.6.2-blue"/>
     <img alt="lang" src="https://img.shields.io/badge/Kotlin-2.0.21-orange"/>
     <img alt="offline" src="https://img.shields.io/badge/联网-不需要-informational"/>
     <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/License-MIT-brightgreen"/></a>
   </p>
+  <p><b>简体中文</b> · <a href="README_EN.md">English</a></p>
 </div>
 
 ---
@@ -24,7 +25,7 @@
 - [四、安装与意见反馈](#四安装与意见反馈)
 - [五、权限说明](#五权限说明)
 - [六、从源码构建](#六从源码构建)
-- [七、技术栈](#七技术栈)
+- [七、技术栈与实现亮点](#七技术栈与实现亮点)
 - [八、License](#八license)
 
 ## 一、界面预览
@@ -73,7 +74,7 @@
 - **多标签与按标签分类**：支持展示全部已打标签、点击多标签组合筛选，并可在相册页右上角排序中选择「按标签……」，将照片按标签归类为虚拟相册浏览。
 - **图片待办提醒**：在整理弹窗与内置相册查看大图页右侧按钮列长按铃铛呼出左半圆轮盘（10 分钟后 / 1 小时后 / 自定义时间），可附加可选注释（也可留空）；到点时弹出原有风格提醒卡片并发送系统通知，附带一次轻微震动，支持稍后提醒或长按预览图定位原图。
 ### 3. 其他
-- **个性化**：内置八套主题颜色和多种删除时动画（**见光成尘**（默认）、**褪色沉降**、**折收吸入**、**无**），支持随系统壁纸取色、液态玻璃（关闭液态玻璃时自动降级为柔和的高斯模糊毛玻璃效果）和自定义应用背景。
+- **个性化与多语言**：内置八套主题颜色和多种删除时动画（**见光成尘**（默认）、**褪色沉降**、**折收吸入**、**无**），支持随系统壁纸取色、液态玻璃（关闭液态玻璃时自动降级为柔和的高斯模糊毛玻璃效果）、自定义应用背景以及**中 / 英文界面切换**。
 
 - **完全离线**：无 `INTERNET` 权限，不上传照片、不保存副本，所有数据均留在本机。
 
@@ -97,9 +98,12 @@
 
 ## 四、安装与意见反馈
 
-前往 [Releases](../../releases) 下载最新签名 APK 安装即可。
+可通过以下任一渠道下载最新签名 APK 安装：
+- **GitHub Releases**：[前往下载](https://github.com/ChangAkira/Daylit/releases)
+- **Gitee Releases**：[前往下载](https://gitee.com/changakira1/Daylit/releases)
+- **蓝奏云**：[https://wwbql.lanzoul.com/b01jtpuwve](https://wwbql.lanzoul.com/b01jtpuwve)（密码：`c9ot`）
 
-意见反馈可填issue或进应用交流qq群 ：1128458383。
+意见反馈可提交 Issue 或加入应用交流 QQ 群：`1128458383`。
 
 ## 五、权限说明
 
@@ -126,9 +130,15 @@
 ./gradlew assembleRelease
 ```
 
-## 七、技术栈
+## 七、技术栈与实现亮点
 
-Kotlin 2.0.21 · Jetpack Compose (Material 3) · Room · DataStore Preferences · Coil
+**核心技术栈**：Kotlin 2.0.21 · Jetpack Compose (Material 3) · Room · DataStore Preferences · Coil · AGSL (`RuntimeShader` / `RenderEffect`)
+
+- **亮屏零等待预热管线（`SessionPreloader`）**：后台与息屏阶段结合双 `ContentObserver` 媒体版本号提前完成相册对账、下一轮抽图规划，并按浮窗真实视口宽度向 Coil 内存缓存预解码相邻图片/视频首帧；亮屏解锁瞬间主线程零 I/O 直接挂载悬浮窗。
+- **实时光学液态玻璃与共享模糊缓存**：Android 13+ 采用自定义 AGSL 着色器实现解析式圆角 SDF 凸透镜边缘折射、微色散与双高光菲涅尔细边，关闭或低版本时平滑降级为 `RenderEffect` 高斯模糊；底层引入按录制代数追踪的硬件预模糊缓存槽（`SharedBlurSlot`）与坐标脏检查，消除列表滚动与面板滑入动画期间的逐帧重复模糊开销。
+- **分区存储保序迁移与标签指纹自愈**：遵循 Android Scoped Storage，优先通过 `MediaStore` `RELATIVE_PATH` 原地更新路径，在旧机型或跨路径兜底回退时按原始时间戳保序迁移并支持失败回滚，同时原子同步标签、喜欢、上锁、延迟与待办提醒等全部 URI 绑定状态；标签数据纯本地存储于 Room 并附带轻量文件指纹，外部移动或改名后可自动对账自愈，绝不篡改原图 EXIF。
+- **两阶段本地查重引擎**：「完全相同」模式先通过文件大小哈希桶 O(N) 过滤孤立项，仅对同大小候选流式计算 `SHA-256`，大幅减少磁盘读取；「相似图片」模式缩放采样计算 64 位差值感知哈希（`dHash`）并按汉明距离聚类。
+- **主动磁贴与单服务轻量常驻**：控制中心磁贴采用 `ACTIVE_TILE` 标准主动模式，规避部分定制系统下拉面板反复被动绑定引发的 5 秒重连超时；全应用仅保留单一 `specialUse` 前台服务统一托管亮屏监听与媒体增量追踪。
 
 ## 八、License
 

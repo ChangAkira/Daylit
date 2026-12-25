@@ -79,6 +79,10 @@ import com.changakira.daylit.ui.theme.ThemeState
 import kotlinx.coroutines.launch
 
 class ThemePickerActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(com.changakira.daylit.util.LocaleHelper.wrapContext(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

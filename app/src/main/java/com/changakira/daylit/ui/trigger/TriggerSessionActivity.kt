@@ -12,7 +12,7 @@ import com.changakira.daylit.MainActivity
 import com.changakira.daylit.R
 import com.changakira.daylit.data.repository.PhotoReminderRepository
 import com.changakira.daylit.data.repository.PhotoRepository
-import com.changakira.daylit.service.FloatingWindowService
+import com.changakira.daylit.ui.floating.FloatingWindowController
 import com.changakira.daylit.util.DndController
 import com.changakira.daylit.util.PermissionHelper
 import com.changakira.daylit.util.PhotoLocator
@@ -31,6 +31,9 @@ import kotlinx.coroutines.withContext
  * ⑤ 图片待办提醒通知点击入口 (`ACTION_SHOW_REMINDER`)。
  */
 class TriggerSessionActivity : Activity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(com.changakira.daylit.util.LocaleHelper.wrapContext(newBase))
+    }
 
     companion object {
         private const val TAG = "TriggerSessionActivity"
@@ -109,9 +112,7 @@ class TriggerSessionActivity : Activity() {
             if (reminderId > 0L) {
                 if (PermissionHelper.hasOverlayPermission(this)) {
                     runCatching {
-                        applicationContext.startService(
-                            FloatingWindowService.createReminderIntent(applicationContext, reminderId)
-                        )
+                        FloatingWindowController.showReminder(applicationContext, reminderId)
                     }
                     finishGracefully()
                 } else {
@@ -176,8 +177,8 @@ class TriggerSessionActivity : Activity() {
             return
         }
         runCatching {
-            applicationContext.startService(Intent(applicationContext, FloatingWindowService::class.java))
-            Log.i(TAG, "FloatingWindowService requested t=${SystemClock.elapsedRealtime()}ms")
+            FloatingWindowController.show(applicationContext)
+            Log.i(TAG, "FloatingWindow shown directly t=${SystemClock.elapsedRealtime()}ms")
         }.onFailure { e ->
             Log.e(TAG, "主动唤起整理弹窗失败", e)
             Toast.makeText(this, getString(R.string.trigger_need_perms), Toast.LENGTH_SHORT).show()

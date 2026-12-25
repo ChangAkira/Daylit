@@ -31,6 +31,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.changakira.daylit.data.model.PendingMove
 import com.changakira.daylit.service.BackgroundService
+import com.changakira.daylit.service.FloatingWindowService
 import com.changakira.daylit.ui.theme.ThemeState
 import com.changakira.daylit.ui.confirm.ConfirmDeleteActivity
 import com.changakira.daylit.util.PermissionHelper
@@ -71,11 +72,13 @@ class FloatingWindowManager(private val context: Context) {
                 return
             }
 
-            val appContext = if (context is Service) {
-                context.applicationContext
-            } else {
-                context
-            }
+            val appContext = com.changakira.daylit.util.LocaleHelper.wrapContext(
+                if (context is Service) {
+                    context.applicationContext
+                } else {
+                    context
+                }
+            )
 
             val owner = object : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
                 private val lifecycleRegistry = LifecycleRegistry(this)
@@ -244,6 +247,9 @@ class FloatingWindowManager(private val context: Context) {
         }
         if (notifyUserDismiss && hadView) {
             (context as? Service)?.stopSelf()
+            if (FloatingWindowService.isRunning) {
+                runCatching { context.stopService(Intent(context, FloatingWindowService::class.java)) }
+            }
         }
     }
 
@@ -325,5 +331,31 @@ class FloatingWindowManager(private val context: Context) {
             val callback = token as? OnBackInvokedCallback ?: return
             view.findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(callback)
         }
+    }
+}
+
+/**
+ * 进程内直连悬浮窗控制器：
+ * 允许常驻前台服务 [BackgroundService] 与快捷入口 [com.changakira.daylit.ui.trigger.TriggerSessionActivity]
+ * 在主线程直接挂载整理弹窗，省去跨 Service 启动的 AMS Binder IPC 与消息队列排队耗时。
+ */
+object FloatingWindowController {
+    private var manager: FloatingWindowManager? = null
+
+    private fun ensureManager(context: Context): FloatingWindowManager {
+        val appCtx = context.applicationContext
+        return manager ?: FloatingWindowManager(appCtx).also { manager = it }
+    }
+
+    fun show(context: Context) {
+        ensureManager(context).show()
+    }
+
+    fun showReminder(context: Context, reminderId: Long) {
+        ensureManager(context).showReminder(reminderId)
+    }
+
+    fun dismiss(notifyUserDismiss: Boolean = false) {
+        manager?.dismiss(notifyUserDismiss = notifyUserDismiss)
     }
 }

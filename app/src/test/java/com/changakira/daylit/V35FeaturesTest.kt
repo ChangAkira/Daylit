@@ -426,4 +426,150 @@ class V35FeaturesTest {
         assertEquals(0, sortedForNextPhoto[0].photoCount)
         assertEquals("Screenshots", sortedForNextPhoto[1].name)
     }
+
+    @Test
+    fun albumRename_blocksDuplicateTargetsAndPreservesChronologicalOrder() {
+        val existingAlbums = listOf(
+            AlbumInfo(bucketId = 10L, name = "meme", relativePath = "Pictures/meme/", directoryPath = null, photoCount = 15),
+            AlbumInfo(bucketId = 20L, name = "旅行", relativePath = "Pictures/旅行/", directoryPath = null, photoCount = 30),
+            AlbumInfo(bucketId = 30L, name = "Camera", relativePath = "DCIM/Camera/", directoryPath = null, photoCount = 200)
+        )
+        val createdEmpty = listOf("Pictures/待整理草稿/")
+
+        // 1. 同父目录下已存在的相册名 -> 必须拦截，禁止静默合并
+        assertTrue(
+            PhotoRepository.hasRenameTargetConflict(
+                oldBucketId = 10L,
+                oldAlbumName = "meme",
+                oldRelativePath = "Pictures/meme/",
+                newAlbumName = "旅行",
+                targetRelativePath = "Pictures/旅行/",
+                existingAlbums = existingAlbums,
+                createdRelativePaths = createdEmpty
+            )
+        )
+
+        // 2. 与新建的空相册重名 -> 必须拦截
+        assertTrue(
+            PhotoRepository.hasRenameTargetConflict(
+                oldBucketId = 10L,
+                oldAlbumName = "meme",
+                oldRelativePath = "Pictures/meme/",
+                newAlbumName = "待整理草稿",
+                targetRelativePath = "Pictures/待整理草稿/",
+                existingAlbums = existingAlbums,
+                createdRelativePaths = createdEmpty
+            )
+        )
+
+        // 3. 同一相册仅修改英文字母大小写（meme -> Meme）-> 允许，不误判重名
+        assertFalse(
+            PhotoRepository.hasRenameTargetConflict(
+                oldBucketId = 10L,
+                oldAlbumName = "meme",
+                oldRelativePath = "Pictures/meme/",
+                newAlbumName = "Meme",
+                targetRelativePath = "Pictures/Meme/",
+                existingAlbums = existingAlbums,
+                createdRelativePaths = createdEmpty
+            )
+        )
+
+        // 4. 全新不冲突名称 -> 允许
+        assertFalse(
+            PhotoRepository.hasRenameTargetConflict(
+                oldBucketId = 10L,
+                oldAlbumName = "meme",
+                oldRelativePath = "Pictures/meme/",
+                newAlbumName = "表情包精选",
+                targetRelativePath = "Pictures/表情包精选/",
+                existingAlbums = existingAlbums,
+                createdRelativePaths = createdEmpty
+            )
+        )
+
+        // 5. 批量迁移排序：将相册默认的倒序（新 -> 旧）转为升序（旧 -> 新），同秒按 MediaStore _ID 升序保序
+        fun p(id: Long, added: Long) = PhotoInfo(
+            uri = "content://media/external/images/media/$id",
+            albumName = "meme",
+            dateAdded = added,
+            dateModified = added,
+            size = 1024L,
+            width = 800,
+            height = 800,
+            displayName = "IMG_$id.jpg",
+            bucketId = 10L
+        )
+        val descInput = listOf(p(305L, 2000L), p(304L, 2000L), p(201L, 1000L))
+        val ordered = PhotoRepository.sortPhotosForOrderPreservingMove(descInput)
+        assertEquals(
+            listOf(
+                "content://media/external/images/media/201",
+                "content://media/external/images/media/304",
+                "content://media/external/images/media/305"
+            ),
+            ordered.map { it.uri }
+        )
+    }
+
+    @Test
+    fun deferredPhotos_neverTriggerPrematureAllReviewedAndExpireCleanly() {
+        val roundSleeping = listOf(
+            DeferredPhotoRecord(uri = "content://media/external/images/media/99", dueAtRound = 13L)
+        )
+        // 最后一组整理中将 1 张照片延迟 3 轮：未到期时绝不能触发 allReviewed = true！
+        val evalWithRoundSleeping = SessionPreloader.evaluateCompletionAndSleepingState(
+            eligibleStockCount = 0,
+            priorityCount = 0,
+            normalTotalCount = 50,
+            liveSleepingRecords = roundSleeping,
+            includeStock = true,
+            hasEnabledAlbums = true
+        )
+        assertFalse(evalWithRoundSleeping.allReviewed)
+        assertEquals(1, evalWithRoundSleeping.sleepingDeferredCount)
+        assertTrue(evalWithRoundSleeping.hasRoundBasedSleepingDeferred)
+
+        // 按天延迟未到期时同样不能触发 allReviewed = true，且到期时间戳可精确判定缓存过期
+        val dueTomorrowMs = 1_800_000_000_000L
+        val daySleeping = listOf(
+            DeferredPhotoRecord(uri = "content://media/external/images/media/100", dueAtMillis = dueTomorrowMs)
+        )
+        val evalWithDaySleeping = SessionPreloader.evaluateCompletionAndSleepingState(
+            eligibleStockCount = 0,
+            priorityCount = 0,
+            normalTotalCount = 50,
+            liveSleepingRecords = daySleeping,
+            includeStock = true,
+            hasEnabledAlbums = true
+        )
+        assertFalse(evalWithDaySleeping.allReviewed)
+        assertEquals(1, evalWithDaySleeping.sleepingDeferredCount)
+        assertFalse(evalWithDaySleeping.hasRoundBasedSleepingDeferred)
+        assertEquals(dueTomorrowMs, evalWithDaySleeping.earliestSleepingDueAtMillis)
+
+        val cachedRound = SessionPreloader.PreparedRound(
+            selections = emptyList(),
+            enabledAlbums = setOf("Camera"),
+            photosPerSession = 5,
+            allReviewed = false,
+            reviewedTotal = 50,
+            sleepingDeferredCount = 1,
+            earliestSleepingDueAtMillis = dueTomorrowMs
+        )
+        assertFalse(SessionPreloader.isPreparedRoundTimeExpired(cachedRound, dueTomorrowMs - 1L))
+        assertTrue(SessionPreloader.isPreparedRoundTimeExpired(cachedRound, dueTomorrowMs))
+
+        // 只有当延迟等待队列也全部清空且存量全部判断完时，才真正进入 allReviewed = true
+        val evalTrulyDone = SessionPreloader.evaluateCompletionAndSleepingState(
+            eligibleStockCount = 0,
+            priorityCount = 0,
+            normalTotalCount = 50,
+            liveSleepingRecords = emptyList(),
+            includeStock = true,
+            hasEnabledAlbums = true
+        )
+        assertTrue(evalTrulyDone.allReviewed)
+        assertEquals(0, evalTrulyDone.sleepingDeferredCount)
+    }
 }

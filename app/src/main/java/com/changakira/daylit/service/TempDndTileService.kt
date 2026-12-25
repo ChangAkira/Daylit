@@ -57,10 +57,11 @@ class TempDndTileService : TileService() {
 
     private fun refreshTile() {
         val tile = qsTile ?: return
+        val locCtx = com.changakira.daylit.util.LocaleHelper.wrapContext(this)
         val active = TempDndManager.isEnabled
-        val targetLabel = getString(R.string.temp_dnd_label)
+        val targetLabel = locCtx.getString(R.string.temp_dnd_label)
         val targetSubtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (active) getString(R.string.temp_dnd_tile_sub_on) else getString(R.string.app_name)
+            if (active) locCtx.getString(R.string.temp_dnd_tile_sub_on) else locCtx.getString(R.string.app_name)
         } else {
             null
         }

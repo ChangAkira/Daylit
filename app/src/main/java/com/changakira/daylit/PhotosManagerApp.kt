@@ -34,6 +34,7 @@ class PhotosManagerApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        com.changakira.daylit.util.LocaleHelper.initOnAppStart(this)
         val repository = PreferencesRepository(applicationContext)
         // 在主线程立即同步收集已去重的主题、液态玻璃与自定义背景状态，避免后台线程并发写入 Compose Snapshot 状态引发锁竞争与重绘抖动
         val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

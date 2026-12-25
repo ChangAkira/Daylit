@@ -70,6 +70,21 @@ class ReviewRepository(context: Context) {
         ioScope.launch { release(uris) }
     }
 
+    /** 照片移动触发复制删除回退导致 URI 变更时，无损继承已判断状态 */
+    suspend fun migrateUri(oldUri: String, newUri: String) {
+        val cleanOld = oldUri.trim()
+        val cleanNew = newUri.trim()
+        if (cleanOld.isEmpty() || cleanNew.isEmpty() || cleanOld == cleanNew) return
+        try {
+            if (dao.countByUri(cleanOld) > 0) {
+                dao.insert(ReviewedPhoto(uri = cleanNew))
+                dao.delete(listOf(cleanOld))
+            }
+        } catch (e: Exception) {
+            Log.e("ReviewRepository", "迁移已判断记录失败: $cleanOld -> $cleanNew", e)
+        }
+    }
+
     /** 整个池子都判断完了，重新开始一轮循环 */
     suspend fun startNewCycle() {
         try {

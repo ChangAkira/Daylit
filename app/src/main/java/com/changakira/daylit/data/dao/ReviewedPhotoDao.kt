@@ -16,6 +16,9 @@ interface ReviewedPhotoDao {
     @Query("SELECT uri FROM reviewed_photos")
     suspend fun getReviewedUris(): List<String>
 
+    @Query("SELECT COUNT(*) FROM reviewed_photos WHERE uri = :uri")
+    suspend fun countByUri(uri: String): Int
+
     @Query("DELETE FROM reviewed_photos WHERE uri IN (:uris)")
     suspend fun delete(uris: List<String>)
 

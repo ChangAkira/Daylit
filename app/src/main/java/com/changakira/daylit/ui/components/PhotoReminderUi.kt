@@ -398,13 +398,15 @@ fun EmbeddedPhotoReminderSheet(
                 )
                 .padding(16.dp)
         ) {
-            PhotoReminderEditorBody(
-                initialOption = initialOption,
-                existingReminder = existingReminder,
-                onDismiss = onDismiss,
-                onSave = onSave,
-                onCancelExisting = onCancelExisting
-            )
+            androidx.compose.runtime.CompositionLocalProvider(LocalLiquidGlassBackdrop provides null) {
+                PhotoReminderEditorBody(
+                    initialOption = initialOption,
+                    existingReminder = existingReminder,
+                    onDismiss = onDismiss,
+                    onSave = onSave,
+                    onCancelExisting = onCancelExisting
+                )
+            }
         }
     }
 }
@@ -825,7 +827,8 @@ private fun PhotoReminderEditorBody(
                                         if (h == 0) 12 else h
                                     }
                                     val periodTag = if (!is24Hour) {
-                                        if (selectedHour < 12) "上午" else "下午"
+                                        if (selectedHour < 12) stringResource(R.string.reminder_am)
+                                        else stringResource(R.string.reminder_pm)
                                     } else {
                                         null
                                     }
@@ -1159,7 +1162,7 @@ private fun InlineReminderCalendarPicker(
     var pickedDay by remember { mutableIntStateOf(initialDay) }
 
     val canGoPrevMonth = viewYear > todayYear || (viewYear == todayYear && viewMonth > todayMonth)
-    val weekdayLabels = remember { listOf("一", "二", "三", "四", "五", "六", "日") }
+    val weekdayLabels = androidx.compose.ui.res.stringArrayResource(R.array.reminder_weekdays).toList()
 
     val firstDayOfMonthCal = remember(viewYear, viewMonth) {
         Calendar.getInstance().apply {
@@ -1185,8 +1188,19 @@ private fun InlineReminderCalendarPicker(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
+            val pickedFormatted = remember(pickedYear, pickedMonth, pickedDay) {
+                val cal = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, pickedYear)
+                    set(Calendar.MONTH, pickedMonth)
+                    set(Calendar.DAY_OF_MONTH, pickedDay)
+                    set(Calendar.HOUR_OF_DAY, 12)
+                }
+                val loc = Locale.getDefault()
+                val pat = android.text.format.DateFormat.getBestDateTimePattern(loc, "yMMMd")
+                java.text.SimpleDateFormat(pat, loc).format(cal.time)
+            }
             Text(
-                text = "${pickedYear}年${pickedMonth + 1}月${pickedDay}日",
+                text = pickedFormatted,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary
@@ -1212,8 +1226,19 @@ private fun InlineReminderCalendarPicker(
                     }
                 }
             )
+            val monthFormatted = remember(viewYear, viewMonth) {
+                val cal = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, viewYear)
+                    set(Calendar.MONTH, viewMonth)
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    set(Calendar.HOUR_OF_DAY, 12)
+                }
+                val loc = Locale.getDefault()
+                val pat = android.text.format.DateFormat.getBestDateTimePattern(loc, "yMMM")
+                java.text.SimpleDateFormat(pat, loc).format(cal.time)
+            }
             Text(
-                text = "${viewYear}年${viewMonth + 1}月",
+                text = monthFormatted,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
