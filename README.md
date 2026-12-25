@@ -34,16 +34,16 @@
 <div align="center">
   <table>
     <tr>
-    <td align="center"><img src="docs/screenshots/gallary.jpg" width="200" alt="内置相册"/><br/><sub>内置相册</sub></td>
-    <td align="center"><img src="docs/screenshots/亮屏整理.gif" width="200" alt="亮屏整理"/><br/><sub>亮屏整理</sub></td>
-    <td align="center"><img src="docs/screenshots/快捷方式.gif" width="200" alt="快捷方式其一"/><br/><sub>快捷方式其一</sub></td>
-    <td align="center"><img src="docs/screenshots/喜欢和延迟.gif" width="200" alt="喜欢和延迟处理"/><br/><sub>喜欢和延迟处理</sub></td>
+    <td align="center"><img src="docs/screenshots/gallary.jpg" width="175" alt="内置相册"/><br/><sub>内置相册</sub></td>
+    <td align="center"><img src="docs/screenshots/亮屏整理.gif" width="175" alt="亮屏整理"/><br/><sub>亮屏整理</sub></td>
+    <td align="center"><img src="docs/screenshots/快捷方式.gif" width="175" alt="快捷方式其一"/><br/><sub>快捷方式其一</sub></td>
+    <td align="center"><img src="docs/screenshots/喜欢和延迟.gif" width="175" alt="喜欢和延迟处理"/><br/><sub>喜欢和延迟处理</sub></td>
     </tr>
     <tr>
-    <td align="center"><img src="docs/screenshots/标签和待办.gif" width="200" alt="标签和待办"/><br/><sub>标签和待办</sub></td>
-    <td align="center"><img src="docs/screenshots/待办效果.gif" width="200" alt="待办效果"/><br/><sub>待办效果</sub></td>
-    <td align="center"><img src="docs/screenshots/长按定位.gif" width="200" alt="长按定位"/><br/><sub>长按定位</sub></td>
-    <td align="center"><img src="docs/screenshots/附近.gif" width="200" alt="顺手整理附近"/><br/><sub>顺手整理附近</sub></td>
+    <td align="center"><img src="docs/screenshots/标签和待办.gif" width="175" alt="标签和待办"/><br/><sub>标签和待办</sub></td>
+    <td align="center"><img src="docs/screenshots/待办效果.gif" width="175" alt="待办效果"/><br/><sub>待办效果</sub></td>
+    <td align="center"><img src="docs/screenshots/长按定位.gif" width="175" alt="长按定位"/><br/><sub>长按定位</sub></td>
+    <td align="center"><img src="docs/screenshots/附近.gif" width="175" alt="顺手整理附近"/><br/><sub>顺手整理附近</sub></td>
     </tr>
   </table>
 </div>
