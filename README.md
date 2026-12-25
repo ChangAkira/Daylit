@@ -16,6 +16,7 @@
 
 ## 目录
 
+- [目录](#目录)
 - [一、界面预览](#一界面预览)
 - [二、核心功能](#二核心功能)
   - [1. 整理相册，只留有用照片](#1-整理相册只留有用照片)
@@ -33,17 +34,17 @@
 <div align="center">
   <table>
     <tr>
-    <td align="center"><img src="docs/screenshots/home.jpg" width="200" alt="应用主页"/><br/><sub>应用主页</sub></td>
-    <td align="center"><img src="docs/screenshots/settings.jpg" width="200" alt="个性设置"/><br/><sub>个性设置</sub></td>
-    <td align="center"><img src="docs/screenshots/floating.jpg" width="200" alt="亮屏整理"/><br/><sub>亮屏整理</sub></td>
+    <td align="center"><img src="docs/screenshots/gallary.jpg" width="200" alt="内置相册"/><br/><sub>内置相册</sub></td>
+    <td align="center"><img src="docs/screenshots/亮屏整理.gif" width="200" alt="亮屏整理"/><br/><sub>亮屏整理</sub></td>
+    <td align="center"><img src="docs/screenshots/快捷方式.gif" width="200" alt="快捷方式其一"/><br/><sub>快捷方式其一</sub></td>
+    <td align="center"><img src="docs/screenshots/喜欢和延迟.gif" width="200" alt="喜欢和延迟处理"/><br/><sub>喜欢和延迟处理</sub></td>
     </tr>
     <tr>
-    <td align="center"><img src="docs/screenshots/gallary.jpg" width="200" alt="内置相册"/><br/><sub>内置相册</sub></td>
-    <td align="center"><img src="docs/screenshots/图片待办.jpg" width="200" alt="图片待办"/><br/><sub>图片待办</sub></td>
-    <td align="center"><img src="docs/screenshots/图片去重.jpg" width="200" alt="图片去重"/><br/><sub>图片去重</sub></td>
+    <td align="center"><img src="docs/screenshots/标签和待办.gif" width="200" alt="标签和待办"/><br/><sub>标签和待办</sub></td>
+    <td align="center"><img src="docs/screenshots/待办效果.gif" width="200" alt="待办效果"/><br/><sub>待办效果</sub></td>
+    <td align="center"><img src="docs/screenshots/长按定位.gif" width="200" alt="长按定位"/><br/><sub>长按定位</sub></td>
+    <td align="center"><img src="docs/screenshots/附近.gif" width="200" alt="顺手整理附近"/><br/><sub>顺手整理附近</sub></td>
     </tr>
-    
-    
   </table>
 </div>
 
@@ -107,16 +108,16 @@
 
 ## 五、权限说明
 
-| 权限                                                       | 用途                                       | 说明                                       |
-| ---------------------------------------------------------- | ------------------------------------------ | ------------------------------------------ |
-| 读取媒体（`READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO` / 存储） | 读取本地相册、预览照片与视频、执行图片去重 | 必需                                       |
-| 悬浮窗（`SYSTEM_ALERT_WINDOW`）                            | 亮屏时弹出整理卡片、图片待办到期时弹出卡片 | 必需                                       |
-| 通知（`POST_NOTIFICATIONS`）                               | 维持后台前台服务、整理里程碑与图片待办通知 | 必需（Android 13+）                        |
-| 震动（`VIBRATE`）                                          | 图片待办提醒到达时提供一次轻微触感提示     | 声明权限（仅图片待办提醒到达时轻微震动一次） |
-| 开机恢复（`RECEIVE_BOOT_COMPLETED`）                       | 设备重启后自动恢复尚未到期的图片待办提醒   | 声明权限，自动生效                         |
-| 精确闹钟（`SCHEDULE_EXACT_ALARM`）                         | 确保图片待办提醒在设定时刻准时送达         | 可选（Android 12+，可在设置页或提醒弹窗授予） |
-| 忽略电池优化 / 自启动                                      | 避免后台被系统清理导致亮屏不触发或提醒延迟 | 建议开启                                   |
-| 所有文件访问（`MANAGE_EXTERNAL_STORAGE`）                  | 无感删除（跳过系统确认框）                 | 可选，默认关闭                             |
+| 权限                                                        | 用途                                       | 说明                                          |
+| ----------------------------------------------------------- | ------------------------------------------ | --------------------------------------------- |
+| 读取媒体（`READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO` / 存储） | 读取本地相册、预览照片与视频、执行图片去重 | 必需                                          |
+| 悬浮窗（`SYSTEM_ALERT_WINDOW`）                             | 亮屏时弹出整理卡片、图片待办到期时弹出卡片 | 必需                                          |
+| 通知（`POST_NOTIFICATIONS`）                                | 维持后台前台服务、整理里程碑与图片待办通知 | 必需（Android 13+）                           |
+| 震动（`VIBRATE`）                                           | 图片待办提醒到达时提供一次轻微触感提示     | 声明权限（仅图片待办提醒到达时轻微震动一次）  |
+| 开机恢复（`RECEIVE_BOOT_COMPLETED`）                        | 设备重启后自动恢复尚未到期的图片待办提醒   | 声明权限，自动生效                            |
+| 精确闹钟（`SCHEDULE_EXACT_ALARM`）                          | 确保图片待办提醒在设定时刻准时送达         | 可选（Android 12+，可在设置页或提醒弹窗授予） |
+| 忽略电池优化 / 自启动                                       | 避免后台被系统清理导致亮屏不触发或提醒延迟 | 建议开启                                      |
+| 所有文件访问（`MANAGE_EXTERNAL_STORAGE`）                   | 无感删除（跳过系统确认框）                 | 可选，默认关闭                                |
 
 ## 六、从源码构建
 

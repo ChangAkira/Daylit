@@ -16,16 +16,17 @@
 
 ## Table of Contents
 
+- [Table of Contents](#table-of-contents)
 - [1. Screenshots](#1-screenshots)
 - [2. Key Features](#2-key-features)
   - [2.1 Declutter Your Gallery](#21-declutter-your-gallery)
-  - [2.2 Organize & Rediscover Photos Faster](#22-organize--rediscover-photos-faster)
-  - [2.3 Personalization & Privacy](#23-personalization--privacy)
-- [3. Quick Trigger & System Gesture Integration](#3-quick-trigger--system-gesture-integration)
-- [4. Installation & Feedback](#4-installation--feedback)
+  - [2.2 Organize \& Rediscover Photos Faster](#22-organize--rediscover-photos-faster)
+  - [2.3 Personalization \& Privacy](#23-personalization--privacy)
+- [3. Quick Trigger \& System Gesture Integration](#3-quick-trigger--system-gesture-integration)
+- [4. Installation \& Feedback](#4-installation--feedback)
 - [5. Permissions](#5-permissions)
 - [6. Build from Source](#6-build-from-source)
-- [7. Tech Stack & Architecture Highlights](#7-tech-stack--architecture-highlights)
+- [7. Tech Stack \& Architecture Highlights](#7-tech-stack--architecture-highlights)
 - [8. License](#8-license)
 
 ## 1. Screenshots
@@ -33,14 +34,16 @@
 <div align="center">
   <table>
     <tr>
-      <td align="center"><img src="docs/screenshots/home.jpg" width="200" alt="Home Screen"/><br/><sub>Home</sub></td>
-      <td align="center"><img src="docs/screenshots/settings.jpg" width="200" alt="Settings"/><br/><sub>Settings</sub></td>
-      <td align="center"><img src="docs/screenshots/floating.jpg" width="200" alt="Screen-On Sorting"/><br/><sub>Screen-On Sorting</sub></td>
+    <td align="center"><img src="docs/screenshots/gallary.jpg" width="200" alt="内置相册"/><br/><sub>内置相册</sub></td>
+    <td align="center"><img src="docs/screenshots/亮屏整理.gif" width="200" alt="亮屏整理"/><br/><sub>亮屏整理</sub></td>
+    <td align="center"><img src="docs/screenshots/快捷方式.gif" width="200" alt="快捷方式其一"/><br/><sub>快捷方式其一</sub></td>
+    <td align="center"><img src="docs/screenshots/喜欢和延迟.gif" width="200" alt="喜欢和延迟处理"/><br/><sub>喜欢和延迟处理</sub></td>
     </tr>
     <tr>
-      <td align="center"><img src="docs/screenshots/gallary.jpg" width="200" alt="Built-in Gallery"/><br/><sub>Built-in Gallery</sub></td>
-      <td align="center"><img src="docs/screenshots/图片待办.jpg" width="200" alt="Photo Reminders"/><br/><sub>Photo Reminders</sub></td>
-      <td align="center"><img src="docs/screenshots/图片去重.jpg" width="200" alt="Duplicate Finder"/><br/><sub>Duplicate Finder</sub></td>
+    <td align="center"><img src="docs/screenshots/标签和待办.gif" width="200" alt="标签和待办"/><br/><sub>标签和待办</sub></td>
+    <td align="center"><img src="docs/screenshots/待办效果.gif" width="200" alt="待办效果"/><br/><sub>待办效果</sub></td>
+    <td align="center"><img src="docs/screenshots/长按定位.gif" width="200" alt="长按定位"/><br/><sub>长按定位</sub></td>
+    <td align="center"><img src="docs/screenshots/附近.gif" width="200" alt="顺手整理附近"/><br/><sub>顺手整理附近</sub></td>
     </tr>
   </table>
 </div>
