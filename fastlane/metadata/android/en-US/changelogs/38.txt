@@ -1,0 +1,4 @@
+- Added full English / Simplified Chinese UI switching
+- Automatically sync external album renames in real time
+- Refined delete animations and Liquid Glass performance
+- Added update channels and feedback links in About

@@ -69,7 +69,13 @@ android {
     buildFeatures {
         compose = true
     }
-    
+
+    dependenciesInfo {
+        // 禁用 Google Play 加密依赖块（0x504b4453），以满足 F-Droid 与 IzzyOnDroid 收录要求
+        includeInApk = false
+        includeInBundle = false
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

@@ -1,0 +1,10 @@
+Daylit helps you declutter and organize your local Android photo gallery during spare moments—completely offline with zero network permissions.
+
+Key Features:
+• Sort on Screen Unlock: Shows a lightweight floating card upon screen unlock with a configurable batch (3–20) of unreviewed photos and videos. Quickly keep, move to another album, pull in nearby shots, defer via a radial wheel (3 rounds / 1 day / 3 days), or delete—with an embedded confirmation page so you can swipe back anytime to revise.
+• Four Sorting Modes: Existing Only, Incremental (All Albums / Selected Albums), or Incremental Only, with independent album selection for old and new photos.
+• Instant Manual Triggers: Launch a sorting session anytime via Quick Settings tile, app icon shortcut, ongoing notification action, or the public Intent Action (com.changakira.daylit.action.START_SESSION).
+• Do Not Disturb: Scheduled DND hours, one-tap Temporary DND, and automatic system DND detection.
+• Duplicate Finder: Two-mode local scanner for Exact Match (SHA-256) and Similar Photos (64-bit dHash), recommending the highest-quality original while respecting locked items.
+• Built-in Gallery, Tags & Reminders: Create and sort albums, collect favorites in the Liked album, organize with multi-tags and virtual tag albums, long-press any photo to locate it in its real album, lock items against accidental deletion, and schedule offline photo reminders.
+• Personalization & Privacy: Real-time optical Liquid Glass (Android 13+) with Gaussian blur fallback, Material You dynamic colors + 8 palettes, English / Simplified Chinese UI, and strictly zero INTERNET permission—no uploads, no photo copies, all data stays on your device.
