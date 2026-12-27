@@ -1,15 +1,15 @@
 <div align="center">
   <img src="docs/logo.png" width="132" alt="见光 (Daylit) logo"/>
   <h1>见光 · Daylit</h1>
-  <p>利用碎片化时间，让相册里几张吃灰的照片<b>见光</b>一次，决定保留、移动或删除。<br/>
+  <p>利用碎片化时间，让相册里几张吃灰的照片<b>见光</b>一次，决定保留、移动或删除。</p><br/>
   <p>
     <img alt="platform" src="https://img.shields.io/badge/Android-7.0%2B-green"/>
-    <img alt="release" src="https://img.shields.io/badge/release-v3.6.2-blue"/>
+    <a href="#四下载与意见反馈"><img alt="release" src="https://img.shields.io/badge/release-v3.6.2-blue"/></a>
     <img alt="lang" src="https://img.shields.io/badge/Kotlin-2.0.21-orange"/>
     <img alt="offline" src="https://img.shields.io/badge/联网-不需要-informational"/>
     <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/License-MIT-brightgreen"/></a>
   </p>
-  <p><b>简体中文</b> · <a href="README_EN.md">English</a></p>
+  <p><b>简体中文</b> · <a href="README_EN.md">English</a> · <a href="#四下载与意见反馈"><b>⬇️ 立即下载</b></a></p>
 </div>
 
 ---
@@ -23,7 +23,7 @@
   - [2. 组织相册，在需要的时候更容易找到照片](#2-组织相册在需要的时候更容易找到照片)
   - [3. 其他](#3-其他)
 - [三、快捷动作各系统使用指南](#三快捷动作各系统使用指南)
-- [四、安装与意见反馈](#四安装与意见反馈)
+- [四、下载与意见反馈](#四下载与意见反馈)
 - [五、权限说明](#五权限说明)
 - [六、从源码构建](#六从源码构建)
 - [七、技术栈与实现亮点](#七技术栈与实现亮点)
@@ -97,14 +97,16 @@
 | **三星 One UI**                                        | Modes & Routines（模式与日常程序） / 侧键双击 / RegiStar 背面轻敲 | 1. 安装 Good Lock 模块 **RegiStar**（背面轻敲）或 **One Hand Operation+**（边缘滑动手势），动作选择「打开快捷方式」→「见光 · 立即整理」。<br>2. 在「模式与日常程序」中也可直接绑定该快捷方式实现定时或按场景弹出。                                                                                                                                                                                                                                                                                      |
 | **第三方自动化（Tasker / MacroDroid / 快捷指令工具）** | 直接发送标准 Intent（最灵活）                                     | - **Tasker**：新建任务 → `系统` → `发送意图 (Send Intent)` → `操作 (Action)` 填 `com.changakira.daylit.action.START_SESSION`，`包 (Package)` 填 `com.changakira.daylit`，`目标 (Target)` 选 **`Activity`**。<br>- **MacroDroid**：添加动作 → `应用` → `发送 Intent` → `目标` 选 **`Activity`**，`Action` 填 `com.changakira.daylit.action.START_SESSION`，`Package` 填 `com.changakira.daylit`。<br>- **ADB 调试 / 命令行测试**：<br>`adb shell am start -a com.changakira.daylit.action.START_SESSION` |
 
-## 四、安装与意见反馈
+## 四、下载与意见反馈
 
 可通过以下任一渠道下载最新签名 APK 安装：
 - **GitHub Releases**：[前往下载](https://github.com/ChangAkira/Daylit/releases)
 - **Gitee Releases**：[前往下载](https://gitee.com/changakira1/Daylit/releases)
 - **蓝奏云**：[https://wwbql.lanzoul.com/b01jtpuwve](https://wwbql.lanzoul.com/b01jtpuwve)（密码：`c9ot`）
 
-意见反馈可提交 Issue 或加入应用交流 QQ 群：`1128458383`。
+意见反馈可提交 [GitHub Issue](https://github.com/ChangAkira/Daylit/issues) 或加入应用交流 QQ 群：`1128458383`。
+
+> ⭐ 如果觉得 **见光 · Daylit** 对你有帮助，欢迎点个 **Star** 支持一下！这是对我最大的鼓励。
 
 ## 五、权限说明
 

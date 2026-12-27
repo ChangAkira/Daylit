@@ -1,15 +1,15 @@
 <div align="center">
   <img src="docs/logo.png" width="132" alt="Daylit logo"/>
   <h1>Daylit · 见光</h1>
-  <p>Use spare moments to let forgotten photos in your gallery <b>see the light of day</b>—quickly decide whether to keep, move, or delete.<br/>
+  <p>Use spare moments to let forgotten photos in your gallery <b>see the light of day</b>—quickly decide whether to keep, move, or delete.</p><br/>
   <p>
     <img alt="platform" src="https://img.shields.io/badge/Android-7.0%2B-green"/>
-    <img alt="release" src="https://img.shields.io/badge/release-v3.6.2-blue"/>
+    <a href="#4-installation--feedback"><img alt="release" src="https://img.shields.io/badge/release-v3.6.2-blue"/></a>
     <img alt="lang" src="https://img.shields.io/badge/Kotlin-2.0.21-orange"/>
     <img alt="offline" src="https://img.shields.io/badge/Network-100%25%20Offline-informational"/>
     <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/License-MIT-brightgreen"/></a>
   </p>
-  <p><a href="README.md">简体中文</a> · <b>English</b></p>
+  <p><a href="README.md">简体中文</a> · <b>English</b> · <a href="#4-installation--feedback"><b>⬇️ Download</b></a></p>
 </div>
 
 ---
@@ -78,14 +78,14 @@ Beyond built-in **Quick Settings tiles**, **launcher shortcuts**, and **notifica
 - **Action**: `com.changakira.daylit.action.START_SESSION`
 - **Component (optional)**: `com.changakira.daylit/.ui.trigger.TriggerSessionActivity`
 
-| OS / Brand | Recommended Entry | Setup |
-| --- | --- | --- |
-| **Honor MagicOS / Huawei HarmonyOS** | Multi-Window Sidebar / Home Shortcut / YOYO Scenarios | Long-press Daylit icon → drag **Sort Now** to your home screen or sidebar, or bind the app shortcut in Scenarios. |
-| **Xiaomi HyperOS / MIUI** | Back Tap / Gesture Shortcuts / Mi AI | Settings → Additional settings → Gesture shortcuts → **Back tap**, or bind via Shortcut Maker to `com.changakira.daylit.action.START_SESSION`. |
-| **OPPO ColorOS / OnePlus / realme** | Smart Sidebar / Breeno Routines | Pin the **Sort Now** app shortcut to Smart Sidebar or trigger it in Breeno Routines. |
-| **vivo OriginOS / iQOO** | Origin Kits / Jovi Scenarios | Add **App Shortcut → Daylit → Sort Now** in Jovi or Quick Settings tiles. |
-| **Samsung One UI** | Modes & Routines / Edge Panels / RegiStar | Bind the **Sort Now** app shortcut in Modes & Routines, Edge Panels, or Good Lock **RegiStar** Back-Tap. |
-| **Tasker / MacroDroid / ADB** | Standard Intent | - **Tasker / MacroDroid**: Send Intent (`Target: Activity`, `Action: com.changakira.daylit.action.START_SESSION`, `Package: com.changakira.daylit`).<br>- **ADB**: `adb shell am start -a com.changakira.daylit.action.START_SESSION` |
+| OS / Brand                           | Recommended Entry                                     | Setup                                                                                                                                                                                                                                 |
+| ------------------------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Honor MagicOS / Huawei HarmonyOS** | Multi-Window Sidebar / Home Shortcut / YOYO Scenarios | Long-press Daylit icon → drag **Sort Now** to your home screen or sidebar, or bind the app shortcut in Scenarios.                                                                                                                     |
+| **Xiaomi HyperOS / MIUI**            | Back Tap / Gesture Shortcuts / Mi AI                  | Settings → Additional settings → Gesture shortcuts → **Back tap**, or bind via Shortcut Maker to `com.changakira.daylit.action.START_SESSION`.                                                                                        |
+| **OPPO ColorOS / OnePlus / realme**  | Smart Sidebar / Breeno Routines                       | Pin the **Sort Now** app shortcut to Smart Sidebar or trigger it in Breeno Routines.                                                                                                                                                  |
+| **vivo OriginOS / iQOO**             | Origin Kits / Jovi Scenarios                          | Add **App Shortcut → Daylit → Sort Now** in Jovi or Quick Settings tiles.                                                                                                                                                             |
+| **Samsung One UI**                   | Modes & Routines / Edge Panels / RegiStar             | Bind the **Sort Now** app shortcut in Modes & Routines, Edge Panels, or Good Lock **RegiStar** Back-Tap.                                                                                                                              |
+| **Tasker / MacroDroid / ADB**        | Standard Intent                                       | - **Tasker / MacroDroid**: Send Intent (`Target: Activity`, `Action: com.changakira.daylit.action.START_SESSION`, `Package: com.changakira.daylit`).<br>- **ADB**: `adb shell am start -a com.changakira.daylit.action.START_SESSION` |
 
 ## 4. Installation & Feedback
 
@@ -94,20 +94,22 @@ Download the latest signed APK from any of the channels below:
 - **Gitee Releases**: [Download here](https://gitee.com/changakira1/Daylit/releases)
 - **Lanzou Cloud**: [https://wwbql.lanzoul.com/b01jtpuwve](https://wwbql.lanzoul.com/b01jtpuwve) (Password: `c9ot`)
 
-Feedback & bug reports are welcome via GitHub Issues or QQ Group `1128458383`.
+Feedback & bug reports are welcome via [GitHub Issues](https://github.com/ChangAkira/Daylit/issues) or QQ Group `1128458383`.
+
+> ⭐ If you find **Daylit** helpful, please consider giving it a **Star** — it's the biggest encouragement for this project!
 
 ## 5. Permissions
 
-| Permission | Purpose | Requirement |
-| --- | --- | --- |
-| Media Access (`READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO` / Storage) | Read local albums, preview photos/videos, and scan duplicates | Required |
-| Display Over Other Apps (`SYSTEM_ALERT_WINDOW`) | Show screen-on sorting cards and due photo reminder cards | Required |
-| Notifications (`POST_NOTIFICATIONS`) | Maintain foreground service, milestones, and reminder notifications | Required (Android 13+) |
-| Vibration (`VIBRATE`) | Gentle dial detents and a single subtle haptic tap on due reminders | Declared |
-| Boot Completed (`RECEIVE_BOOT_COMPLETED`) | Reschedule pending photo reminders after device reboot | Declared |
-| Alarms & Reminders (`SCHEDULE_EXACT_ALARM`) | Deliver photo reminders at the exact scheduled minute | Optional (Android 12+) |
-| Ignore Battery Optimizations / Auto-start | Prevent background service termination on aggressive OEM ROMs | Recommended |
-| All Files Access (`MANAGE_EXTERNAL_STORAGE`) | Seamless Delete (skip system confirmation dialogs) | Optional (Off by default) |
+| Permission                                                        | Purpose                                                             | Requirement               |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------- |
+| Media Access (`READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO` / Storage) | Read local albums, preview photos/videos, and scan duplicates       | Required                  |
+| Display Over Other Apps (`SYSTEM_ALERT_WINDOW`)                   | Show screen-on sorting cards and due photo reminder cards           | Required                  |
+| Notifications (`POST_NOTIFICATIONS`)                              | Maintain foreground service, milestones, and reminder notifications | Required (Android 13+)    |
+| Vibration (`VIBRATE`)                                             | Gentle dial detents and a single subtle haptic tap on due reminders | Declared                  |
+| Boot Completed (`RECEIVE_BOOT_COMPLETED`)                         | Reschedule pending photo reminders after device reboot              | Declared                  |
+| Alarms & Reminders (`SCHEDULE_EXACT_ALARM`)                       | Deliver photo reminders at the exact scheduled minute               | Optional (Android 12+)    |
+| Ignore Battery Optimizations / Auto-start                         | Prevent background service termination on aggressive OEM ROMs       | Recommended               |
+| All Files Access (`MANAGE_EXTERNAL_STORAGE`)                      | Seamless Delete (skip system confirmation dialogs)                  | Optional (Off by default) |
 
 ## 6. Build from Source
 
