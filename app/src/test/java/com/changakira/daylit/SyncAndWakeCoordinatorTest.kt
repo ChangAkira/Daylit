@@ -8,8 +8,15 @@ import com.changakira.daylit.data.model.PhotoSelection
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.session.SessionStore
 import android.app.NotificationManager
+import android.view.Display
+import com.changakira.daylit.data.repository.SmartAvoidanceTier
+import com.changakira.daylit.service.FROZEN_WAKE_MIN_SCREEN_OFF_MS
+import com.changakira.daylit.service.WakeDiagnosticTracker
 import com.changakira.daylit.service.WakeTriggerCoordinator
+import com.changakira.daylit.service.isDisplayStateAwakeForWatch
+import com.changakira.daylit.service.isLikelyFrozenLateWake
 import com.changakira.daylit.service.isSystemDndFilterActive
+import com.changakira.daylit.service.shouldAllowAutoScreenOnTrigger
 import com.changakira.daylit.service.shouldSuppressForDnd
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -181,5 +188,131 @@ class SyncAndWakeCoordinatorTest {
                 tempDndEnabled = true
             )
         )
+    }
+
+    @Test
+    fun autoScreenOnTrigger_respectsScreenOnPopupToggle() {
+        assertTrue(shouldAllowAutoScreenOnTrigger(serviceEnabled = true, screenOnPopupEnabled = true, dndActive = false))
+        assertFalse(shouldAllowAutoScreenOnTrigger(serviceEnabled = true, screenOnPopupEnabled = false, dndActive = false))
+        assertFalse(shouldAllowAutoScreenOnTrigger(serviceEnabled = false, screenOnPopupEnabled = true, dndActive = false))
+        assertFalse(shouldAllowAutoScreenOnTrigger(serviceEnabled = true, screenOnPopupEnabled = true, dndActive = true))
+    }
+
+    @Test
+    fun displayStateAwakeCheck_wakesImmediatelyOnStateOnEvenDuringDozeFingerprintAndIgnoresAod() {
+        // 全屏 AOD 上按屏下指纹瞬间：Display 切入 STATE_ON，即使 PowerManager.isInteractive 尚未翻转为 true 也应立即挂载哨兵
+        assertTrue(isDisplayStateAwakeForWatch(Display.STATE_ON, isPowerInteractive = false))
+        assertTrue(isDisplayStateAwakeForWatch(Display.STATE_ON, isPowerInteractive = true))
+
+        // AOD 息屏常显（STATE_DOZE / STATE_DOZE_SUSPEND）与纯黑灭屏（STATE_OFF）绝不误判为唤醒亮屏
+        assertFalse(isDisplayStateAwakeForWatch(Display.STATE_DOZE, isPowerInteractive = false))
+        assertFalse(isDisplayStateAwakeForWatch(Display.STATE_DOZE_SUSPEND, isPowerInteractive = false))
+        assertFalse(isDisplayStateAwakeForWatch(Display.STATE_OFF, isPowerInteractive = false))
+
+        // 未知状态回退到 PowerManager.isInteractive
+        assertTrue(isDisplayStateAwakeForWatch(Display.STATE_UNKNOWN, isPowerInteractive = true))
+        assertFalse(isDisplayStateAwakeForWatch(Display.STATE_UNKNOWN, isPowerInteractive = false))
+    }
+
+    @Test
+    fun smartAvoidanceTier_mapsIdsAndTimeoutsAndFrozenWakeGuardAccurately() {
+        assertEquals(SmartAvoidanceTier.STANDARD, SmartAvoidanceTier.default)
+        assertEquals(1200L, SmartAvoidanceTier.STANDARD.timeoutMs)
+        assertEquals(800L, SmartAvoidanceTier.fromId("compact").timeoutMs)
+        assertEquals(1800L, SmartAvoidanceTier.fromId("relaxed").timeoutMs)
+        assertEquals(0L, SmartAvoidanceTier.fromId("off").timeoutMs)
+        assertFalse(SmartAvoidanceTier.OFF.isEnabled)
+        assertEquals(SmartAvoidanceTier.STANDARD, SmartAvoidanceTier.fromId("unknown_id"))
+
+        // 深度息屏 >= 45s 且有安全锁屏，首次唤醒即处于已解锁态 -> 判定为进程被墓碑冻结晚醒，安全跳过
+        assertTrue(
+            isLikelyFrozenLateWake(
+                offDurationMs = FROZEN_WAKE_MIN_SCREEN_OFF_MS + 5_000L,
+                isDeviceSecure = true,
+                isKeyguardLockedAtWakeArrival = false,
+                avoidanceEnabled = true
+            )
+        )
+        // 短暂息屏再亮屏（如 3 秒内未自动上锁）、正常处于锁屏态、无密码锁屏或用户主动关闭了避让时绝不误拦截
+        assertFalse(
+            isLikelyFrozenLateWake(
+                offDurationMs = 3_000L,
+                isDeviceSecure = true,
+                isKeyguardLockedAtWakeArrival = false,
+                avoidanceEnabled = true
+            )
+        )
+        assertFalse(
+            isLikelyFrozenLateWake(
+                offDurationMs = 120_000L,
+                isDeviceSecure = true,
+                isKeyguardLockedAtWakeArrival = true,
+                avoidanceEnabled = true
+            )
+        )
+        assertFalse(
+            isLikelyFrozenLateWake(
+                offDurationMs = 120_000L,
+                isDeviceSecure = false,
+                isKeyguardLockedAtWakeArrival = false,
+                avoidanceEnabled = true
+            )
+        )
+        assertFalse(
+            isLikelyFrozenLateWake(
+                offDurationMs = 120_000L,
+                isDeviceSecure = true,
+                isKeyguardLockedAtWakeArrival = false,
+                avoidanceEnabled = false
+            )
+        )
+    }
+
+    @Test
+    fun wakeDiagnosticTracker_capsRingBufferAt12NewestFirstAndFormatsCleanOfflineSummary() {
+        WakeDiagnosticTracker.clear()
+        for (i in 1..15) {
+            WakeDiagnosticTracker.record(
+                WakeDiagnosticTracker.WakeCycleRecord(
+                    wallTimeMs = 1_767_000_000_000L + i * 1000L,
+                    triggerSource = "DisplayListener",
+                    offDurationMs = i * 5_000L,
+                    tierId = "standard",
+                    idleTimeoutMs = 1200L,
+                    initialKeyguardLocked = true,
+                    deviceSecure = true,
+                    sentinelArmedDeltaMs = 4L,
+                    unlockConfirmedDeltaMs = 820L,
+                    touchDetectedDeltaMs = if (i % 2 == 0) 1150L else null,
+                    touchPhase = if (i % 2 == 0) "post" else null,
+                    outcome = if (i % 2 == 0) "ABORT_POST_TOUCH" else "POPUP_SHOWN",
+                    totalElapsedMs = if (i % 2 == 0) 1152L else 2024L
+                )
+            )
+        }
+        val snap = WakeDiagnosticTracker.snapshot()
+        assertEquals(WakeDiagnosticTracker.MAX_ENTRIES, snap.size)
+        // 最新一条应为第 15 次（75.0s -> 1.3m）
+        assertEquals(75_000L, snap.first().offDurationMs)
+        assertEquals(20_000L, snap.last().offDurationMs)
+
+        val text = WakeDiagnosticTracker.formatReportText(
+            appVersion = "3.7",
+            deviceLine = "HONOR FNE-AN00",
+            romLine = "MagicOS",
+            serviceRunning = true,
+            serviceEnabled = true,
+            screenOnPopupEnabled = true,
+            tier = SmartAvoidanceTier.STANDARD,
+            overlayGranted = true,
+            batteryUnrestricted = true,
+            tempDndEnabled = false,
+            scheduledDndEnabled = false,
+            entries = snap
+        )
+        assertTrue(text.contains("avoid=standard(1200ms)"))
+        assertTrue(text.contains("ABORT_POST_TOUCH"))
+        assertTrue(text.contains("POPUP_SHOWN"))
+        WakeDiagnosticTracker.clear()
     }
 }

@@ -49,6 +49,7 @@ import androidx.compose.ui.res.painterResource
 import kotlinx.coroutines.flow.first
 import com.changakira.daylit.R
 import com.changakira.daylit.data.model.PendingMove
+import com.changakira.daylit.data.repository.MediaOcrRepository
 import com.changakira.daylit.data.repository.PhotoReminderRepository
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
@@ -108,6 +109,8 @@ class ConfirmDeleteActivity : ComponentActivity() {
     private val moveFailedUris = mutableListOf<String>()
     private var deletedGoneCount: Int = 0
     private var deleteFailedCount: Int = 0
+    private var roundFreedBytes: Long = 0L
+    private var showCompletionEpilogue: Boolean = false
     @Volatile private var milestoneRecorded: Boolean = false
     private var isProcessingState = mutableStateOf(false)
 
@@ -349,6 +352,9 @@ class ConfirmDeleteActivity : ComponentActivity() {
 
     private fun performActualDelete(photos: List<String>) {
         ioScope.launch {
+            val sizeByUri = runCatching {
+                photoRepository.getPhotosByUris(photos).associate { it.uri to it.size.coerceAtLeast(0L) }
+            }.getOrDefault(emptyMap())
             val failed = mutableListOf<String>()
             photos.forEach { uri ->
                 if (!photoRepository.deletePhoto(uri)) {
@@ -357,9 +363,13 @@ class ConfirmDeleteActivity : ComponentActivity() {
             }
             val goneUris = photoRepository.filterGoneUris(photos)
             val goneCount = goneUris.size
+            roundFreedBytes = goneUris.sumOf { sizeByUri[it] ?: 0L }
             if (goneUris.isNotEmpty()) {
                 runCatching {
                     PhotoReminderRepository(this@ConfirmDeleteActivity).cancelAndDeleteByUris(goneUris)
+                }
+                runCatching {
+                    MediaOcrRepository(this@ConfirmDeleteActivity).removeForUris(goneUris)
                 }
             }
             deletedGoneCount = goneCount
@@ -376,11 +386,17 @@ class ConfirmDeleteActivity : ComponentActivity() {
     }
 
     private suspend fun recordHandledMilestone() {
+        showCompletionEpilogue = runCatching {
+            preferencesRepository.completionEpilogueEnabled.first()
+        }.getOrDefault(false)
         if (milestoneRecorded) return
         milestoneRecorded = true
         val handledCount = movedSuccessCount + deletedGoneCount
         if (handledCount <= 0) return
         val after = preferencesRepository.addHandledPhotos(handledCount)
+        if (roundFreedBytes > 0L) {
+            preferencesRepository.addFreedBytes(roundFreedBytes)
+        }
         PreferencesRepository.deletedMilestone(after - handledCount, after)?.let { milestone ->
             NotificationHelper.showDeletedMilestone(this@ConfirmDeleteActivity, milestone)
         }
@@ -397,6 +413,13 @@ class ConfirmDeleteActivity : ComponentActivity() {
 
     private fun finishWithSummary() {
         val message = when {
+            showCompletionEpilogue && roundFreedBytes > 0L ->
+                getString(
+                    R.string.epilogue_toast_with_freed,
+                    PreferencesRepository.formatStorageSize(roundFreedBytes)
+                )
+            showCompletionEpilogue && movedSuccessCount > 0 && moveFailedUris.isEmpty() ->
+                getString(R.string.epilogue_toast_moved_put_down, movedSuccessCount)
             movedSuccessCount > 0 && deletedGoneCount > 0 ->
                 getString(R.string.confirm_toast_moved_and_deleted, movedSuccessCount, deletedGoneCount)
             movedSuccessCount > 0 && moveFailedUris.isNotEmpty() ->

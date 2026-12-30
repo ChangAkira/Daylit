@@ -166,8 +166,9 @@ object SessionStore {
                         (oldInfo.bucketId > 0L && liveInfo.bucketId > 0L && liveInfo.bucketId != oldInfo.bucketId) ||
                             liveInfo.albumName != oldInfo.albumName
 
-                    // 增量模式捕获的新照片不因不在常规整理相册范围而被踢出队列
+                    // 增量模式捕获的新照片或「那年今日」混入项不因不在常规整理相册范围而被踢出队列
                     val outOfScope = !selection.fromIncremental &&
+                        selection.onThisDayYearsAgo <= 0 &&
                         (enabledAlbums.isEmpty() || liveInfo.albumName !in enabledAlbums)
                     if (outOfScope) {
                         changed = true
@@ -507,6 +508,10 @@ object SessionStore {
                 .put("action", selection.action.name)
                 .put("fromNearby", selection.fromNearby)
                 .put("fromIncremental", selection.fromIncremental)
+            if (selection.onThisDayYearsAgo > 0) {
+                obj.put("onThisDayYearsAgo", selection.onThisDayYearsAgo)
+                obj.put("onThisDayExact", selection.onThisDayExact)
+            }
             if (selection.action == PhotoAction.DEFER && !selection.deferOptionId.isNullOrEmpty()) {
                 obj.put("deferOptionId", selection.deferOptionId)
             }
@@ -617,7 +622,9 @@ object SessionStore {
                         fromNearby = item.optBoolean("fromNearby", false),
                         moveTarget = if (action == PhotoAction.MARK_MOVE) moveTarget else null,
                         fromIncremental = item.optBoolean("fromIncremental", false),
-                        deferOptionId = deferOptionId
+                        deferOptionId = deferOptionId,
+                        onThisDayYearsAgo = item.optInt("onThisDayYearsAgo", 0),
+                        onThisDayExact = item.optBoolean("onThisDayExact", true)
                     )
                 )
             }

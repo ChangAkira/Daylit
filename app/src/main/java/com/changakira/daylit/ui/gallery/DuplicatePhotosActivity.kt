@@ -77,9 +77,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import android.util.Log
 import com.changakira.daylit.R
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.repository.MediaNoteRepository
+import com.changakira.daylit.data.repository.MediaOcrRepository
 import com.changakira.daylit.data.repository.PhotoReminderRepository
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
@@ -98,9 +100,9 @@ import com.changakira.daylit.util.DuplicateScanProgress
 import com.changakira.daylit.util.NotificationHelper
 import com.changakira.daylit.util.PermissionHelper
 import com.changakira.daylit.util.PhotoLocator
-import kotlinx.coroutines.launch
-import android.util.Log
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class DuplicatePhotosActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) {
@@ -131,12 +133,20 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
     val photoRepository = remember { PhotoRepository(context) }
     val preferencesRepository = remember { PreferencesRepository(context) }
     val mediaNoteRepository = remember { MediaNoteRepository(context) }
+    val mediaOcrRepository = remember { MediaOcrRepository(context) }
     val photoReminderRepository = remember { PhotoReminderRepository(context) }
 
     val lockedUris by preferencesRepository.lockedPhotoUris.collectAsState(initial = emptySet())
     val lockedAlbums by preferencesRepository.lockedAlbums.collectAsState(initial = emptySet())
     val likedList by preferencesRepository.likedPhotoUris.collectAsState(initial = emptyList())
     val likedUris = remember(likedList) { likedList.toSet() }
+    val pinnedAlbumKeyList by preferencesRepository.pinnedAlbumKeys.collectAsState(initial = emptyList())
+    val pinnedAlbumKeys = remember(pinnedAlbumKeyList) { pinnedAlbumKeyList.toSet() }
+    val notesMap by mediaNoteRepository.notesMapFlow.collectAsState(initial = emptyMap())
+    val taggedUris = remember(notesMap) { notesMap.keys }
+    val activeRemindersByUri by photoReminderRepository.activeRemindersByUriFlow.collectAsState(initial = emptyMap())
+    val remindedUris = remember(activeRemindersByUri) { activeRemindersByUri.keys }
+    var pinnedBucketIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
     var mode by remember { mutableStateOf(DuplicateMode.EXACT) }
     var scanNonce by remember { mutableIntStateOf(0) }
@@ -145,6 +155,7 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
     var progress by remember { mutableStateOf(DuplicateScanProgress(0, 0)) }
     var groups by remember { mutableStateOf<List<DuplicateGroup>>(emptyList()) }
     var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var userTouchedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isDeleting by remember { mutableStateOf(false) }
     var showConfirmDialog by remember { mutableStateOf(false) }
     var pendingSystemDeleteUris by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -160,9 +171,14 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
         runCatching { preferencesRepository.removeLikedUris(deletedSet) }
         runCatching { preferencesRepository.removeLockedUris(deletedSet) }
         runCatching { mediaNoteRepository.removeNotesForUris(deletedSet) }
+        runCatching { mediaOcrRepository.removeForUris(deletedSet) }
         runCatching { photoReminderRepository.cancelAndDeleteByUris(deletedSet) }
-        val milestone = runCatching { preferencesRepository.addHandledPhotos(uris.size) }.getOrDefault(0)
-        if (milestone > 0) {
+        val freedBytes = deletedSet.sumOf { photoByUri[it]?.size?.coerceAtLeast(0L) ?: 0L }
+        if (freedBytes > 0L) {
+            runCatching { preferencesRepository.addFreedBytes(freedBytes) }
+        }
+        val afterTotal = runCatching { preferencesRepository.addHandledPhotos(uris.size) }.getOrDefault(0)
+        PreferencesRepository.deletedMilestone(afterTotal - uris.size, afterTotal)?.let { milestone ->
             NotificationHelper.showDeletedMilestone(context, milestone)
         }
         SessionPreloader.markMediaDirty()
@@ -174,7 +190,16 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                 null
             } else {
                 val keep = if (group.suggestedKeepUri in deletedSet) {
-                    DuplicatePhotoFinder.pickBestPhotoToKeep(remaining, lockedUris, lockedAlbums, likedUris)
+                    DuplicatePhotoFinder.pickBestPhotoToKeep(
+                        photos = remaining,
+                        lockedUris = lockedUris,
+                        lockedAlbums = lockedAlbums,
+                        likedUris = likedUris,
+                        taggedUris = taggedUris,
+                        remindedUris = remindedUris,
+                        pinnedBucketIds = pinnedBucketIds,
+                        pinnedAlbumKeys = pinnedAlbumKeys
+                    )
                 } else {
                     group.suggestedKeepUri
                 }
@@ -363,8 +388,29 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
         groups = emptyList()
         progress = DuplicateScanProgress(0, 0)
         selectedUris = emptySet()
-        val autoSelectedSoFar = HashSet<String>()
-        val seenGroupPhotos = HashSet<String>()
+        userTouchedUris = emptySet()
+
+        // 在 IO/协程中一次性读取最新持久化快照，避免首帧 collectAsState 初始空集合导致推荐优先级漏判
+        val lockedUrisSnap = preferencesRepository.lockedPhotoUris.first()
+        val lockedAlbumsSnap = preferencesRepository.lockedAlbums.first()
+        val likedUrisSnap = preferencesRepository.likedPhotoUris.first().toSet()
+        val pinnedKeysSnap = preferencesRepository.pinnedAlbumKeys.first().toSet()
+        val taggedUrisSnap = mediaNoteRepository.notesMapFlow.first().keys
+        val remindedUrisSnap = photoReminderRepository.activeRemindersByUriFlow.first().keys
+        val resolvedPinnedBuckets = if (pinnedKeysSnap.isEmpty()) {
+            emptySet()
+        } else {
+            runCatching { photoRepository.getGalleryAlbums() }
+                .getOrDefault(emptyList())
+                .filter {
+                    PhotoRepository.galleryAlbumStableKey(it.bucketId, it.relativePath, it.name) in pinnedKeysSnap
+                }
+                .map { it.bucketId }
+                .filter { it > 0L }
+                .toSet()
+        }
+        pinnedBucketIds = resolvedPinnedBuckets
+
         val allPhotos = photoRepository.getAllPhotos()
         if (activeScanToken != myToken) return@LaunchedEffect
         val totalImageCount = allPhotos.count { !it.isVideo }
@@ -377,9 +423,13 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
             context = context,
             photos = allPhotos,
             mode = mode,
-            lockedUris = lockedUris,
-            lockedAlbums = lockedAlbums,
-            likedUris = likedUris,
+            lockedUris = lockedUrisSnap,
+            lockedAlbums = lockedAlbumsSnap,
+            likedUris = likedUrisSnap,
+            taggedUris = taggedUrisSnap,
+            remindedUris = remindedUrisSnap,
+            pinnedBucketIds = resolvedPinnedBuckets,
+            pinnedAlbumKeys = pinnedKeysSnap,
             onProgress = { nextProgress ->
                 scope.launch {
                     if (activeScanToken == myToken) {
@@ -391,24 +441,28 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                 scope.launch {
                     if (activeScanToken != myToken) return@launch
                     groups = partialGroups
-                    // 增量自动勾选新发现组里的推荐待删项，不影响用户已手动调整过的选择
-                    val recommended = DuplicatePhotoFinder.computeDefaultDeleteSelection(
-                        partialGroups, lockedUris, lockedAlbums
+                    selectedUris = DuplicatePhotoFinder.reconcileStreamingSelection(
+                        groups = partialGroups,
+                        currentSelection = selectedUris,
+                        userTouchedUris = userTouchedUris,
+                        lockedUris = lockedUrisSnap,
+                        lockedAlbums = lockedAlbumsSnap
                     )
-                    val newlyAddedUris = partialGroups.flatMap { g -> g.photos.map { it.uri } }.toSet()
-                    val fresh = recommended.filter { it !in seenGroupPhotos && it !in autoSelectedSoFar }
-                    if (fresh.isNotEmpty()) {
-                        autoSelectedSoFar.addAll(fresh)
-                        selectedUris = selectedUris + fresh
-                    }
-                    seenGroupPhotos.addAll(newlyAddedUris)
                 }
             }
         )
         if (activeScanToken != myToken) return@LaunchedEffect
         groups = found
-        if (found.isEmpty()) {
-            selectedUris = emptySet()
+        selectedUris = if (found.isEmpty()) {
+            emptySet()
+        } else {
+            DuplicatePhotoFinder.reconcileStreamingSelection(
+                groups = found,
+                currentSelection = selectedUris,
+                userTouchedUris = userTouchedUris,
+                lockedUris = lockedUrisSnap,
+                lockedAlbums = lockedAlbumsSnap
+            )
         }
         isScanning = false
     }
@@ -674,6 +728,7 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TextButton(
                                     onClick = {
+                                        userTouchedUris = emptySet()
                                         selectedUris = DuplicatePhotoFinder.computeDefaultDeleteSelection(
                                             groups, lockedUris, lockedAlbums
                                         )
@@ -683,7 +738,10 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                                     Text(stringResource(R.string.dup_smart_select), fontSize = 12.sp)
                                 }
                                 TextButton(
-                                    onClick = { selectedUris = emptySet() },
+                                    onClick = {
+                                        userTouchedUris = groups.flatMap { g -> g.photos.map { it.uri } }.toSet()
+                                        selectedUris = emptySet()
+                                    },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
                                     Text(stringResource(R.string.dup_clear_select), fontSize = 12.sp)
@@ -711,6 +769,7 @@ private fun DuplicatePhotosScreen(onBack: () -> Unit) {
                                     if (PreferencesRepository.isItemLocked(photo.uri, photo.albumName, lockedUris, lockedAlbums)) {
                                         Toast.makeText(context, R.string.locked_delete_blocked, Toast.LENGTH_SHORT).show()
                                     } else {
+                                        userTouchedUris = userTouchedUris + photo.uri
                                         selectedUris = if (photo.uri in selectedUris) {
                                             selectedUris - photo.uri
                                         } else {

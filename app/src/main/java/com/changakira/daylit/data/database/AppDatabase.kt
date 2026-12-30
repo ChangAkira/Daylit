@@ -8,11 +8,13 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.changakira.daylit.data.dao.DeletedPhotoDao
 import com.changakira.daylit.data.dao.MediaNoteDao
+import com.changakira.daylit.data.dao.MediaOcrDao
 import com.changakira.daylit.data.dao.PhotoInfoDao
 import com.changakira.daylit.data.dao.PhotoReminderDao
 import com.changakira.daylit.data.dao.ReviewedPhotoDao
 import com.changakira.daylit.data.model.DeletedPhotoRecord
 import com.changakira.daylit.data.model.MediaNote
+import com.changakira.daylit.data.model.MediaOcrRecord
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.model.PhotoReminder
 import com.changakira.daylit.data.model.ReviewedPhoto
@@ -23,9 +25,10 @@ import com.changakira.daylit.data.model.ReviewedPhoto
         DeletedPhotoRecord::class,
         ReviewedPhoto::class,
         MediaNote::class,
-        PhotoReminder::class
+        PhotoReminder::class,
+        MediaOcrRecord::class
     ],
-    version = 5,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -34,6 +37,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun reviewedPhotoDao(): ReviewedPhotoDao
     abstract fun mediaNoteDao(): MediaNoteDao
     abstract fun photoReminderDao(): PhotoReminderDao
+    abstract fun mediaOcrDao(): MediaOcrDao
 
     companion object {
         @Volatile
@@ -91,6 +95,36 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `media_ocr_index` (
+                        `uri` TEXT NOT NULL,
+                        `mediaId` INTEGER NOT NULL,
+                        `fingerprint` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `fullText` TEXT NOT NULL,
+                        `normalizedText` TEXT NOT NULL,
+                        `hasText` INTEGER NOT NULL,
+                        `indexedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`uri`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_ocr_index_fingerprint` ON `media_ocr_index` (`fingerprint`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_ocr_index_mediaId` ON `media_ocr_index` (`mediaId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_ocr_index_hasText` ON `media_ocr_index` (`hasText`)")
+            }
+        }
+
+        // v6 -> v7：升级为 PP-OCRv5 + 短边保真长图切片引擎，清空旧引擎残留缓存以便重新高精度识别
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DELETE FROM `media_ocr_index`")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -98,7 +132,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "photos_manager_database"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

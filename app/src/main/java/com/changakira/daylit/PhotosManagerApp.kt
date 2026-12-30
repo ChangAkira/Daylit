@@ -35,6 +35,7 @@ class PhotosManagerApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         com.changakira.daylit.util.LocaleHelper.initOnAppStart(this)
+        com.changakira.daylit.util.PpOcrV5Native.bindAppContext(this)
         val repository = PreferencesRepository(applicationContext)
         // 在主线程立即同步收集已去重的主题、液态玻璃与自定义背景状态，避免后台线程并发写入 Compose Snapshot 状态引发锁竞争与重绘抖动
         val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -67,6 +68,15 @@ class PhotosManagerApp : Application(), ImageLoaderFactory {
         }
         TempDndManager.startObserving(applicationContext)
         com.changakira.daylit.util.DndController.startObserving(applicationContext)
+        appScope.launch(Dispatchers.IO) {
+            runCatching {
+                val chargingOcr = repository.ocrChargingAutoEnabled
+                    .catch { emit(false) }
+                chargingOcr.collect { enabled ->
+                    com.changakira.daylit.worker.OcrChargingWorker.syncSchedule(applicationContext, enabled)
+                }
+            }
+        }
     }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)

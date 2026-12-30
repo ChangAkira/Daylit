@@ -383,8 +383,8 @@ fun EmbeddedPhotoReminderSheet(
                             isDark = isDark,
                             enabled = true,
                             cornerRadius = 24.dp,
-                            blurRadius = if (liquidGlassEnabled) 18.dp else 16.dp,
-                            refraction = 14.dp,
+                            blurRadius = if (liquidGlassEnabled) 22.dp else 18.dp,
+                            flatSheet = true,
                             gaussianBlurOnly = !liquidGlassEnabled
                         )
                     } else {

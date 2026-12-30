@@ -7,12 +7,17 @@ import android.util.Log
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.model.PhotoSelection
 import com.changakira.daylit.data.repository.IncrementalScope
+import com.changakira.daylit.data.repository.MediaOcrRepository
 import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.session.SessionPreloader
 import com.changakira.daylit.data.session.SessionStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -26,6 +31,7 @@ object IncrementalPhotoTracker {
     private const val TAG = "IncrementalPhotoTracker"
     private const val WATERMARK_LOOKBACK_SEC = 2L
     private val scanMutex = Mutex()
+    private val bgOcrScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     internal fun shouldIncludeAlbum(
         albumName: String,
@@ -150,6 +156,12 @@ object IncrementalPhotoTracker {
         }
 
         if (filtered.matchedPhotos.isEmpty()) return 0
+
+        // 顺手为新增截图/照片静默建立离线文字索引（低优先级串行，不阻塞增量入队）
+        val newPhotosSnapshot = filtered.matchedPhotos.take(12)
+        bgOcrScope.launch {
+            runCatching { MediaOcrRepository(appContext).indexOpportunistically(newPhotosSnapshot, maxCount = 12) }
+        }
 
         val newSelections = filtered.matchedPhotos.map { photo ->
             PhotoSelection(photoInfo = photo, fromIncremental = true)

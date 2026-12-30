@@ -49,10 +49,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +81,7 @@ import com.changakira.daylit.ui.theme.PHOTOSMANAGERTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -274,6 +277,7 @@ class PuzzleGameActivity : ComponentActivity() {
 @Composable
 private fun PuzzleGameScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val preferencesRepository = remember { PreferencesRepository(context.applicationContext) }
     val photoRepository = remember { PhotoRepository(context.applicationContext) }
 
@@ -299,6 +303,8 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
         }
     }
 
+    val activePhoto = likedPhotos.getOrNull(currentPhotoIndex)
+
     // 仅从「喜欢」相册读取图片（自动过滤视频）
     LaunchedEffect(Unit) {
         isLoadingLikes = true
@@ -311,8 +317,6 @@ private fun PuzzleGameScreen(onBack: () -> Unit) {
         currentPhotoIndex = 0
         isLoadingLikes = false
     }
-
-    val activePhoto = likedPhotos.getOrNull(currentPhotoIndex)
 
     LaunchedEffect(activePhoto?.uri, gridSize, puzzleMode, roundToken) {
         val photo = activePhoto ?: run {

@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -407,14 +408,26 @@ fun MainScreen(
         .collectAsState(initial = PreferencesRepository.DEFAULT_SORTING_MODE)
     val tempDndEnabled by preferencesRepository.tempDndEnabled
         .collectAsState(initial = false)
+    val totalHandledCount by preferencesRepository.totalDeletedPhotos
+        .collectAsState(initial = 0)
+    val totalFreedBytes by preferencesRepository.totalFreedBytes
+        .collectAsState(initial = 0L)
+    val hasPreV37History by preferencesRepository.hasPreV37SortHistory
+        .collectAsState(initial = false)
     val lastSeenVersion by preferencesRepository.lastSeenChangelogVersion.collectAsState(initial = null)
-    val appVersion = remember(context) {
+    val pkgInfo = remember(context) {
         runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty()
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }.getOrNull()
+    }
+    val appVersion = remember(pkgInfo) { pkgInfo?.versionName.orEmpty() }
+    LaunchedEffect(pkgInfo) {
+        val upgraded = pkgInfo != null && (pkgInfo.lastUpdateTime - pkgInfo.firstInstallTime) > 60_000L
+        preferencesRepository.ensurePreV37HistoryFlagInitialized(isUpgradedInstall = upgraded)
     }
     val hasUnreadChangelog = appVersion.isNotBlank() && lastSeenVersion != null && lastSeenVersion != appVersion
     var showChangelogDialog by remember { mutableStateOf(false) }
+    var showStatsInfoDialog by remember { mutableStateOf(false) }
     val whatsNewItems = stringArrayResource(R.array.home_whats_new_items)
 
     val serviceStatus = resolveHomeServiceStatus(
@@ -513,6 +526,50 @@ fun MainScreen(
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        if (totalHandledCount > 0 || totalFreedBytes > 0L) {
+            Spacer(modifier = Modifier.height(6.dp))
+            val statsLabel = when {
+                totalFreedBytes > 0L && hasPreV37History -> stringResource(
+                    R.string.home_cumulative_stats_since_v37,
+                    totalHandledCount,
+                    PreferencesRepository.formatStorageSize(totalFreedBytes)
+                )
+                totalFreedBytes > 0L -> stringResource(
+                    R.string.home_cumulative_stats_with_space,
+                    totalHandledCount,
+                    PreferencesRepository.formatStorageSize(totalFreedBytes)
+                )
+                hasPreV37History -> stringResource(
+                    R.string.home_cumulative_stats_count_since_v37,
+                    totalHandledCount
+                )
+                else -> stringResource(
+                    R.string.home_cumulative_stats_count_only,
+                    totalHandledCount
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { showStatsInfoDialog = true }
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = statsLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                )
+                Icon(
+                    painter = painterResource(R.drawable.ic_warning),
+                    contentDescription = stringResource(R.string.home_stats_info_title),
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.68f),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(28.dp))
 
@@ -701,6 +758,35 @@ fun MainScreen(
     }
     }
 
+    if (showStatsInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showStatsInfoDialog = false },
+            title = {
+                Text(
+                    text = stringResource(R.string.home_stats_info_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(
+                        R.string.home_stats_info_body,
+                        totalHandledCount,
+                        PreferencesRepository.formatStorageSize(totalFreedBytes)
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showStatsInfoDialog = false }) {
+                    Text(stringResource(R.string.reminder_done_btn))
+                }
+            }
+        )
+    }
+
     if (showChangelogDialog) {
         AlertDialog(
             onDismissRequest = { showChangelogDialog = false },
@@ -732,7 +818,8 @@ fun MainScreen(
             text = {
                 val changelogReleases = remember(context) {
                     listOf(
-                        "v3.6.2" to context.resources.getStringArray(R.array.home_whats_new_items),
+                        "v3.7" to context.resources.getStringArray(R.array.home_whats_new_items),
+                        "v3.6.2" to context.resources.getStringArray(R.array.changelog_v362_items),
                         "v3.6.1" to context.resources.getStringArray(R.array.changelog_v361_items),
                         "v3.6" to context.resources.getStringArray(R.array.changelog_v36_items),
                         "v3.5" to context.resources.getStringArray(R.array.changelog_v35_items),

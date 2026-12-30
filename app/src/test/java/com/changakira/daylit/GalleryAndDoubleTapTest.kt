@@ -112,6 +112,18 @@ class GalleryAndDoubleTapTest {
 
         // 全部相册列表按返回 -> null（直接关闭独立任务栈并回到原应用）
         assertNull(galleryPopDestination(albumList!!, originUri = originUri, originAvailable = true))
+
+        // 从全部相册搜索/标签筛选直达大图查看 -> 返回直接回到全部相册列表（保留搜索结果）
+        val searchViewer = GalleryDestination.PhotoViewer(
+            bucketId = -1739773001L,
+            albumName = "Camera",
+            initialUri = originUri,
+            openedFromAlbumList = true
+        )
+        assertEquals(
+            GalleryDestination.AlbumList,
+            galleryPopDestination(searchViewer, originUri = originUri, originAvailable = true)
+        )
     }
 
     @Test

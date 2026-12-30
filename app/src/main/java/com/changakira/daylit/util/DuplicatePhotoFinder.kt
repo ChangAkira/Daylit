@@ -44,14 +44,44 @@ object DuplicatePhotoFinder {
     private const val PARTIAL_CHUNK_BYTES = 8 * 1024
 
     /**
+     * 判断照片所属相册是否已置顶：
+     * - 运行时优先用 `getGalleryAlbums()` 解析得到的精确 [pinnedBucketIds] 匹配；
+     * - 若缺少 bucketId（或单测仅传入 [pinnedAlbumKeys]），回退按稳定键目录叶名/相册名匹配。
+     */
+    fun isPhotoInPinnedAlbum(
+        photo: PhotoInfo,
+        pinnedBucketIds: Set<Long> = emptySet(),
+        pinnedAlbumKeys: Set<String> = emptySet()
+    ): Boolean {
+        if (pinnedBucketIds.isNotEmpty() && photo.bucketId > 0L && photo.bucketId in pinnedBucketIds) {
+            return true
+        }
+        if (pinnedAlbumKeys.isEmpty()) return false
+        val cleanName = photo.albumName.trim().lowercase()
+        if (cleanName.isEmpty()) return false
+        if ("n:$cleanName" in pinnedAlbumKeys) return true
+        if (pinnedBucketIds.isEmpty() || photo.bucketId <= 0L) {
+            return pinnedAlbumKeys.any { key ->
+                key.startsWith("p:") &&
+                    key.removePrefix("p:").trimEnd('/').substringAfterLast('/').equals(cleanName, ignoreCase = true)
+            }
+        }
+        return false
+    }
+
+    /**
      * 在一组重复/相似照片中挑选最值得保留的一张：
-     * 优先级：已加锁（单张或所在相册加锁） > 已喜欢 > 分辨率最高（宽×高） > 文件体积最大 > 最早添加。
+     * 优先级：已加锁（单张或整册加锁） > 已喜欢 > 已设待办提醒 > 已打标签 > 所在相册已置顶 > 真实分辨率最高（宽×高） > 文件体积最大 > 最早添加。
      */
     fun pickBestPhotoToKeep(
         photos: List<PhotoInfo>,
         lockedUris: Set<String> = emptySet(),
         lockedAlbums: Set<String> = emptySet(),
-        likedUris: Set<String> = emptySet()
+        likedUris: Set<String> = emptySet(),
+        taggedUris: Set<String> = emptySet(),
+        remindedUris: Set<String> = emptySet(),
+        pinnedBucketIds: Set<Long> = emptySet(),
+        pinnedAlbumKeys: Set<String> = emptySet()
     ): String {
         if (photos.isEmpty()) return ""
         val best = photos.sortedWith(
@@ -59,12 +89,36 @@ object DuplicatePhotoFinder {
                 PreferencesRepository.isItemLocked(it.uri, it.albumName, lockedUris, lockedAlbums)
             }
                 .thenByDescending { it.uri in likedUris }
+                .thenByDescending { it.uri in remindedUris }
+                .thenByDescending { it.uri in taggedUris }
+                .thenByDescending { isPhotoInPinnedAlbum(it, pinnedBucketIds, pinnedAlbumKeys) }
                 .thenByDescending { it.width.toLong().coerceAtLeast(0L) * it.height.toLong().coerceAtLeast(0L) }
                 .thenByDescending { it.size }
                 .thenBy { it.dateAdded }
                 .thenBy { it.uri }
         ).first()
         return best.uri
+    }
+
+    /**
+     * 流式扫描批次刷新时同步自动勾选集合：
+     * - 未被用户手动点选过的照片，始终严格对齐最新推荐待删集合（解决同组中途扫到更高清原图时，旧低清保留项未被补勾选的问题）；
+     * - 用户手动勾选或取消勾选过的照片（[userTouchedUris]），完整尊重用户手动决定。
+     */
+    fun reconcileStreamingSelection(
+        groups: List<DuplicateGroup>,
+        currentSelection: Set<String>,
+        userTouchedUris: Set<String>,
+        lockedUris: Set<String> = emptySet(),
+        lockedAlbums: Set<String> = emptySet()
+    ): Set<String> {
+        val liveUris = groups.flatMapTo(HashSet()) { g -> g.photos.map { it.uri } }
+        val recommended = computeDefaultDeleteSelection(groups, lockedUris, lockedAlbums)
+        val preservedManual = currentSelection.filterTo(LinkedHashSet()) {
+            it in userTouchedUris && it in liveUris
+        }
+        val autoRecommended = recommended.filterTo(LinkedHashSet()) { it !in userTouchedUris }
+        return preservedManual + autoRecommended
     }
 
     /**
@@ -115,7 +169,11 @@ object DuplicatePhotoFinder {
         items: List<Pair<PhotoInfo, String>>,
         lockedUris: Set<String> = emptySet(),
         lockedAlbums: Set<String> = emptySet(),
-        likedUris: Set<String> = emptySet()
+        likedUris: Set<String> = emptySet(),
+        taggedUris: Set<String> = emptySet(),
+        remindedUris: Set<String> = emptySet(),
+        pinnedBucketIds: Set<Long> = emptySet(),
+        pinnedAlbumKeys: Set<String> = emptySet()
     ): List<DuplicateGroup> {
         if (items.size < 2) return emptyList()
         return items
@@ -130,7 +188,11 @@ object DuplicatePhotoFinder {
                     photos = uniquePhotos,
                     lockedUris = lockedUris,
                     lockedAlbums = lockedAlbums,
-                    likedUris = likedUris
+                    likedUris = likedUris,
+                    taggedUris = taggedUris,
+                    remindedUris = remindedUris,
+                    pinnedBucketIds = pinnedBucketIds,
+                    pinnedAlbumKeys = pinnedAlbumKeys
                 )
             }
             .sortedWith(
@@ -147,7 +209,11 @@ object DuplicatePhotoFinder {
         maxHammingDistance: Int = DEFAULT_SIMILAR_HAMMING_THRESHOLD,
         lockedUris: Set<String> = emptySet(),
         lockedAlbums: Set<String> = emptySet(),
-        likedUris: Set<String> = emptySet()
+        likedUris: Set<String> = emptySet(),
+        taggedUris: Set<String> = emptySet(),
+        remindedUris: Set<String> = emptySet(),
+        pinnedBucketIds: Set<Long> = emptySet(),
+        pinnedAlbumKeys: Set<String> = emptySet()
     ): List<DuplicateGroup> {
         if (items.size < 2) return emptyList()
         val sorted = items.distinctBy { it.first.uri }.sortedByDescending { it.first.dateAdded }
@@ -180,7 +246,11 @@ object DuplicatePhotoFinder {
                 photos = cluster.members,
                 lockedUris = lockedUris,
                 lockedAlbums = lockedAlbums,
-                likedUris = likedUris
+                likedUris = likedUris,
+                taggedUris = taggedUris,
+                remindedUris = remindedUris,
+                pinnedBucketIds = pinnedBucketIds,
+                pinnedAlbumKeys = pinnedAlbumKeys
             )
         }.sortedWith(
             compareByDescending<DuplicateGroup> { it.reclaimableBytes }
@@ -194,9 +264,22 @@ object DuplicatePhotoFinder {
         photos: List<PhotoInfo>,
         lockedUris: Set<String>,
         lockedAlbums: Set<String>,
-        likedUris: Set<String>
+        likedUris: Set<String>,
+        taggedUris: Set<String> = emptySet(),
+        remindedUris: Set<String> = emptySet(),
+        pinnedBucketIds: Set<Long> = emptySet(),
+        pinnedAlbumKeys: Set<String> = emptySet()
     ): DuplicateGroup {
-        val suggestedKeep = pickBestPhotoToKeep(photos, lockedUris, lockedAlbums, likedUris)
+        val suggestedKeep = pickBestPhotoToKeep(
+            photos = photos,
+            lockedUris = lockedUris,
+            lockedAlbums = lockedAlbums,
+            likedUris = likedUris,
+            taggedUris = taggedUris,
+            remindedUris = remindedUris,
+            pinnedBucketIds = pinnedBucketIds,
+            pinnedAlbumKeys = pinnedAlbumKeys
+        )
         val ordered = photos.sortedWith(
             compareByDescending<PhotoInfo> { it.uri == suggestedKeep }
                 .thenByDescending { it.dateAdded }
@@ -221,6 +304,10 @@ object DuplicatePhotoFinder {
         lockedUris: Set<String>,
         lockedAlbums: Set<String>,
         likedUris: Set<String>,
+        taggedUris: Set<String> = emptySet(),
+        remindedUris: Set<String> = emptySet(),
+        pinnedBucketIds: Set<Long> = emptySet(),
+        pinnedAlbumKeys: Set<String> = emptySet(),
         onProgress: (DuplicateScanProgress) -> Unit = {},
         onBatchUpdated: (List<DuplicateGroup>) -> Unit = {}
     ): List<DuplicateGroup> = withContext(Dispatchers.IO) {
@@ -237,6 +324,10 @@ object DuplicatePhotoFinder {
                 lockedUris = lockedUris,
                 lockedAlbums = lockedAlbums,
                 likedUris = likedUris,
+                taggedUris = taggedUris,
+                remindedUris = remindedUris,
+                pinnedBucketIds = pinnedBucketIds,
+                pinnedAlbumKeys = pinnedAlbumKeys,
                 onProgress = onProgress,
                 onBatchUpdated = onBatchUpdated
             )
@@ -246,6 +337,10 @@ object DuplicatePhotoFinder {
                 lockedUris = lockedUris,
                 lockedAlbums = lockedAlbums,
                 likedUris = likedUris,
+                taggedUris = taggedUris,
+                remindedUris = remindedUris,
+                pinnedBucketIds = pinnedBucketIds,
+                pinnedAlbumKeys = pinnedAlbumKeys,
                 onProgress = onProgress,
                 onBatchUpdated = onBatchUpdated
             )
@@ -258,6 +353,10 @@ object DuplicatePhotoFinder {
         lockedUris: Set<String>,
         lockedAlbums: Set<String>,
         likedUris: Set<String>,
+        taggedUris: Set<String>,
+        remindedUris: Set<String>,
+        pinnedBucketIds: Set<Long>,
+        pinnedAlbumKeys: Set<String>,
         onProgress: (DuplicateScanProgress) -> Unit,
         onBatchUpdated: (List<DuplicateGroup>) -> Unit
     ): List<DuplicateGroup> {
@@ -326,13 +425,18 @@ object DuplicatePhotoFinder {
                 for (photo in colliding) {
                     coroutineContext.ensureActive()
                     val fullHash = computeFullSha256(context, photo.uri) ?: continue
-                    fullPairs.add(photo to fullHash)
+                    val enriched = enrichDimensionsIfNeeded(context, photo)
+                    fullPairs.add(enriched to fullHash)
                 }
                 val newGroups = groupByExactKey(
                     items = fullPairs,
                     lockedUris = lockedUris,
                     lockedAlbums = lockedAlbums,
-                    likedUris = likedUris
+                    likedUris = likedUris,
+                    taggedUris = taggedUris,
+                    remindedUris = remindedUris,
+                    pinnedBucketIds = pinnedBucketIds,
+                    pinnedAlbumKeys = pinnedAlbumKeys
                 )
                 if (newGroups.isNotEmpty()) {
                     discovered.addAll(newGroups)
@@ -368,12 +472,22 @@ object DuplicatePhotoFinder {
                 .thenBy { it.id }
         )
 
+    private data class DHashWithBounds(
+        val hash: Long,
+        val width: Int,
+        val height: Int
+    )
+
     private suspend fun scanSimilarDuplicates(
         context: Context,
         images: List<PhotoInfo>,
         lockedUris: Set<String>,
         lockedAlbums: Set<String>,
         likedUris: Set<String>,
+        taggedUris: Set<String>,
+        remindedUris: Set<String>,
+        pinnedBucketIds: Set<Long>,
+        pinnedAlbumKeys: Set<String>,
         onProgress: (DuplicateScanProgress) -> Unit,
         onBatchUpdated: (List<DuplicateGroup>) -> Unit
     ): List<DuplicateGroup> {
@@ -385,10 +499,19 @@ object DuplicatePhotoFinder {
         var dirtySinceEmit = false
         var lastEmitAt = 0L
 
-        for (photo in ordered) {
+        for (rawPhoto in ordered) {
             coroutineContext.ensureActive()
-            val dHash = computePhotoDHash(context, photo.uri)
-            if (dHash != null) {
+            val dHashResult = computePhotoDHashWithBounds(context, rawPhoto.uri)
+            if (dHashResult != null) {
+                // 直接回填 BitmapFactory 解析出的真实像素宽高，修正 MediaStore 缺失(0×0)或过期宽高导致的误判
+                val photo = if (dHashResult.width > 0 && dHashResult.height > 0 &&
+                    (rawPhoto.width != dHashResult.width || rawPhoto.height != dHashResult.height)
+                ) {
+                    rawPhoto.copy(width = dHashResult.width, height = dHashResult.height)
+                } else {
+                    rawPhoto
+                }
+                val dHash = dHashResult.hash
                 var bestCluster: Cluster? = null
                 var bestDist = Int.MAX_VALUE
                 for (cluster in clusters) {
@@ -425,7 +548,11 @@ object DuplicatePhotoFinder {
                         clusters = clusters.map { it.anchorHash to it.members.toList() },
                         lockedUris = lockedUris,
                         lockedAlbums = lockedAlbums,
-                        likedUris = likedUris
+                        likedUris = likedUris,
+                        taggedUris = taggedUris,
+                        remindedUris = remindedUris,
+                        pinnedBucketIds = pinnedBucketIds,
+                        pinnedAlbumKeys = pinnedAlbumKeys
                     )
                     if (snapshot.isNotEmpty()) {
                         onBatchUpdated(snapshot)
@@ -437,7 +564,11 @@ object DuplicatePhotoFinder {
             clusters = clusters.map { it.anchorHash to it.members.toList() },
             lockedUris = lockedUris,
             lockedAlbums = lockedAlbums,
-            likedUris = likedUris
+            likedUris = likedUris,
+            taggedUris = taggedUris,
+            remindedUris = remindedUris,
+            pinnedBucketIds = pinnedBucketIds,
+            pinnedAlbumKeys = pinnedAlbumKeys
         )
         onBatchUpdated(finalGroups)
         return finalGroups
@@ -447,7 +578,11 @@ object DuplicatePhotoFinder {
         clusters: List<Pair<Long, List<PhotoInfo>>>,
         lockedUris: Set<String>,
         lockedAlbums: Set<String>,
-        likedUris: Set<String>
+        likedUris: Set<String>,
+        taggedUris: Set<String>,
+        remindedUris: Set<String>,
+        pinnedBucketIds: Set<Long>,
+        pinnedAlbumKeys: Set<String>
     ): List<DuplicateGroup> = clusters.mapIndexedNotNull { index, (anchorHash, members) ->
         if (members.size < 2) return@mapIndexedNotNull null
         buildGroup(
@@ -456,9 +591,29 @@ object DuplicatePhotoFinder {
             photos = members,
             lockedUris = lockedUris,
             lockedAlbums = lockedAlbums,
-            likedUris = likedUris
+            likedUris = likedUris,
+            taggedUris = taggedUris,
+            remindedUris = remindedUris,
+            pinnedBucketIds = pinnedBucketIds,
+            pinnedAlbumKeys = pinnedAlbumKeys
         )
     }.let(::sortGroupsBySavings)
+
+    private fun enrichDimensionsIfNeeded(context: Context, photo: PhotoInfo): PhotoInfo {
+        if (photo.width > 0 && photo.height > 0) return photo
+        val uri = runCatching { Uri.parse(photo.uri) }.getOrNull() ?: return photo
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+        }
+        return if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            photo.copy(width = bounds.outWidth, height = bounds.outHeight)
+        } else {
+            photo
+        }
+    }
 
     private fun computePartialHash(context: Context, photo: PhotoInfo): String? {
         val uri = runCatching { Uri.parse(photo.uri) }.getOrNull() ?: return null
@@ -508,17 +663,19 @@ object DuplicatePhotoFinder {
         }.getOrNull()
     }
 
-    private fun computePhotoDHash(context: Context, uriString: String): Long? {
+    private fun computePhotoDHashWithBounds(context: Context, uriString: String): DHashWithBounds? {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, bounds)
             }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val realWidth = bounds.outWidth
+            val realHeight = bounds.outHeight
+            if (realWidth <= 0 || realHeight <= 0) return null
 
             var sampleSize = 1
-            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            val maxDim = maxOf(realWidth, realHeight)
             while (maxDim / (sampleSize * 2) >= 64) {
                 sampleSize *= 2
             }
@@ -545,7 +702,11 @@ object DuplicatePhotoFinder {
                     val b = px and 0xFF
                     (r * 299 + g * 587 + b * 114) / 1000
                 }
-                computeDHash64(gray)
+                DHashWithBounds(
+                    hash = computeDHash64(gray),
+                    width = realWidth,
+                    height = realHeight
+                )
             } finally {
                 if (!scaled.isRecycled) scaled.recycle()
             }

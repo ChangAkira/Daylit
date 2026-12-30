@@ -19,15 +19,29 @@
     <string name="home_open_gallery">相册</string>
     <string name="home_open_settings">设置</string>
     <string name="home_battery_title">电池优化</string>
-    <string name="home_battery_body">请设为「无限制」，避免应用在后台被清理导致亮屏不弹出</string>
+    <string name="home_battery_body">请设为「无限制」，避免应用在后台被清理</string>
     <string name="home_battery_settings">前往设置</string>
     <string name="home_autostart_title">自启动与后台运行</string>
-    <string name="home_autostart_body">建议在系统应用启动管理中允许自启动与后台活动，确保亮屏正常触发整理</string>
+    <string name="home_autostart_body">请在系统应用启动管理中允许自启动与后台活动，确保正常触发</string>
     <string name="home_autostart_restricted_body">检测到系统已限制见光的后台运行，请前往应用设置解除后台限制并允许自启动</string>
     <string name="home_autostart_dismiss">不再提示</string>
     <string name="home_changelog_title">更新说明</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
+        <item>简略版1：新增了OCR功能，您现在需要去相册-右上角三个点-提取文字管理查看状态。</item>
+        <item>简略版2：亮屏自动触发整理变为可选项，且亮屏后很快你就开始用手机就不会弹窗，亮屏后你一段时间里啥也没干才弹窗。现在分享图片前可以去除照片中的隐私。</item>
+        <item>简略版3：现在你的喜欢、标签等可以备份（注意不是图片备份！）。新增那年今日。新增置顶相册功能。更全面的图片元数据信息显示。一些ui改进和bug修复。</item>
+        <item>以下是详细版：</item>
+        <item>1. 更低侵入式的整理：现在可以选择是否允许亮屏自动触发整理或仅允许主动唤起整理。此外，加入了智能退避：解锁手机后一段时间内无动作才触发整理。</item>
+        <item>2. 新增「隐私脱敏分享」：在整理弹窗与相册大图页点击分享可一键抹除 GPS 定位与拍摄设备 EXIF 信息，并支持直接点选图中文字或手绘框选打码（不改原图）。</item>
+        <item>3. 新增「图中文字识别（PP-OCRv5）」与「按图片内文字搜图」。建议进入相册-右上角三个点-提取文字管理查看状态。</item>
+        <item>4. 新增「数据备份与换机恢复」：请注意，本功能是备份您的标签、喜欢、上锁等，而不是备份您的图片。换机后，您的图片需要通过其他途径自行导入，然后导入见光备份，可自动认领以前的喜欢、标签等状态。</item>
+        <item>5. 新增「那年今日 · 见光拾遗」（每日首轮整理混入 1 张往年同日照片）、首页「累计腾出空间」统计与「整理完成放下手机」提示；修复弹窗半透明玻璃底层阴影框光效问题。</item>
+        <item>6. 升级为统一全开源单包架构（零闭源 SDK、零网络权限），采用标准 OpenJDK 可复现签名体系，全面兼容 F-Droid 纯净开源规范。</item>
+        <item>7. 修复了图片去重时推荐保留策略中存在的部分bug。新增置顶相册功能。修复与优化了自定义相册顺序和按标签排序中的一些bug和表现。</item>
+        <item>8.图片信息和元数据的提取更全面了，并支持在地图软件中打开图片拍摄的经纬度对应地点。</item>
+    </string-array>
+    <string-array name="changelog_v362_items">
         <item>修复在旧机型部分系统上无法正常重命名相册和移动图片的问题。修复重命名相册可能带来的隐患问题。</item>
         <item>修复「全部判断完成」与「延迟处理」的冲突。</item>
         <item>优化了部分动画的速度。</item>
@@ -171,9 +185,9 @@
     <string name="about_license_value">MIT</string>
 
     <string name="update_dialog_title">获取更新</string>
-    <string name="update_dialog_subtitle">可前往以下任一渠道查看并下载最新版本：</string>
+    <string name="update_dialog_subtitle">本软件不请求网络权限，无法检测是否有新版本。您需要自行前往以下任一渠道查看并下载最新版。</string>
     <string name="update_channel_lanzou">蓝奏云</string>
-    <string name="update_channel_lanzou_sub">密码：%1$s（点击自动复制密码并前往）</string>
+    <string name="update_channel_lanzou_sub">密码：%1$s（点击复制密码并前往）</string>
     <string name="update_lanzou_copied_toast">已复制密码 %1$s，正在打开蓝奏云</string>
     <string name="update_channel_github">GitHub</string>
     <string name="update_channel_github_sub">GitHub Releases 官方发行页</string>
@@ -252,6 +266,7 @@
         <item>四种整理模式</item>
         <item>整理操作</item>
         <item>组织操作</item>
+        <item>图片文字提取</item>
         <item>确认后才执行</item>
         <item>所需权限</item>
         
@@ -278,6 +293,8 @@
             延迟：长按该按钮呼出轮盘，移动手指并松开来选择延迟多久后再整理这张图片。\n
             喜欢：给该图片点赞，该图片会收入到“喜欢”相册中。\n
         </item>
+        <item>请前往相册-右上角三个点-提取文字管理查看状态。\n
+        </item>
         <item>二次确认。可返回重新选择。\n
         </item>
         <item>相册权限用于读取照片与视频，悬浮窗用于在亮屏整理与待办到期时弹出卡片，通知用于维持后台运行与待办提醒。\n
@@ -298,8 +315,10 @@
         <item>四种模式.jpg</item>
         <item>功能图1.jpg</item>
         <item>功能图2.jpg;功能图3.jpg</item>
+        <item></item>
         <item>二次确认.jpg</item>
         <item></item>
+        
         <item></item>
     </string-array>
 
@@ -518,7 +537,7 @@
     <string name="gallery_search_in_album_btn">搜索标签</string>
     <string name="gallery_note_matches_section">匹配标签的照片与视频（%1$d）</string>
     <string name="gallery_albums_section">匹配相册（%1$d）</string>
-    <string name="gallery_search_all_empty">没有匹配的相册或标签内容</string>
+    <string name="gallery_search_all_empty">没有匹配的相册、标签或图中文字</string>
     <string name="gallery_album_menu_lock">上锁保护相册</string>
     <string name="gallery_album_menu_unlock">取消相册上锁</string>
     <string name="gallery_album_menu_delete">删除整个相册</string>
@@ -705,5 +724,197 @@
     <string name="gallery_force_refresh_done">已刷新 %1$d 个相册</string>
     <string name="gallery_force_refresh_renamed">已同步 %1$d 个更名相册（共 %2$d 个）</string>
     <string name="album_refresh_cd">强制刷新全部相册名称</string>
+
+    <!-- v3.7 离线 OCR、隐私脱敏分享、单文件换机备份、那年今日拾遗与释放空间微结语 -->
+    <string name="ocr_action_label">提取文字</string>
+    <string name="ocr_dialog_title">文字识别</string>
+    <string name="ocr_recognizing_hint">正在提取…</string>
+    <string name="ocr_empty_result">未在当前画面中识别到清晰文字</string>
+    <string name="ocr_rescan">重新识别</string>
+    <string name="ocr_mode_lines">按行点选</string>
+    <string name="ocr_mode_free_select">自由选词</string>
+    <string name="ocr_lines_count">共 %1$d 行 · 点行复制，右侧可转标签</string>
+    <string name="ocr_free_select_hint">长按文字可自由拖动选区复制</string>
+    <string name="ocr_add_as_tag">+ 标签</string>
+    <string name="ocr_added_tag">✓ 标签</string>
+    <string name="ocr_copy_all">复制全文</string>
+    <string name="ocr_copied_all_toast">已复制全部文字</string>
+    <string name="ocr_line_copied_toast">已复制该行文字</string>
+    <string name="ocr_inplace_hint_lines">%1$d 行文字 · 点按或涂抹选字</string>
+    <string name="ocr_inplace_copy_selected">复制</string>
+    <string name="ocr_inplace_copied_selected_toast">已复制所选文字</string>
+    <string name="ocr_tag_added_toast">已加入标签：#%1$s</string>
+    <string name="ocr_tag_removed_toast">已移除标签：#%1$s</string>
+
+    <string name="ocr_menu_entry">提取文字管理</string>
+    <string name="ocr_index_title">提取文字管理</string>
+    <string name="ocr_index_privacy_note">该过程在本地离线识别。已提取文字的图片可在「全部相册」与单个相册内直接搜图中文字找到（支持中文、英文与拼音首字母）。</string>
+    <string name="ocr_index_stats_summary">已提取 %1$d / %2$d 张</string>
+    <string name="ocr_index_stats_summary_v2">已提取 %1$d / %2$d 张 · 待补全 %3$d 张</string>
+    <string name="ocr_index_running_progress">正在提取：%1$d / %2$d</string>
+    <string name="ocr_index_btn_start">开始提取（待处理 %1$d 张）</string>
+    <string name="ocr_index_btn_start_now">立即补全</string>
+    <string name="ocr_index_btn_pause">暂停补全</string>
+    <string name="ocr_index_btn_all_done">已全部补全</string>
+    <string name="ocr_index_done_toast">已完成 %1$d 张图片的文字提取</string>
+    <string name="ocr_index_charging_label">充电闲时后台自动补全</string>
+    <string name="ocr_index_charging_desc">在连接充电器且电量充足时低负载补全全库照片的文字提取</string>
+    <string name="ocr_index_albums_section">参与文字索引的相册（已选 %1$d 个）</string>
+    <string name="ocr_index_filter_recommended">推荐高文字相册</string>
+    <string name="ocr_index_filter_all">全选</string>
+    <string name="ocr_index_filter_clear">清空</string>
+    <string name="ocr_index_recommended_badge">高文字</string>
+    <string name="ocr_index_album_progress">已提取 %1$d / %2$d</string>
+
+    <string name="gallery_search_albums_notes_ocr_hint">搜相册、标签或图中文字（支持首字母）</string>
+    <string name="gallery_in_album_search_ocr_hint">搜文件名、标签或图中文字</string>
+    <string name="gallery_ocr_matches_section">匹配图中文字（%1$d）</string>
+
+    <string name="privacy_share_title">隐私脱敏分享</string>
+    <string name="privacy_share_raw_btn">原图直发</string>
+    <string name="privacy_share_failed_toast">生成分享图失败</string>
+    <string name="privacy_share_exporting">正在脱敏…</string>
+    <string name="privacy_share_confirm_btn">脱敏分享</string>
+    <string name="privacy_share_mosaic_hint_ocr">点选图中虚线框或拖动框选打码</string>
+    <string name="privacy_share_mosaic_hint_manual">在上方预览图手指拖动框选敏感区域即可打码</string>
+    <string name="privacy_share_tap_to_expand">点击放大打码</string>
+    <string name="privacy_share_tap_to_edit_count">已打码 %1$d 处 · 点击编辑</string>
+    <string name="privacy_share_editor_title">打码</string>
+    <string name="privacy_share_editor_done">完成</string>
+    <string name="privacy_share_editor_hint_redact">双指随时缩放平移 · 单指点选虚线框打码或拖出打码区域</string>
+    <string name="privacy_share_reset_zoom">重置缩放</string>
+    <string name="privacy_share_undo_mask">撤销</string>
+    <string name="privacy_share_clear_masks">清除（%1$d）</string>
+    <string name="privacy_share_clear_masks_compact">清除(%1$d)</string>
+    <string name="privacy_share_strip_exif_title">抹除定位与设备信息（EXIF）</string>
+    <string name="privacy_share_detected_gps_and_device">已检出 GPS 定位与 %1$s 设备信息，分享时将自动剥离</string>
+    <string name="privacy_share_detected_gps">已检出拍摄 GPS 经纬度定位，分享时将自动剥离</string>
+    <string name="privacy_share_detected_device">已检出拍摄设备信息（%1$s），分享时将自动剥离</string>
+    <string name="privacy_share_strip_exif_desc">仅生成临时图发出，不改原图</string>
+
+    <string name="float_on_this_day_exact">✦ %1$d 年前的今天</string>
+    <string name="float_on_this_day_nearby">✦ %1$d 年前此刻</string>
+    <string name="settings_on_this_day_label">那年今日 · 见光拾遗</string>
+    <string name="settings_on_this_day_info_title">那年今日 · 见光拾遗</string>
+    <string name="settings_on_this_day_info_body">每天第一次整理时会混入 1 张往年同日的老照片或视频，每天最多触发 1 张。</string>
+    <string name="settings_screen_on_popup_label">亮屏弹窗</string>
+    <string name="settings_screen_on_popup_on_desc">允许亮屏自动进入整理</string>
+    <string name="settings_screen_on_popup_off_desc">仅允许主动唤起整理</string>
+    <string name="settings_avoidance_title">解锁后操作避让</string>
+    <string name="settings_avoidance_chip_compact">0.8 秒</string>
+    <string name="settings_avoidance_chip_standard">1.2 秒</string>
+    <string name="settings_avoidance_chip_relaxed">1.8 秒</string>
+    <string name="settings_avoidance_chip_off">关闭</string>
+    <string name="settings_avoidance_badge_compact">灵敏 · 0.8 秒</string>
+    <string name="settings_avoidance_badge_standard">标准 · 1.2 秒</string>
+    <string name="settings_avoidance_badge_relaxed">宽松 · 1.8 秒</string>
+    <string name="settings_avoidance_badge_off">已关闭</string>
+    <string name="settings_avoidance_desc_active">解锁后在此时间内立即使用手机，视为您有紧急事情需要在手机上处理，暂不弹窗；\n否则会弹窗。</string>
+    <string name="settings_avoidance_desc_off">不避让，解锁后总是立即弹出整理\n如果避让不生效，请暂时使用该选项并下滑此页找到诊断功能。</string>
+
+    <string name="settings_wake_diag_title">亮屏触发诊断</string>
+    <string name="settings_wake_diag_count">最近 %1$d 次</string>
+    <string name="settings_wake_diag_empty">暂无记录</string>
+    <string name="settings_wake_diag_hint">仅记录最近 12 次亮屏与避让时间轴，不含照片或隐私内容。若遇异常可复制发给开发者排查：QQ群1128458383。</string>
+    <string name="settings_wake_diag_copy_btn">复制摘要</string>
+    <string name="settings_wake_diag_clear_btn">清空</string>
+    <string name="settings_wake_diag_copied_toast">已复制</string>
+    <string name="settings_wake_diag_cleared_toast">已清空</string>
+
+    <!-- 置顶相册与拖拽排序 -->
+    <string name="gallery_album_pin">置顶相册</string>
+    <string name="gallery_album_unpin">取消置顶</string>
+    <string name="gallery_album_pinned_toast">已置顶「%1$s」</string>
+    <string name="gallery_album_unpinned_toast">已取消置顶「%1$s」</string>
+    <string name="gallery_album_pinned_badge">已置顶</string>
+    <string name="gallery_sort_drag_hint">按住右侧手柄或长按条目上下拖拽排序</string>
+    <string name="gallery_sort_drag_handle_cd">拖拽排序手柄</string>
+
+    <!-- Aves 级离线照片/视频深度元数据 -->
+    <string name="meta_section_file">文件</string>
+    <string name="meta_section_camera">拍摄参数</string>
+    <string name="meta_section_video">视频与音轨</string>
+    <string name="meta_section_location">位置</string>
+    <string name="meta_field_path">文件路径</string>
+    <string name="meta_field_mime">格式类型</string>
+    <string name="meta_field_date_taken">拍摄时间</string>
+    <string name="meta_field_date_modified">修改时间</string>
+    <string name="meta_field_camera">相机机型</string>
+    <string name="meta_field_lens">镜头</string>
+    <string name="meta_field_focal_length">焦距</string>
+    <string name="meta_field_exposure_bias">曝光补偿</string>
+    <string name="meta_field_metering">测光模式</string>
+    <string name="meta_field_flash">闪光灯</string>
+    <string name="meta_field_exposure_program">曝光程序</string>
+    <string name="meta_field_white_balance">白平衡</string>
+    <string name="meta_field_color_space">色彩空间</string>
+    <string name="meta_field_orientation">方向</string>
+    <string name="meta_field_software">软件版本</string>
+    <string name="meta_field_bitrate">总码率</string>
+    <string name="meta_field_frame_rate">帧率</string>
+    <string name="meta_field_video_codec">视频编码</string>
+    <string name="meta_field_hdr">HDR 标准</string>
+    <string name="meta_field_rotation">旋转角度</string>
+    <string name="meta_field_audio_track">音频轨道</string>
+    <string name="meta_field_coords_dms">经纬度（度分秒）</string>
+    <string name="meta_field_coords_dd">经纬度（十进制）</string>
+    <string name="meta_field_altitude">海拔高度</string>
+    <string name="meta_copy_coords">复制坐标</string>
+    <string name="meta_open_map">地图查看</string>
+    <string name="meta_no_map_app">未检测到可用的地图应用</string>
+    <string name="meta_copied_toast">已复制：%1$s</string>
+    <string name="meta_tap_to_copy_hint">轻点任意字段可复制数值</string>
+    <string name="meta_metering_average">平均测光</string>
+    <string name="meta_metering_center">中央重点测光</string>
+    <string name="meta_metering_spot">点测光</string>
+    <string name="meta_metering_multi_spot">多点测光</string>
+    <string name="meta_metering_pattern">评价 / 矩阵测光</string>
+    <string name="meta_metering_partial">局部测光</string>
+    <string name="meta_flash_fired">已闪光</string>
+    <string name="meta_flash_not_fired">未闪光</string>
+    <string name="meta_flash_auto">自动</string>
+    <string name="meta_flash_compulsory">强制</string>
+    <string name="meta_flash_redeye">防红眼</string>
+    <string name="meta_prog_manual">手动（M）</string>
+    <string name="meta_prog_normal">自动程序（P）</string>
+    <string name="meta_prog_aperture">光圈优先（Av）</string>
+    <string name="meta_prog_shutter">快门优先（Tv）</string>
+    <string name="meta_prog_creative">创意模式</string>
+    <string name="meta_prog_action">运动模式</string>
+    <string name="meta_prog_portrait">人像模式</string>
+    <string name="meta_prog_landscape">风景模式</string>
+    <string name="meta_wb_auto">自动</string>
+    <string name="meta_wb_manual">手动</string>
+    <string name="meta_orient_normal">正常（0°）</string>
+    <string name="meta_orient_rot90">顺时针旋转 90°</string>
+    <string name="meta_orient_rot180">旋转 180°</string>
+    <string name="meta_orient_rot270">逆时针旋转 90°</string>
+    <string name="meta_orient_flipped">镜像翻转</string>
+    <string name="meta_audio_mono">单声道 1ch</string>
+    <string name="meta_audio_stereo">立体声 2ch</string>
+    <string name="meta_audio_channels">%1$d 声道</string>
+
+    <string name="home_cumulative_stats_with_space">已整理 %1$d 张 · 累计腾出 %2$s</string>
+    <string name="home_cumulative_stats_since_v37">已整理 %1$d 张 · v3.7 起腾出 %2$s</string>
+    <string name="home_cumulative_stats_count_only">已整理 %1$d 张</string>
+    <string name="home_cumulative_stats_count_since_v37">已整理 %1$d 张 · v3.7 起统计腾出空间</string>
+    <string name="home_stats_info_title">整理与释放空间统计</string>
+    <string name="home_stats_info_body">已整理：%1$d 张\n累计腾出空间：%2$s\n\n注：存储空间统计功能于 v3.7 版本上线，之前清理的图片大小未计入。</string>
+    <string name="settings_epilogue_label">整理完成提示</string>
+    <string name="settings_epilogue_info_title">整理完成提示</string>
+    <string name="settings_epilogue_info_body">每轮整理完成时简短提示本轮释放的空间，并提醒「没别的事就放下手机吧」，经过开发者严肃认真试用发现具有防沉迷手机功效👍。</string>
+    <string name="epilogue_toast_with_freed">本轮腾出 %1$s · 整理完啦，没别的事就放下手机吧</string>
+    <string name="epilogue_toast_kept_or_moved">本轮整理 %1$d 张 · 没别的事就放下手机吧</string>
+    <string name="epilogue_toast_moved_put_down">已移动 %1$d 张 · 没别的事就放下手机吧</string>
+
+    <string name="settings_backup_title">数据备份与换机恢复</string>
+    <string name="settings_backup_value">本地 JSON</string>
+    <string name="settings_backup_desc">注意！该备份不是您的图片备份！换手机后，您的照片需要自行通过其他方式导入新手机！\n该备份含您在见光中的标签、喜欢、上锁、相册封面与应用设置等，您需要在新手机自行导入照片后再导入该备份，见光会通过文件名、文件大小等特征重新认领这些标签、喜欢等。该过程无需联网。</string>
+    <string name="settings_backup_export_btn">导出备份</string>
+    <string name="settings_backup_import_btn">导入恢复</string>
+    <string name="settings_backup_export_ok">备份文件已成功导出</string>
+    <string name="settings_backup_export_failed">导出备份失败，请重试</string>
+    <string name="settings_backup_import_ok">恢复完成：%1$d 条标签、%2$d 张喜欢、%3$d 项上锁及应用设置</string>
+    <string name="settings_backup_import_failed">导入失败：请选择有效的见光备份文件</string>
 
 </resources>

@@ -154,7 +154,7 @@ fun EmbeddedMediaNoteSheet(
         primary = MaterialTheme.colorScheme.primary,
         isDark = isDark,
         enabled = glassEnabled
-    )
+    ).copy(alpha = if (isDark) 0.88f else 0.92f)
 
     Surface(
         modifier = modifier
@@ -170,7 +170,7 @@ fun EmbeddedMediaNoteSheet(
                         enabled = true,
                         cornerRadius = 20.dp,
                         blurRadius = 22.dp,
-                        refraction = 10.dp,
+                        flatSheet = true,
                         gaussianBlurOnly = !glassEnabled
                     )
                 } else {
@@ -186,8 +186,8 @@ fun EmbeddedMediaNoteSheet(
             enabled = glassEnabled,
             width = if (glassEnabled) 1.dp else 0.6.dp
         ),
-        tonalElevation = if (glassEnabled) 0.dp else 2.dp,
-        shadowElevation = 12.dp
+        tonalElevation = if (glassEnabled) 0.dp else 1.dp,
+        shadowElevation = 0.dp
     ) {
         CompositionLocalProvider(LocalLiquidGlassBackdrop provides null) {
         Column(

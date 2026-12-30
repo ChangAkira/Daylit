@@ -16,6 +16,7 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "com.changakira.daylit"
+    ndkVersion = "30.0.16248370"
     compileSdk {
         version = release(36)
     }
@@ -24,10 +25,36 @@ android {
         applicationId = "com.changakira.daylit"
         minSdk = 24
         targetSdk = 36
-        versionCode = 38
-        versionName = "3.6.2"
+        versionCode = 39
+        versionName = "3.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            // 单包覆盖全部安卓真机 64/32 位架构，剔除电脑模拟器 x86 / x86_64
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DANDROID_STL=c++_static",
+                    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+                )
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/jni/CMakeLists.txt")
+        }
+    }
+
+    // 禁用 Google Play 公钥加密依赖块（0x504b4453），满足 F-Droid 可复现构建与 IzzyOnDroid 纯开源收录要求
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 
     signingConfigs {
@@ -70,12 +97,6 @@ android {
         compose = true
     }
 
-    dependenciesInfo {
-        // 禁用 Google Play 加密依赖块（0x504b4453），以满足 F-Droid 与 IzzyOnDroid 收录要求
-        includeInApk = false
-        includeInBundle = false
-    }
-
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -93,23 +114,23 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    
+
     // Room
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     kapt(libs.androidx.room.compiler)
-    
+
     // DataStore
     implementation(libs.androidx.datastore.preferences)
-    
+
     // Coil for image loading
     implementation(libs.coil.compose)
     implementation(libs.coil.gif)
     implementation(libs.coil.video)
-    
+
     // WorkManager
     implementation(libs.androidx.work.runtime.ktx)
-    
+
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

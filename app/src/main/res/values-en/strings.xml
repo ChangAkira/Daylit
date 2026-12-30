@@ -28,6 +28,20 @@
     <string name="home_changelog_title">What\'s New</string>
     <string name="home_whats_new_version">v%1$s</string>
     <string-array name="home_whats_new_items">
+        <item>TL;DR 1: Added offline OCR. Go to Gallery → top-right menu (⋮) → Text Extraction Manager to check status.</item>
+        <item>TL;DR 2: Auto screen-on popups are now optional, with smart avoidance that holds off if you start using your phone right after unlocking and only pops up when idle. You can also redact private info before sharing photos.</item>
+        <item>TL;DR 3: Back up your Liked items, tags, locks, and settings (note: not your photos!). Added On This Day, pinned albums, richer photo metadata, plus UI polish and bug fixes.</item>
+        <item>Details:</item>
+        <item>1. Less intrusive sorting: choose whether to allow automatic screen-on popups or manual triggers only, plus smart unlock avoidance that only pops up if you remain idle briefly after unlocking.</item>
+        <item>2. Added Privacy-Safe Share: tap Share in the sorting popup or Gallery viewer to strip GPS &amp; device EXIF metadata in one tap, and tap detected text boxes or drag to redact areas without modifying the original photo.</item>
+        <item>3. Added Text Recognition (PP-OCRv5) &amp; Search by Text in Images. Visit Gallery → top-right menu (⋮) → Text Extraction Manager to check status.</item>
+        <item>4. Added Backup &amp; Device Migration: note that this backs up your tags, Liked items, locks, and settings—not your photos. When switching phones, transfer your photos yourself first, then import the backup to automatically relink everything.</item>
+        <item>5. Added On This Day Memories (mixes 1 photo from the same date in previous years into your first daily round), cumulative freed storage stats on Home, and a \"put your phone down\" closing note; fixed translucent glass shadow frame artifacts.</item>
+        <item>6. Unified into a single 100% open-source APK (zero proprietary SDKs, zero network permissions) with standard OpenJDK reproducible signing for full F-Droid compliance.</item>
+        <item>7. Fixed bugs in Duplicate Finder\'s recommended-keep logic, added pinned albums, and improved custom album ordering and tag-based sorting.</item>
+        <item>8. Expanded photo info and metadata extraction, with support for opening shooting coordinates directly in a map app.</item>
+    </string-array>
+    <string-array name="changelog_v362_items">
         <item>Fixed album renaming and photo moving issues on older systems/ROMs, and resolved edge-case hazards during album rename.</item>
         <item>Fixed a conflict between \"All Photos Reviewed\" and deferred photos.</item>
         <item>Improved animation smoothness and popup responsiveness.</item>
@@ -161,7 +175,7 @@
     <string name="about_license_value">MIT</string>
 
     <string name="update_dialog_title">Get Updates</string>
-    <string name="update_dialog_subtitle">Choose any channel below to check and download the latest release:</string>
+    <string name="update_dialog_subtitle">Daylit requests no network permission and cannot check for updates automatically. Visit any channel below to check and download the latest release.</string>
     <string name="update_channel_lanzou">Lanzou Cloud</string>
     <string name="update_channel_lanzou_sub">Password: %1$s (auto-copied on tap)</string>
     <string name="update_lanzou_copied_toast">Copied password %1$s, opening Lanzou Cloud</string>
@@ -242,6 +256,7 @@
         <item>Four Sorting Modes</item>
         <item>Sorting Actions</item>
         <item>Organizing Tools</item>
+        <item>Text Extraction</item>
         <item>Confirm Before Changes</item>
         <item>Permissions</item>
         <item>Ready to Go</item>
@@ -251,6 +266,7 @@
         <item>Choose from Existing Only, Incremental · All Albums, Incremental · Selected Albums, or Incremental Only:\n1. Existing Mode - Randomly resurfaces older photos from selected albums to keep, move, or delete.\n2. Incremental Mode - Queues newly saved photos right away so clutter never piles up.\n3. Existing Albums and Incremental Albums can be configured independently.</item>
         <item>Keep, Move (to another album), Nearby (pull in adjacent photos), or Delete.\nLong-press photo: Locate and open it in its album (pauses current round).\nPinch / Double-tap: Zoom in.\nSwipe down, tap outside, or tap Close: Dismiss popup.</item>
         <item>Tags: Add semicolon-separated tags; browse all tags, filter by multiple tags, or group by tag in Gallery (long-press in tag view to locate original).\nReminders: Long-press the bell to open a radial wheel (10 min / 1 hr / Custom) with an optional note.\nLock: Protect important items or albums against accidental deletion in Daylit.\nDefer: Long-press to postpone a photo for 3 rounds, 1 day, or 3 days.\nLike: Add favorite shots to your pinned Liked album.</item>
+        <item>Go to Gallery → top-right menu (⋮) → Text Extraction Manager to check status.</item>
         <item>Nothing is moved or deleted until you confirm on the final page—swipe back anytime to change your mind.</item>
         <item>Media access reads your photos and videos; Display over other apps shows sorting and reminder cards; Notifications keep the background service and reminders reliable.\nOptional: All Files Access enables Seamless Delete without system confirmation dialogs.\nOptional: Alarms &amp; Reminders (Android 12+) ensures photo reminders fire on the exact minute.</item>
         <item>Pick your mode and albums in Settings, flip on Enable Service on the Home screen, and your next screen unlock will begin!</item>
@@ -260,6 +276,7 @@
         <item>四种模式.jpg</item>
         <item>功能图1.jpg</item>
         <item>功能图2.jpg;功能图3.jpg</item>
+        <item></item>
         <item>二次确认.jpg</item>
         <item></item>
         <item></item>
@@ -479,7 +496,7 @@
     <string name="gallery_search_in_album_btn">Search tags</string>
     <string name="gallery_note_matches_section">Matching Tagged Media (%1$d)</string>
     <string name="gallery_albums_section">Matching Albums (%1$d)</string>
-    <string name="gallery_search_all_empty">No matching albums or tagged items</string>
+    <string name="gallery_search_all_empty">No matching albums, tags, or text in images</string>
     <string name="gallery_album_menu_lock">Lock Album</string>
     <string name="gallery_album_menu_unlock">Unlock Album</string>
     <string name="gallery_album_menu_delete">Delete Entire Album</string>
@@ -662,5 +679,196 @@
     <string name="gallery_force_refresh_done">Refreshed %1$d albums</string>
     <string name="gallery_force_refresh_renamed">Synced %1$d renamed albums (%2$d total)</string>
     <string name="album_refresh_cd">Force refresh all album names</string>
+
+    <string name="ocr_action_label">Extract Text (OCR)</string>
+    <string name="ocr_dialog_title">Text in Image</string>
+    <string name="ocr_recognizing_hint">Recognizing text offline…</string>
+    <string name="ocr_empty_result">No clear text detected in this image</string>
+    <string name="ocr_rescan">Re-scan</string>
+    <string name="ocr_mode_lines">By Line</string>
+    <string name="ocr_mode_free_select">Free Select</string>
+    <string name="ocr_lines_count">%1$d lines · Tap line to copy, or add as tag</string>
+    <string name="ocr_free_select_hint">Long-press text to drag selection handles and copy</string>
+    <string name="ocr_add_as_tag">+ Tag</string>
+    <string name="ocr_added_tag">✓ Tagged</string>
+    <string name="ocr_copy_all">Copy All</string>
+    <string name="ocr_copied_all_toast">Copied all recognized text</string>
+    <string name="ocr_line_copied_toast">Copied line to clipboard</string>
+    <string name="ocr_inplace_hint_lines">%1$d lines · Tap or drag to select</string>
+    <string name="ocr_inplace_copy_selected">Copy</string>
+    <string name="ocr_inplace_copied_selected_toast">Copied selected text</string>
+    <string name="ocr_tag_added_toast">Added tag: #%1$s</string>
+    <string name="ocr_tag_removed_toast">Removed tag: #%1$s</string>
+
+    <string name="ocr_menu_entry">Text Extraction Manager</string>
+    <string name="ocr_index_title">Text Extraction Manager</string>
+    <string name="ocr_index_privacy_note">Recognition runs locally offline. Photos with extracted text can be searched directly by their text across All Albums and inside each album.</string>
+    <string name="ocr_index_stats_summary">Extracted %1$d / %2$d</string>
+    <string name="ocr_index_stats_summary_v2">Extracted %1$d / %2$d · %3$d pending</string>
+    <string name="ocr_index_running_progress">Extracting: %1$d / %2$d</string>
+    <string name="ocr_index_btn_start">Start Extraction (%1$d pending)</string>
+    <string name="ocr_index_btn_start_now">Complete Now</string>
+    <string name="ocr_index_btn_pause">Pause</string>
+    <string name="ocr_index_btn_all_done">All Completed</string>
+    <string name="ocr_index_done_toast">Extracted text from %1$d photos</string>
+    <string name="ocr_index_charging_label">Auto-complete while charging</string>
+    <string name="ocr_index_charging_desc">Runs at low priority to complete text extraction across your library when plugged in with sufficient battery</string>
+    <string name="ocr_index_albums_section">Albums to Index (%1$d selected)</string>
+    <string name="ocr_index_filter_recommended">Recommended (Screenshots/Chat)</string>
+    <string name="ocr_index_filter_all">Select All</string>
+    <string name="ocr_index_filter_clear">Clear</string>
+    <string name="ocr_index_recommended_badge">Text-rich</string>
+    <string name="ocr_index_album_progress">Extracted %1$d / %2$d</string>
+
+    <string name="gallery_search_albums_notes_ocr_hint">Search albums, #tags, or text in images</string>
+    <string name="gallery_in_album_search_ocr_hint">Search filename, #tags, or text in images</string>
+    <string name="gallery_ocr_matches_section">Matching Text in Images (%1$d)</string>
+
+    <string name="privacy_share_title">Privacy-Safe Share</string>
+    <string name="privacy_share_raw_btn">Share Original</string>
+    <string name="privacy_share_failed_toast">Failed to prepare redacted image</string>
+    <string name="privacy_share_exporting">Preparing…</string>
+    <string name="privacy_share_confirm_btn">Share Safely</string>
+    <string name="privacy_share_mosaic_hint_ocr">Tap dashed boxes or drag on the image to redact</string>
+    <string name="privacy_share_mosaic_hint_manual">Drag on the preview image to cover sensitive areas with frosted mosaic</string>
+    <string name="privacy_share_tap_to_expand">Tap to expand &amp; redact</string>
+    <string name="privacy_share_tap_to_edit_count">%1$d redacted · Tap to edit</string>
+    <string name="privacy_share_editor_title">Redact</string>
+    <string name="privacy_share_editor_done">Done</string>
+    <string name="privacy_share_editor_hint_redact">Pinch to zoom/pan anytime · Tap boxes or drag to redact</string>
+    <string name="privacy_share_reset_zoom">Reset Zoom</string>
+    <string name="privacy_share_undo_mask">Undo</string>
+    <string name="privacy_share_clear_masks">Clear (%1$d)</string>
+    <string name="privacy_share_clear_masks_compact">Clear(%1$d)</string>
+    <string name="privacy_share_strip_exif_title">Strip GPS &amp; Device Metadata (EXIF)</string>
+    <string name="privacy_share_detected_gps_and_device">Detected GPS location &amp; %1$s metadata; will strip on share</string>
+    <string name="privacy_share_detected_gps">Detected GPS coordinates; will strip on share</string>
+    <string name="privacy_share_detected_device">Detected device info (%1$s); will strip on share</string>
+    <string name="privacy_share_strip_exif_desc">Shares a clean temporary copy without modifying your original photo</string>
+
+    <string name="float_on_this_day_exact">✦ %1$d yr ago today</string>
+    <string name="float_on_this_day_nearby">✦ %1$d yr ago</string>
+    <string name="settings_on_this_day_label">On This Day Memories</string>
+    <string name="settings_on_this_day_info_title">About On This Day Memories</string>
+    <string name="settings_on_this_day_info_body">When enabled, the first sorting round each day quietly includes 1 photo or video from previous years taken on this exact date, at most once per day.</string>
+    <string name="settings_screen_on_popup_label">Screen-on Popup</string>
+    <string name="settings_screen_on_popup_on_desc">Allow auto-organize on screen on</string>
+    <string name="settings_screen_on_popup_off_desc">Manual trigger only</string>
+    <string name="settings_avoidance_title">Unlock Touch Avoidance</string>
+    <string name="settings_avoidance_chip_compact">0.8s</string>
+    <string name="settings_avoidance_chip_standard">1.2s</string>
+    <string name="settings_avoidance_chip_relaxed">1.8s</string>
+    <string name="settings_avoidance_chip_off">Off</string>
+    <string name="settings_avoidance_badge_compact">Fast · 0.8s</string>
+    <string name="settings_avoidance_badge_standard">Standard · 1.2s</string>
+    <string name="settings_avoidance_badge_relaxed">Relaxed · 1.8s</string>
+    <string name="settings_avoidance_badge_off">Off</string>
+    <string name="settings_avoidance_desc_active">If you start using your phone within this time after unlocking, Daylit assumes you have something urgent and holds off the popup;\notherwise, it pops up.</string>
+    <string name="settings_avoidance_desc_off">No avoidance—always pop up immediately upon unlock.\nIf avoidance isn\'t working, use this option for now and scroll down to Wake Diagnostics.</string>
+
+    <string name="settings_wake_diag_title">Wake Diagnostics</string>
+    <string name="settings_wake_diag_count">Last %1$d</string>
+    <string name="settings_wake_diag_empty">No logs</string>
+    <string name="settings_wake_diag_hint">Keeps only the last 12 wake &amp; avoidance timelines (no photos or private data). If something feels off, copy and share with the developer (QQ Group: 1128458383).</string>
+    <string name="settings_wake_diag_copy_btn">Copy Summary</string>
+    <string name="settings_wake_diag_clear_btn">Clear</string>
+    <string name="settings_wake_diag_copied_toast">Copied</string>
+    <string name="settings_wake_diag_cleared_toast">Cleared</string>
+
+    <!-- Pinned albums & drag-to-reorder -->
+    <string name="gallery_album_pin">Pin Album</string>
+    <string name="gallery_album_unpin">Unpin Album</string>
+    <string name="gallery_album_pinned_toast">Pinned "%1$s"</string>
+    <string name="gallery_album_unpinned_toast">Unpinned "%1$s"</string>
+    <string name="gallery_album_pinned_badge">Pinned</string>
+    <string name="gallery_sort_drag_hint">Drag the right handle or long-press an album to reorder</string>
+    <string name="gallery_sort_drag_handle_cd">Drag handle</string>
+
+    <!-- Rich offline media metadata (Aves-style) -->
+    <string name="meta_section_file">File</string>
+    <string name="meta_section_camera">Camera &amp; Exposure</string>
+    <string name="meta_section_video">Video &amp; Audio</string>
+    <string name="meta_section_location">Location</string>
+    <string name="meta_field_path">Path</string>
+    <string name="meta_field_mime">Format</string>
+    <string name="meta_field_date_taken">Date Taken</string>
+    <string name="meta_field_date_modified">Date Modified</string>
+    <string name="meta_field_camera">Camera</string>
+    <string name="meta_field_lens">Lens</string>
+    <string name="meta_field_focal_length">Focal Length</string>
+    <string name="meta_field_exposure_bias">Exposure Bias</string>
+    <string name="meta_field_metering">Metering Mode</string>
+    <string name="meta_field_flash">Flash</string>
+    <string name="meta_field_exposure_program">Exposure Program</string>
+    <string name="meta_field_white_balance">White Balance</string>
+    <string name="meta_field_color_space">Color Space</string>
+    <string name="meta_field_orientation">Orientation</string>
+    <string name="meta_field_software">Software</string>
+    <string name="meta_field_bitrate">Bitrate</string>
+    <string name="meta_field_frame_rate">Frame Rate</string>
+    <string name="meta_field_video_codec">Video Codec</string>
+    <string name="meta_field_hdr">HDR Standard</string>
+    <string name="meta_field_rotation">Rotation</string>
+    <string name="meta_field_audio_track">Audio Track</string>
+    <string name="meta_field_coords_dms">Coordinates (DMS)</string>
+    <string name="meta_field_coords_dd">Coordinates (Decimal)</string>
+    <string name="meta_field_altitude">Altitude</string>
+    <string name="meta_copy_coords">Copy Coords</string>
+    <string name="meta_open_map">View on Map</string>
+    <string name="meta_no_map_app">No map app installed</string>
+    <string name="meta_copied_toast">Copied: %1$s</string>
+    <string name="meta_tap_to_copy_hint">Tap any field to copy</string>
+    <string name="meta_metering_average">Average</string>
+    <string name="meta_metering_center">Center-Weighted</string>
+    <string name="meta_metering_spot">Spot</string>
+    <string name="meta_metering_multi_spot">Multi-Spot</string>
+    <string name="meta_metering_pattern">Matrix / Pattern</string>
+    <string name="meta_metering_partial">Partial</string>
+    <string name="meta_flash_fired">Fired</string>
+    <string name="meta_flash_not_fired">Did not fire</string>
+    <string name="meta_flash_auto">Auto</string>
+    <string name="meta_flash_compulsory">Compulsory</string>
+    <string name="meta_flash_redeye">Red-eye reduction</string>
+    <string name="meta_prog_manual">Manual (M)</string>
+    <string name="meta_prog_normal">Program (P)</string>
+    <string name="meta_prog_aperture">Aperture Priority (Av)</string>
+    <string name="meta_prog_shutter">Shutter Priority (Tv)</string>
+    <string name="meta_prog_creative">Creative</string>
+    <string name="meta_prog_action">Action</string>
+    <string name="meta_prog_portrait">Portrait</string>
+    <string name="meta_prog_landscape">Landscape</string>
+    <string name="meta_wb_auto">Auto</string>
+    <string name="meta_wb_manual">Manual</string>
+    <string name="meta_orient_normal">Normal (0°)</string>
+    <string name="meta_orient_rot90">Rotate 90° CW</string>
+    <string name="meta_orient_rot180">Rotate 180°</string>
+    <string name="meta_orient_rot270">Rotate 90° CCW</string>
+    <string name="meta_orient_flipped">Flipped</string>
+    <string name="meta_audio_mono">Mono 1ch</string>
+    <string name="meta_audio_stereo">Stereo 2ch</string>
+    <string name="meta_audio_channels">%1$dch</string>
+
+    <string name="home_cumulative_stats_with_space">Sorted %1$d items · Freed %2$s total</string>
+    <string name="home_cumulative_stats_since_v37">Sorted %1$d items · Freed %2$s since v3.7</string>
+    <string name="home_cumulative_stats_count_only">Sorted %1$d items</string>
+    <string name="home_cumulative_stats_count_since_v37">Sorted %1$d items · Space tracked since v3.7</string>
+    <string name="home_stats_info_title">Sorting &amp; Freed Space Stats</string>
+    <string name="home_stats_info_body">Items sorted: %1$d\nTotal space freed: %2$s\n\nNote: Freed storage tracking was added in v3.7; photos cleaned up before v3.7 are not included.</string>
+    <string name="settings_epilogue_label">Round Complete Note</string>
+    <string name="settings_epilogue_info_title">Round Complete Note</string>
+    <string name="settings_epilogue_info_body">Briefly shows the space freed after each round with a reminder to \"put your phone down if nothing else is needed.\" Rigorously tested by the developer and proven effective against mindless scrolling 👍.</string>
+    <string name="epilogue_toast_with_freed">Freed %1$s · All done—feel free to put your phone down</string>
+    <string name="epilogue_toast_kept_or_moved">Sorted %1$d items · Nothing else needed—put your phone down</string>
+    <string name="epilogue_toast_moved_put_down">Moved %1$d items · All tidy—feel free to put your phone down</string>
+
+    <string name="settings_backup_title">Backup &amp; Device Migration</string>
+    <string name="settings_backup_value">Local JSON</string>
+    <string name="settings_backup_desc">Note: This does NOT back up your photos! When switching phones, you must transfer your photos to the new device yourself.\nThis backup contains your Daylit tags, Liked items, locks, album covers, and app settings. After importing your photos to the new phone, import this backup—Daylit will automatically relink them offline using file names, sizes, and other fingerprints.</string>
+    <string name="settings_backup_export_btn">Export Backup</string>
+    <string name="settings_backup_import_btn">Import Backup</string>
+    <string name="settings_backup_export_ok">Backup exported successfully</string>
+    <string name="settings_backup_export_failed">Export failed, please try again</string>
+    <string name="settings_backup_import_ok">Restored %1$d tagged items, %2$d liked photos, %3$d locks &amp; settings</string>
+    <string name="settings_backup_import_failed">Import failed: invalid Daylit backup file</string>
 
 </resources>

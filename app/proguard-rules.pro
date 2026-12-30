@@ -26,3 +26,7 @@
 # Kotlin 协程与 Compose 运行时安全保留
 -dontwarn kotlinx.coroutines.**
 -dontwarn org.intellij.lang.annotations.**
+
+# PP-OCRv5 NCNN JNI 桥接类与返回结构保留（防止 R8 混淆导致 JNI FindClass/GetMethodID 失败）
+-keep class com.changakira.daylit.util.PpOcrV5Native { *; }
+-keep class com.changakira.daylit.util.PpOcrV5LineResult { *; }

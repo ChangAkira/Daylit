@@ -19,6 +19,8 @@ import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.data.incremental.IncrementalPhotoTracker
 import com.changakira.daylit.data.repository.ReviewRepository
+import com.changakira.daylit.util.OnThisDayHelper
+import com.changakira.daylit.util.OnThisDayMatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,7 +74,8 @@ object SessionPreloader {
         val unlimitedIncremental: Boolean = PreferencesRepository.DEFAULT_UNLIMITED_INCREMENTAL,
         val sleepingDeferredCount: Int = 0,
         val hasRoundBasedSleepingDeferred: Boolean = false,
-        val earliestSleepingDueAtMillis: Long? = null
+        val earliestSleepingDueAtMillis: Long? = null,
+        val consumedOnThisDayDateKey: String? = null
     )
 
     internal data class PlannedRoundQueue(
@@ -337,6 +340,9 @@ object SessionPreloader {
                     if (ready.consumedDeferredUris.isNotEmpty()) {
                         repo.removeDeferredUris(ready.consumedDeferredUris)
                     }
+                    if (!ready.consumedOnThisDayDateKey.isNullOrBlank()) {
+                        repo.setLastOnThisDayDate(ready.consumedOnThisDayDateKey)
+                    }
                 }
                 return InstantSnapshot(
                     photos = SessionStore.queue,
@@ -544,10 +550,14 @@ object SessionPreloader {
                 }
 
                 var normalTotalCount = 0
+                var allNormalPhotosInScope: List<PhotoInfo> = emptyList()
+                var reviewedSet: Set<String> = emptySet()
                 val eligibleNormal = if (sortingMode.includesStockPhotos && albums.isNotEmpty()) {
                     val normalPhotos = photoRepo.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
+                    allNormalPhotosInScope = normalPhotos
                     normalTotalCount = normalPhotos.size
                     val reviewed = reviewRepo.getReviewedUris()
+                    reviewedSet = reviewed
                     normalPhotos.filterNot {
                         it.uri in reviewed || it.uri in priorityUriSet || it.uri in liveSleepingUriSet
                     }
@@ -582,17 +592,42 @@ object SessionPreloader {
                     return
                 }
 
+                val onThisDayEnabled = prefsRepo.onThisDayEnabled.first()
+                val lastOnThisDayDate = prefsRepo.lastOnThisDayDate.first()
+                val todayDateKey = OnThisDayHelper.formatDateKey(nowMillis)
+                val onThisDayMatch: OnThisDayMatch? = if (onThisDayEnabled && lastOnThisDayDate != todayDateKey) {
+                    val candidatePool = if (allNormalPhotosInScope.isNotEmpty()) {
+                        allNormalPhotosInScope
+                    } else {
+                        photoRepo.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
+                    }
+                    OnThisDayHelper.findBestOnThisDayPhoto(
+                        candidates = candidatePool,
+                        excludedUris = priorityUriSet + liveSleepingUriSet,
+                        reviewedUris = reviewedSet,
+                        nowMillis = nowMillis
+                    )
+                } else {
+                    null
+                }
+                val filteredEligibleStock = if (onThisDayMatch != null) {
+                    eligibleNormal.filterNot { it.uri == onThisDayMatch.photo.uri }
+                } else {
+                    eligibleNormal
+                }
+
                 val planned = planRoundSelections(
                     pendingIncUris = pendingIncUris,
                     incPhotos = incPhotos,
                     dueDeferredUris = dueDeferredUris,
                     dueDeferredPhotos = dueDeferredPhotos,
                     dueDeferredByUri = dueDeferredByUri,
-                    eligibleStockPhotos = eligibleNormal,
+                    eligibleStockPhotos = filteredEligibleStock,
                     includeStock = sortingMode.includesStockPhotos && albums.isNotEmpty(),
                     sessionCount = sessionCount,
                     unlimitedIncremental = unlimitedInc,
-                    shuffleStock = true
+                    shuffleStock = true,
+                    onThisDayMatch = onThisDayMatch
                 )
 
                 synchronized(lock) {
@@ -608,7 +643,10 @@ object SessionPreloader {
                         unlimitedIncremental = unlimitedInc,
                         sleepingDeferredCount = completionEval.sleepingDeferredCount,
                         hasRoundBasedSleepingDeferred = completionEval.hasRoundBasedSleepingDeferred,
-                        earliestSleepingDueAtMillis = completionEval.earliestSleepingDueAtMillis
+                        earliestSleepingDueAtMillis = completionEval.earliestSleepingDueAtMillis,
+                        consumedOnThisDayDateKey = if (onThisDayMatch != null &&
+                            planned.selections.any { it.onThisDayYearsAgo > 0 }
+                        ) todayDateKey else null
                     )
                 }
                 if (planned.selections.isNotEmpty()) {
@@ -650,7 +688,8 @@ object SessionPreloader {
         includeStock: Boolean,
         sessionCount: Int,
         unlimitedIncremental: Boolean,
-        shuffleStock: Boolean = true
+        shuffleStock: Boolean = true,
+        onThisDayMatch: OnThisDayMatch? = null
     ): PlannedRoundQueue {
         val cap = sessionCount.coerceAtLeast(1)
         val liveIncSet = incPhotos.map { it.uri }.toHashSet()
@@ -658,8 +697,17 @@ object SessionPreloader {
         val liveDueSet = dueDeferredPhotos.map { it.uri }.toHashSet()
         val missingDueUris = dueDeferredUris.filter { it !in liveDueSet }
 
-        val uniqueInc = ArrayList<PhotoInfo>(incPhotos.size)
+        val onThisDaySelection = onThisDayMatch?.let { match ->
+            PhotoSelection(
+                photoInfo = match.photo,
+                onThisDayYearsAgo = match.yearsAgo,
+                onThisDayExact = match.isExactSameMonthDay
+            )
+        }
         val seen = HashSet<String>()
+        onThisDaySelection?.let { seen.add(it.photoInfo.uri) }
+
+        val uniqueInc = ArrayList<PhotoInfo>(incPhotos.size)
         for (p in incPhotos) {
             if (seen.add(p.uri)) uniqueInc.add(p)
         }
@@ -669,19 +717,22 @@ object SessionPreloader {
         }
 
         if (unlimitedIncremental) {
-            val prioritySelections = ArrayList<PhotoSelection>(uniqueInc.size + uniqueDeferred.size)
+            val prioritySelections = ArrayList<PhotoSelection>(uniqueInc.size + uniqueDeferred.size + 1)
+            onThisDaySelection?.let { prioritySelections.add(it) }
             uniqueInc.forEach { prioritySelections.add(PhotoSelection(it, fromIncremental = true)) }
             uniqueDeferred.forEach { p ->
                 val wasInc = dueDeferredByUri[p.uri]?.fromIncremental == true
                 prioritySelections.add(PhotoSelection(p, fromIncremental = wasInc))
             }
+            val stockCap = if (onThisDaySelection != null && cap > 1) cap - 1 else cap
             val chosenStock = if (includeStock && eligibleStockPhotos.isNotEmpty()) {
-                if (eligibleStockPhotos.size <= cap) {
-                    eligibleStockPhotos
+                val filteredStock = eligibleStockPhotos.filter { it.uri !in seen }
+                if (filteredStock.size <= stockCap) {
+                    filteredStock
                 } else if (shuffleStock) {
-                    eligibleStockPhotos.shuffled().take(cap)
+                    filteredStock.shuffled().take(stockCap)
                 } else {
-                    eligibleStockPhotos.take(cap)
+                    filteredStock.take(stockCap)
                 }
             } else {
                 emptyList()
@@ -693,25 +744,31 @@ object SessionPreloader {
             )
         }
 
-        // 关闭「对增量不限制数量」：总队列严格不超过 cap，优先入队新保存图片，其次到期延迟图片，已有旧照片延后处理
-        val takenInc = uniqueInc.take(cap)
-        val remAfterInc = (cap - takenInc.size).coerceAtLeast(0)
+        // 关闭「对增量不限制数量」：总队列严格不超过 cap，每日首次那年今日占首张（若有余量），优先入队新保存图片，其次到期延迟图片
+        val includeMemoryFirst = onThisDaySelection != null && (uniqueInc.size < cap)
+        val capAfterMemory = if (includeMemoryFirst) (cap - 1).coerceAtLeast(0) else cap
+        val takenInc = uniqueInc.take(capAfterMemory)
+        val remAfterInc = (capAfterMemory - takenInc.size).coerceAtLeast(0)
         val takenDeferred = uniqueDeferred.take(remAfterInc)
         val stockQuota = (remAfterInc - takenDeferred.size).coerceAtLeast(0)
 
         val chosenStock = if (includeStock && stockQuota > 0 && eligibleStockPhotos.isNotEmpty()) {
-            if (eligibleStockPhotos.size <= stockQuota) {
-                eligibleStockPhotos
+            val filteredStock = eligibleStockPhotos.filter { it.uri !in seen }
+            if (filteredStock.size <= stockQuota) {
+                filteredStock
             } else if (shuffleStock) {
-                eligibleStockPhotos.shuffled().take(stockQuota)
+                filteredStock.shuffled().take(stockQuota)
             } else {
-                eligibleStockPhotos.take(stockQuota)
+                filteredStock.take(stockQuota)
             }
         } else {
             emptyList()
         }
 
-        val selections = ArrayList<PhotoSelection>(takenInc.size + takenDeferred.size + chosenStock.size)
+        val selections = ArrayList<PhotoSelection>(takenInc.size + takenDeferred.size + chosenStock.size + 1)
+        if (includeMemoryFirst && onThisDaySelection != null) {
+            selections.add(onThisDaySelection)
+        }
         takenInc.forEach { selections.add(PhotoSelection(it, fromIncremental = true)) }
         takenDeferred.forEach { p ->
             val wasInc = dueDeferredByUri[p.uri]?.fromIncremental == true

@@ -6,13 +6,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.Display
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.changakira.daylit.MainActivity
@@ -20,6 +23,7 @@ import com.changakira.daylit.ui.floating.FloatingWindowController
 import com.changakira.daylit.ui.trigger.TriggerSessionActivity
 import com.changakira.daylit.R
 import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.data.repository.SmartAvoidanceTier
 import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.data.incremental.IncrementalPhotoTracker
 import com.changakira.daylit.data.session.SessionPreloader
@@ -35,6 +39,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
+ * 【亮屏智能避让 · 标准档默认无操作静置时间阈值（单位：毫秒）】
+ *
+ * 解锁屏幕后，见光会先挂载一个 0×0 像素无遮挡无焦点哨兵观察此段时间（用户亦可在「设置 -> 亮屏弹窗 -> 解锁操作避让」中切换 0.8s / 1.2s / 1.8s / 关闭）：
+ * - 若在此时间内用户在屏幕上发生了任何点击/滑动操作，则判定用户有明确操作目的，本轮静默避让不弹窗；
+ * - 若在此时间内全程无触屏操作（用户解锁后停顿发呆/闲置），则自动升起整理卡片。
+ */
+const val SMART_AVOIDANCE_IDLE_TIMEOUT_MS: Long = 1200L
+
+/** 判定后台进程疑似在深度息屏期间被 ROM 墓碑冻结（解冻晚于安全锁屏退出）的最小息屏时长阈值 */
+internal const val FROZEN_WAKE_MIN_SCREEN_OFF_MS: Long = 45_000L
+
+/**
  * 亮屏/解锁触发状态机：
  * 确保每一次「息屏 → 亮屏解锁」周期内最多触发一次整理弹窗，
  * 避免 ACTION_SCREEN_ON 与 ACTION_USER_PRESENT 连续到达或用户刚关闭弹窗时二次弹出。
@@ -43,19 +59,28 @@ internal class WakeTriggerCoordinator {
     @Volatile
     private var triggeredInCurrentWakeCycle: Boolean = false
 
+    @Volatile
+    private var userPresentReceivedInCycle: Boolean = false
+
     val isTriggered: Boolean
         get() = triggeredInCurrentWakeCycle
 
+    val hasUserPresentSignal: Boolean
+        get() = userPresentReceivedInCycle
+
     fun onScreenOff() {
         triggeredInCurrentWakeCycle = false
+        userPresentReceivedInCycle = false
+    }
+
+    fun onUserPresentReceived() {
+        userPresentReceivedInCycle = true
     }
 
     fun shouldSchedule(action: String?, isKeyguardLocked: Boolean): Boolean {
         if (triggeredInCurrentWakeCycle) return false
         return when (action) {
             Intent.ACTION_SCREEN_ON -> !isKeyguardLocked
-            // ACTION_USER_PRESENT 的语义即用户刚完成解锁，部分机型此时 KeyguardManager
-            // 过渡动画尚未结束会短暂返回 isKeyguardLocked=true，不应因此直接丢弃。
             Intent.ACTION_USER_PRESENT -> true
             else -> false
         }
@@ -85,6 +110,53 @@ internal fun shouldSuppressForDnd(
     return tempDndEnabled || (appDndEnabled && inAppDndWindow) || systemDndActive
 }
 
+internal fun shouldAllowAutoScreenOnTrigger(
+    serviceEnabled: Boolean,
+    screenOnPopupEnabled: Boolean,
+    dndActive: Boolean
+): Boolean {
+    return serviceEnabled && screenOnPopupEnabled && !dndActive
+}
+
+/**
+ * 判断物理屏幕是否真正处于点亮唤醒态（而非纯黑灭屏或 AOD 息屏常显态）：
+ * - `Display.STATE_ON` / `STATE_VR` / `STATE_ON_SUSPEND`：屏幕已真正点亮（包括在全屏 AOD 上按压屏下指纹瞬间切入 `STATE_ON`）；
+ * - `Display.STATE_DOZE` / `STATE_DOZE_SUSPEND`：AOD 息屏显示（仅看时间、未点亮锁屏或解锁），严格视为非唤醒态，绝不误挂哨兵或消耗唤醒周期；
+ * - `Display.STATE_OFF`：纯黑灭屏。
+ */
+internal fun isDisplayStateAwakeForWatch(
+    displayState: Int,
+    isPowerInteractive: Boolean
+): Boolean {
+    return when (displayState) {
+        Display.STATE_ON,
+        Display.STATE_VR,
+        Display.STATE_ON_SUSPEND -> true
+        Display.STATE_OFF,
+        Display.STATE_DOZE,
+        Display.STATE_DOZE_SUSPEND -> false
+        else -> isPowerInteractive
+    }
+}
+
+/**
+ * 深度墓碑冻结晚醒防护（针对澎湃 Millet / ColorOS Hans / OriginOS PEM 等后台冻结）：
+ * 当设备设置了安全锁屏密码/指纹（[isDeviceSecure] == true）且已息屏至少 [FROZEN_WAKE_MIN_SCREEN_OFF_MS]（系统锁屏必定已上锁），
+ * 如果亮屏回调首次抵达见光主线程时 [isKeyguardLockedAtWakeArrival] 已经为 `false`，说明见光进程在亮屏 + 解锁全过程中被系统冻结，
+ * 解冻时已错过了用户的解锁与首轮桌面点击窗口。遵循「宁可漏弹一轮，绝不在用户已打开其他应用后突兀打断」原则，本轮安全跳过。
+ */
+internal fun isLikelyFrozenLateWake(
+    offDurationMs: Long,
+    isDeviceSecure: Boolean,
+    isKeyguardLockedAtWakeArrival: Boolean,
+    avoidanceEnabled: Boolean
+): Boolean {
+    return avoidanceEnabled &&
+        offDurationMs >= FROZEN_WAKE_MIN_SCREEN_OFF_MS &&
+        isDeviceSecure &&
+        !isKeyguardLockedAtWakeArrival
+}
+
 /**
  * 应用唯一的常驻前台服务，也是唯一一条通知。
  *
@@ -96,9 +168,14 @@ class BackgroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var preferencesRepository: PreferencesRepository
     private var screenReceiver: BroadcastReceiver? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var defaultDisplay: Display? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var mediaObserver: ContentObserver? = null
 
     private val wakeCoordinator = WakeTriggerCoordinator()
+    @Volatile private var lastObservedDisplayAwake: Boolean = true
+    @Volatile private var lastScreenOffElapsedMs: Long = 0L
     private var pendingShowJob: Job? = null
     private var unlockWatchJob: Job? = null
     private var mediaSyncJob: Job? = null
@@ -106,6 +183,8 @@ class BackgroundService : Service() {
 
     // 内存镜像偏好设置：解锁瞬间零挂起读取
     @Volatile private var cachedServiceEnabled: Boolean = true
+    @Volatile private var cachedScreenOnPopupEnabled: Boolean = PreferencesRepository.DEFAULT_SCREEN_ON_POPUP_ENABLED
+    @Volatile private var cachedSmartAvoidanceTier: SmartAvoidanceTier = PreferencesRepository.DEFAULT_SMART_AVOIDANCE_TIER
     @Volatile private var cachedDndEnabled: Boolean = false
     @Volatile private var cachedTempDndEnabled: Boolean = TempDndManager.isEnabled
     @Volatile private var cachedDndStart: Int = PreferencesRepository.DEFAULT_DND_START
@@ -125,6 +204,7 @@ class BackgroundService : Service() {
         acquireWakeLock()
         preferencesRepository = PreferencesRepository(this)
         observePreferences()
+        registerDisplayMonitor()
         registerScreenReceiver()
         registerMediaObserver()
         SessionPreloader.prepareAsync(this, forceSync = true)
@@ -137,6 +217,7 @@ class BackgroundService : Service() {
             TempDndManager.toggleAsync(this, showToast = true)
             return START_STICKY or START_REDELIVER_INTENT
         }
+        registerDisplayMonitor()
         registerScreenReceiver()
         registerMediaObserver()
         SessionPreloader.prepareAsync(this, forceSync = false)
@@ -177,6 +258,21 @@ class BackgroundService : Service() {
                     cachedTempDndEnabled = nextTempDnd
                     refreshOngoingNotification()
                 }
+            }
+        }
+        serviceScope.launch(Dispatchers.IO) {
+            preferencesRepository.screenOnPopupEnabled.collect { allowScreenOn ->
+                cachedScreenOnPopupEnabled = allowScreenOn
+                if (!allowScreenOn) {
+                    withContext(Dispatchers.Main) {
+                        cancelPendingWakeCallbacks()
+                    }
+                }
+            }
+        }
+        serviceScope.launch(Dispatchers.IO) {
+            preferencesRepository.smartAvoidanceTier.collect { tier ->
+                cachedSmartAvoidanceTier = tier
             }
         }
         serviceScope.launch(Dispatchers.IO) {
@@ -310,9 +406,26 @@ class BackgroundService : Service() {
         return km?.isKeyguardLocked == true
     }
 
+    private fun isDeviceSecureNow(): Boolean {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+        return runCatching { km.isDeviceSecure }.getOrDefault(false)
+    }
+
     private fun isScreenInteractiveNow(): Boolean {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         return pm?.isInteractive ?: true
+    }
+
+    private fun isScreenAwakeForWatchNow(): Boolean {
+        val display = defaultDisplay ?: run {
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            dm?.getDisplay(Display.DEFAULT_DISPLAY)?.also { defaultDisplay = it }
+        }
+        val state = display?.state ?: Display.STATE_UNKNOWN
+        return isDisplayStateAwakeForWatch(
+            displayState = state,
+            isPowerInteractive = isScreenInteractiveNow()
+        )
     }
 
     private fun isSystemDoNotDisturbActive(): Boolean {
@@ -350,34 +463,272 @@ class BackgroundService : Service() {
         unlockWatchJob = null
     }
 
+    private fun isDeviceUnlockedOrPresentNow(): Boolean {
+        if (wakeCoordinator.hasUserPresentSignal) return true
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return true
+        return !km.isKeyguardLocked
+    }
+
     /**
-     * 亮屏但仍停留在锁屏界面期间启动轻量解锁监听（250ms 间隔，息屏/解锁/弹窗关闭立即取消），
-     * 兜底覆盖用户亮屏停留一段时间后再解锁、部分定制 ROM 延迟或漏发 ACTION_USER_PRESENT 的场景。
+     * 屏幕切入 `Display.STATE_ON` 的 0ms 第一时间直连挂载「锁屏退出快检 + 解锁飞入期抢跑点击捕捉 + 解锁后 1.2s 静置观察」哨兵。
+     *
+     * 核心修复：
+     * 1. 通过 `DisplayManager.DisplayListener` 直连系统显示服务（`oneway` Binder IPC），彻底绕开荣耀 MagicOS 等定制系统
+     *    在亮屏与冷启动应用期间对 `ACTION_SCREEN_ON` / `ACTION_USER_PRESENT` 广播高达 1.8s~2.6s 的队列积压延迟；
+     * 2. 屏幕点亮 4ms 内哨兵已就位于锁屏层下方、桌面层上方，比指纹/面容识别完成与锁屏退场早 700ms~1000ms+，
+     *    无论是飞入动画期间抢点图标，还是解锁后 1.2s 内点击任意应用，均能被底层 `InputDispatcher` 零盲区捕获并即刻退避；
+     * 3. 严格区分 `Display.STATE_ON` 与 `Display.STATE_DOZE`（AOD 息屏显示），点亮息屏显示看时间绝不误触发。
      */
-    private fun startUnlockWatcher() {
+    private fun ensureWakeCycleSentinelRunning(triggerSource: String) {
         if (wakeCoordinator.isTriggered) return
-        unlockWatchJob?.cancel()
-        unlockWatchJob = serviceScope.launch {
+        if (pendingShowJob?.isActive == true) return
+
+        val wakeStartWallMs = System.currentTimeMillis()
+        val wakeStartUptimeMs = SystemClock.uptimeMillis()
+        val wakeStartElapsedMs = SystemClock.elapsedRealtime()
+        val offDurMs = if (lastScreenOffElapsedMs > 0L) {
+            (wakeStartElapsedMs - lastScreenOffElapsedMs).coerceAtLeast(0L)
+        } else {
+            -1L
+        }
+        val tier = cachedSmartAvoidanceTier
+        val timeoutMs = tier.timeoutMs
+        val initLocked = isKeyguardLockedNow()
+        val deviceSecure = isDeviceSecureNow()
+
+        fun logCycle(
+            outcome: String,
+            armedUptime: Long? = null,
+            unlockUptime: Long? = null,
+            touchUptime: Long? = null,
+            touchPhase: String? = null
+        ) {
+            WakeDiagnosticTracker.record(
+                WakeDiagnosticTracker.WakeCycleRecord(
+                    wallTimeMs = wakeStartWallMs,
+                    triggerSource = triggerSource,
+                    offDurationMs = offDurMs,
+                    tierId = tier.id,
+                    idleTimeoutMs = timeoutMs,
+                    initialKeyguardLocked = initLocked,
+                    deviceSecure = deviceSecure,
+                    sentinelArmedDeltaMs = armedUptime?.let { (it - wakeStartUptimeMs).coerceAtLeast(0L) },
+                    unlockConfirmedDeltaMs = unlockUptime?.let { (it - wakeStartUptimeMs).coerceAtLeast(0L) },
+                    touchDetectedDeltaMs = touchUptime?.let { (it - wakeStartUptimeMs).coerceAtLeast(0L) },
+                    touchPhase = touchPhase,
+                    outcome = outcome,
+                    totalElapsedMs = (SystemClock.elapsedRealtime() - wakeStartElapsedMs).coerceAtLeast(0L)
+                )
+            )
+        }
+
+        val dndNow = inDoNotDisturbNowCached()
+        if (!shouldAllowAutoScreenOnTrigger(
+                serviceEnabled = cachedServiceEnabled,
+                screenOnPopupEnabled = cachedScreenOnPopupEnabled,
+                dndActive = dndNow
+            )
+        ) {
+            val skipCode = when {
+                !cachedServiceEnabled -> "SKIP_SERVICE_OFF"
+                !cachedScreenOnPopupEnabled -> "SKIP_POPUP_OFF"
+                else -> "SKIP_DND_ACTIVE"
+            }
+            logCycle(outcome = skipCode)
+            return
+        }
+
+        // 深度墓碑冻结晚醒防护：息屏 >= 45s 且有安全锁屏，但收到首次亮屏信号时已解锁 -> 说明被系统冻结错过了首轮点击窗口，安全放弃本轮
+        if (isLikelyFrozenLateWake(
+                offDurationMs = offDurMs,
+                isDeviceSecure = deviceSecure,
+                isKeyguardLockedAtWakeArrival = initLocked,
+                avoidanceEnabled = tier.isEnabled
+            )
+        ) {
+            wakeCoordinator.markTriggered()
+            logCycle(outcome = "ABORT_LATE_FROZEN")
+            return
+        }
+
+        pendingShowJob = serviceScope.launch {
             try {
-                while (isScreenInteractiveNow() && !wakeCoordinator.isTriggered) {
-                    if (!isKeyguardLockedNow()) {
-                        if (cachedServiceEnabled && !inDoNotDisturbNowCached() && !wakeCoordinator.isTriggered) {
-                            wakeCoordinator.markTriggered()
-                            startFloatingWindow()
-                        }
-                        break
+                if (!isScreenAwakeForWatchNow() || wakeCoordinator.isTriggered) return@launch
+                if (FloatingWindowController.isShowing()) {
+                    wakeCoordinator.markTriggered()
+                    logCycle(outcome = "SKIP_ALREADY_SHOWING")
+                    return@launch
+                }
+
+                // 提前快检或并行预热下一轮照片，避免观察结束后才开始查库
+                when (SessionPreloader.peekAutoWakeDecision(this@BackgroundService)) {
+                    SessionPreloader.AutoWakeDecision.SKIP_QUIETLY -> {
+                        wakeCoordinator.markTriggered()
+                        logCycle(outcome = "SKIP_NO_PHOTOS_IN_ROUND")
+                        return@launch
                     }
-                    delay(250L)
+                    null -> SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
+                    SessionPreloader.AutoWakeDecision.SHOW_NOW -> Unit
+                }
+
+                var armedAt: Long? = null
+                var unlockedAt: Long? = null
+
+                if (!tier.isEnabled) {
+                    // 用户在设置中关闭了操作避让：不挂载悬浮窗哨兵，等待锁屏退出后直接弹出
+                    if (!isDeviceUnlockedOrPresentNow()) {
+                        val deadline = SystemClock.elapsedRealtime() + 180_000L
+                        while (!isDeviceUnlockedOrPresentNow()) {
+                            if (!isScreenAwakeForWatchNow() || SystemClock.elapsedRealtime() >= deadline) {
+                                logCycle(outcome = "SKIP_SCREEN_OFF_ON_LOCK")
+                                return@launch
+                            }
+                            delay(20L)
+                        }
+                    }
+                    unlockedAt = SystemClock.uptimeMillis()
+                    wakeCoordinator.markTriggered()
+                } else {
+                    val result = UnlockTouchSentinel.watchUnlockAndAwaitIdle(
+                        context = this@BackgroundService,
+                        idleTimeoutMs = timeoutMs,
+                        isScreenAwakeNow = { isScreenAwakeForWatchNow() },
+                        isUnlockedNow = { isDeviceUnlockedOrPresentNow() }
+                    )
+                    armedAt = result.sentinelArmedUptimeMs
+                    unlockedAt = result.unlockConfirmedUptimeMs
+                    if (isDeviceUnlockedOrPresentNow() ||
+                        result.outcome == UnlockIdleOutcome.IDLE_CONFIRMED ||
+                        result.outcome == UnlockIdleOutcome.ABORTED_USER_TOUCH
+                    ) {
+                        wakeCoordinator.markTriggered()
+                    }
+                    if (result.outcome != UnlockIdleOutcome.IDLE_CONFIRMED) {
+                        logCycle(
+                            outcome = result.reasonCode,
+                            armedUptime = armedAt,
+                            unlockUptime = unlockedAt,
+                            touchUptime = result.touchDetectedUptimeMs,
+                            touchPhase = result.touchPhase
+                        )
+                        return@launch
+                    }
+                }
+
+                // 极端情况下若 ACTION_USER_PRESENT 先到而系统锁屏表面仍有最后几十毫秒收尾，最多等至多 300ms 避免模糊层抢帧
+                var settleWait = 0
+                while (isKeyguardLockedNow() && settleWait < 10) {
+                    delay(30L)
+                    settleWait++
+                }
+
+                if (!isScreenAwakeForWatchNow() || !isScreenInteractiveNow()) {
+                    logCycle(outcome = "SKIP_SCREEN_NOT_INTERACTIVE", armedUptime = armedAt, unlockUptime = unlockedAt)
+                    return@launch
+                }
+                if (FloatingWindowController.isShowing()) {
+                    logCycle(outcome = "SKIP_ALREADY_SHOWING", armedUptime = armedAt, unlockUptime = unlockedAt)
+                    return@launch
+                }
+                if (UnlockTouchSentinel.isCallOrRingtoneActive(this@BackgroundService)) {
+                    logCycle(outcome = "SKIP_CALL", armedUptime = armedAt, unlockUptime = unlockedAt)
+                    return@launch
+                }
+                if (!shouldAllowAutoScreenOnTrigger(
+                        serviceEnabled = cachedServiceEnabled,
+                        screenOnPopupEnabled = cachedScreenOnPopupEnabled,
+                        dndActive = inDoNotDisturbNowCached()
+                    )
+                ) {
+                    logCycle(outcome = "SKIP_DND_OR_DISABLED", armedUptime = armedAt, unlockUptime = unlockedAt)
+                    return@launch
+                }
+
+                val shown = startFloatingWindowWithResult(
+                    onAsyncOutcome = { asyncCode ->
+                        logCycle(outcome = asyncCode, armedUptime = armedAt, unlockUptime = unlockedAt)
+                    }
+                )
+                if (shown != null) {
+                    logCycle(outcome = shown, armedUptime = armedAt, unlockUptime = unlockedAt)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                android.util.Log.w("BackgroundService", "锁屏解锁监听异常", e)
+                android.util.Log.e("BackgroundService", "智能避让亮屏触发流程异常", e)
+                logCycle(outcome = "ERROR(${e.javaClass.simpleName})")
+            } finally {
+                pendingShowJob = null
             }
         }
     }
 
-    // ---- 亮屏 / 解锁提醒整理照片（每个亮屏周期只触发一次，待系统锁屏动画落稳后丝滑弹出）----
+    private fun handleWakeScreenTurnedOff() {
+        lastScreenOffElapsedMs = SystemClock.elapsedRealtime()
+        cancelPendingWakeCallbacks()
+        wakeCoordinator.onScreenOff()
+        FloatingWindowController.dismiss(notifyUserDismiss = false)
+        if (FloatingWindowService.isRunning) {
+            runCatching {
+                stopService(Intent(this@BackgroundService, FloatingWindowService::class.java))
+            }
+        }
+        // 息屏阶段提前预热下一次亮屏队列与首张照片内存缓存
+        SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
+    }
+
+    private fun handleWakeScreenTurnedOn(source: String) {
+        if (!cachedScreenOnPopupEnabled || wakeCoordinator.isTriggered) return
+        SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
+        // 注意：此处不要在检测墓碑晚醒之前提前写入 onUserPresentReceived，先交给 ensureWakeCycleSentinelRunning 读取真实初始锁屏态
+        val initiallyUnlocked = !isKeyguardLockedNow()
+        ensureWakeCycleSentinelRunning(triggerSource = source)
+        if (initiallyUnlocked) {
+            wakeCoordinator.onUserPresentReceived()
+        }
+    }
+
+    // ---- 零延迟 DisplayListener 直连监听 + 系统广播双保险（彻底消除定制 ROM 亮屏广播滞后盲区）----
+
+    private fun registerDisplayMonitor() {
+        if (displayListener != null) return
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return
+        defaultDisplay = dm.getDisplay(Display.DEFAULT_DISPLAY)
+        val awakeInit = isScreenAwakeForWatchNow()
+        lastObservedDisplayAwake = awakeInit
+        if (!awakeInit && lastScreenOffElapsedMs == 0L) {
+            lastScreenOffElapsedMs = SystemClock.elapsedRealtime()
+        }
+
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId != Display.DEFAULT_DISPLAY) return
+                val awakeNow = isScreenAwakeForWatchNow()
+                if (awakeNow == lastObservedDisplayAwake) return
+                lastObservedDisplayAwake = awakeNow
+                if (awakeNow) {
+                    handleWakeScreenTurnedOn(source = "DisplayListener")
+                } else {
+                    handleWakeScreenTurnedOff()
+                }
+            }
+        }
+        runCatching {
+            dm.registerDisplayListener(listener, mainHandler)
+            displayListener = listener
+        }.onFailure { e ->
+            android.util.Log.e("BackgroundService", "注册 DisplayListener 失败", e)
+        }
+    }
+
+    private fun unregisterDisplayMonitor() {
+        val listener = displayListener ?: return
+        displayListener = null
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        runCatching { dm?.unregisterDisplayListener(listener) }
+    }
 
     private fun registerScreenReceiver() {
         screenReceiver?.let {
@@ -392,82 +743,23 @@ class BackgroundService : Service() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_SCREEN_OFF -> {
-                        cancelPendingWakeCallbacks()
-                        wakeCoordinator.onScreenOff()
-                        FloatingWindowController.dismiss(notifyUserDismiss = false)
-                        if (FloatingWindowService.isRunning) {
-                            runCatching {
-                                stopService(Intent(this@BackgroundService, FloatingWindowService::class.java))
-                            }
+                        // 防护：若用户极速「锁屏后立刻亮屏」，滞后抵达的旧 SCREEN_OFF 广播不得误杀已处于亮屏态的新一轮哨兵
+                        if (isScreenAwakeForWatchNow()) return
+                        if (lastObservedDisplayAwake) {
+                            lastObservedDisplayAwake = false
+                            handleWakeScreenTurnedOff()
                         }
-                        // 息屏阶段提前预热下一次亮屏队列与首张照片内存缓存
-                        SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
                     }
                     Intent.ACTION_USER_PRESENT -> {
-                        val keyguardLocked = isKeyguardLockedNow()
-                        if (!wakeCoordinator.shouldSchedule(intent.action, keyguardLocked)) return
-                        cancelPendingWakeCallbacks()
-                        if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return
-                        if (isScreenInteractiveNow() && !keyguardLocked) {
-                            if (wakeCoordinator.isTriggered) return
-                            wakeCoordinator.markTriggered()
-                            startFloatingWindow()
-                            return
-                        }
-                        // 部分机型（如荣耀 MagicOS）派发 ACTION_USER_PRESENT 时系统锁屏退场与桌面飞入动画尚未结束，
-                        // isKeyguardLocked 会短暂保持 true：等待锁屏退场动画落稳后再挂载跨窗模糊悬浮窗，避免争抢 GPU 导致入场掉帧。
-                        pendingShowJob = serviceScope.launch {
-                            try {
-                                repeat(24) {
-                                    delay(50L)
-                                    if (!isScreenInteractiveNow() || wakeCoordinator.isTriggered) return@launch
-                                    if (!isKeyguardLockedNow()) {
-                                        if (cachedServiceEnabled && !inDoNotDisturbNowCached()) {
-                                            wakeCoordinator.markTriggered()
-                                            startFloatingWindow()
-                                        }
-                                        return@launch
-                                    }
-                                }
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                android.util.Log.e("BackgroundService", "处理解锁事件失败", e)
-                            }
-                        }
+                        if (!isScreenAwakeForWatchNow() || wakeCoordinator.isTriggered) return
+                        lastObservedDisplayAwake = true
+                        wakeCoordinator.onUserPresentReceived()
+                        ensureWakeCycleSentinelRunning(triggerSource = "Broadcast(USER_PRESENT)")
                     }
                     Intent.ACTION_SCREEN_ON -> {
-                        val keyguardLocked = isKeyguardLockedNow()
-                        if (!wakeCoordinator.shouldSchedule(intent.action, keyguardLocked)) {
-                            // 处于锁屏态时提前预热缓存，并开启解锁兜底监听
-                            SessionPreloader.prepareAsync(this@BackgroundService, forceSync = false)
-                            if (keyguardLocked && !wakeCoordinator.isTriggered) {
-                                startUnlockWatcher()
-                            }
-                            return
-                        }
-                        if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return
-                        cancelPendingWakeCallbacks()
-                        pendingShowJob = serviceScope.launch {
-                            try {
-                                // 无锁屏亮屏给 40ms 帧同步缓冲，待点亮首帧稳定后再挂载模糊悬浮窗
-                                delay(40L)
-                                if (!isScreenInteractiveNow() || wakeCoordinator.isTriggered) {
-                                    return@launch
-                                }
-                                if (isKeyguardLockedNow()) {
-                                    startUnlockWatcher()
-                                    return@launch
-                                }
-                                if (!cachedServiceEnabled || inDoNotDisturbNowCached()) return@launch
-                                wakeCoordinator.markTriggered()
-                                startFloatingWindow()
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                android.util.Log.e("BackgroundService", "处理亮屏事件失败", e)
-                            }
-                        }
+                        if (!isScreenAwakeForWatchNow()) return
+                        lastObservedDisplayAwake = true
+                        handleWakeScreenTurnedOn(source = "Broadcast(SCREEN_ON)")
                     }
                 }
             }
@@ -529,34 +821,49 @@ class BackgroundService : Service() {
         wakeCoordinator.onOverlayDismissed()
     }
 
-    private fun startFloatingWindow() {
+    private fun startFloatingWindowWithResult(
+        onAsyncOutcome: ((String) -> Unit)? = null
+    ): String? {
         when (SessionPreloader.peekAutoWakeDecision(this)) {
             SessionPreloader.AutoWakeDecision.SHOW_NOW -> {
-                try {
+                return try {
                     FloatingWindowController.show(applicationContext)
+                    "POPUP_SHOWN"
                 } catch (e: Exception) {
                     android.util.Log.e("BackgroundService", "直接挂载整理界面失败", e)
+                    "ERROR_SHOW_FAILED"
                 }
-                return
             }
-            SessionPreloader.AutoWakeDecision.SKIP_QUIETLY -> return
+            SessionPreloader.AutoWakeDecision.SKIP_QUIETLY -> return "SKIP_NO_PHOTOS_IN_ROUND"
             null -> {
                 serviceScope.launch(Dispatchers.IO) {
                     val decision = runCatching {
                         SessionPreloader.resolveAutoWakeDecision(this@BackgroundService)
                     }.getOrDefault(SessionPreloader.AutoWakeDecision.SKIP_QUIETLY)
-                    if (decision != SessionPreloader.AutoWakeDecision.SHOW_NOW) return@launch
+                    if (decision != SessionPreloader.AutoWakeDecision.SHOW_NOW) {
+                        onAsyncOutcome?.invoke("SKIP_NO_PHOTOS_IN_ROUND")
+                        return@launch
+                    }
                     withContext(Dispatchers.Main) {
-                        if (!isScreenInteractiveNow() || !cachedServiceEnabled || inDoNotDisturbNowCached()) {
+                        if (!isScreenInteractiveNow() || !shouldAllowAutoScreenOnTrigger(
+                                serviceEnabled = cachedServiceEnabled,
+                                screenOnPopupEnabled = cachedScreenOnPopupEnabled,
+                                dndActive = inDoNotDisturbNowCached()
+                            )
+                        ) {
+                            onAsyncOutcome?.invoke("SKIP_ABORTED_AFTER_LOAD")
                             return@withContext
                         }
                         try {
                             FloatingWindowController.show(applicationContext)
+                            onAsyncOutcome?.invoke("POPUP_SHOWN(async)")
                         } catch (e: Exception) {
                             android.util.Log.e("BackgroundService", "拉起整理界面失败", e)
+                            onAsyncOutcome?.invoke("ERROR_SHOW_FAILED")
                         }
                     }
                 }
+                return null
             }
         }
     }
@@ -570,6 +877,7 @@ class BackgroundService : Service() {
         mediaSyncJob?.cancel()
         prefPrepareJob?.cancel()
         serviceScope.cancel()
+        unregisterDisplayMonitor()
         screenReceiver?.let {
             try {
                 unregisterReceiver(it)
@@ -595,6 +903,8 @@ class BackgroundService : Service() {
 
         @Volatile
         private var activeInstance: BackgroundService? = null
+
+        fun isActiveRunning(): Boolean = activeInstance != null
 
         fun notifyOverlayDismissed() {
             activeInstance?.onOverlayDismissed()

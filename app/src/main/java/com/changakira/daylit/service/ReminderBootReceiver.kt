@@ -4,9 +4,13 @@ import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.ContextCompat
+import com.changakira.daylit.data.repository.PreferencesRepository
+import com.changakira.daylit.util.PermissionHelper
 import com.changakira.daylit.util.PhotoReminderScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -25,6 +29,17 @@ class ReminderBootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 PhotoReminderScheduler.rescheduleAllPending(appContext)
+                if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                    runCatching {
+                        val prefs = PreferencesRepository(appContext)
+                        if (prefs.isServiceEnabled.first() && PermissionHelper.hasAllCorePermissions(appContext)) {
+                            ContextCompat.startForegroundService(
+                                appContext,
+                                Intent(appContext, BackgroundService::class.java)
+                            )
+                        }
+                    }
+                }
             } finally {
                 pendingResult.finish()
             }

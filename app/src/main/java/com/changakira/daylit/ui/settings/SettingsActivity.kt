@@ -1,5 +1,7 @@
 package com.changakira.daylit.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -44,6 +46,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -86,6 +89,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,11 +105,13 @@ import com.changakira.daylit.data.model.PhotoAction
 import com.changakira.daylit.data.repository.CustomBgMaskStyle
 import com.changakira.daylit.data.repository.DeleteEffect
 import com.changakira.daylit.data.repository.IncrementalScope
+import com.changakira.daylit.data.repository.SmartAvoidanceTier
 import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
 import com.changakira.daylit.data.session.SessionPreloader
 import com.changakira.daylit.data.session.SessionStore
+import com.changakira.daylit.service.WakeDiagnosticTracker
 import com.changakira.daylit.ui.about.AboutActivity
 import com.changakira.daylit.ui.components.LiquidGlass
 import com.changakira.daylit.ui.components.LiquidGlassAmbientBackdropBox
@@ -126,6 +132,7 @@ import com.changakira.daylit.ui.theme.PaletteCatalog
 import com.changakira.daylit.ui.theme.ThemeState
 import com.changakira.daylit.util.AppLanguage
 import com.changakira.daylit.util.CustomWallpaperManager
+import com.changakira.daylit.util.DaylitBackupManager
 import com.changakira.daylit.util.LocaleHelper
 import com.changakira.daylit.util.PermissionHelper
 import com.changakira.daylit.util.TempDndManager
@@ -183,6 +190,22 @@ private fun appLanguageNameRes(language: AppLanguage): Int = when (language) {
     AppLanguage.SYSTEM -> R.string.settings_language_system
     AppLanguage.ZH -> R.string.settings_language_zh
     AppLanguage.EN -> R.string.settings_language_en
+}
+
+@StringRes
+private fun smartAvoidanceChipRes(tier: SmartAvoidanceTier): Int = when (tier) {
+    SmartAvoidanceTier.COMPACT -> R.string.settings_avoidance_chip_compact
+    SmartAvoidanceTier.STANDARD -> R.string.settings_avoidance_chip_standard
+    SmartAvoidanceTier.RELAXED -> R.string.settings_avoidance_chip_relaxed
+    SmartAvoidanceTier.OFF -> R.string.settings_avoidance_chip_off
+}
+
+@StringRes
+private fun smartAvoidanceBadgeRes(tier: SmartAvoidanceTier): Int = when (tier) {
+    SmartAvoidanceTier.COMPACT -> R.string.settings_avoidance_badge_compact
+    SmartAvoidanceTier.STANDARD -> R.string.settings_avoidance_badge_standard
+    SmartAvoidanceTier.RELAXED -> R.string.settings_avoidance_badge_relaxed
+    SmartAvoidanceTier.OFF -> R.string.settings_avoidance_badge_off
 }
 
 /**
@@ -317,6 +340,18 @@ fun SettingsScreen(
         .collectAsState(initial = PreferencesRepository.DEFAULT_DELETE_EFFECT)
     val deferAnimationEnabled by preferencesRepository.deferAnimationEnabled
         .collectAsState(initial = PreferencesRepository.DEFAULT_DEFER_ANIMATION_ENABLED)
+    val onThisDayEnabled by preferencesRepository.onThisDayEnabled
+        .collectAsState(initial = PreferencesRepository.DEFAULT_ON_THIS_DAY_ENABLED)
+    val completionEpilogueEnabled by preferencesRepository.completionEpilogueEnabled
+        .collectAsState(initial = PreferencesRepository.DEFAULT_COMPLETION_EPILOGUE_ENABLED)
+    val screenOnPopupEnabled by preferencesRepository.screenOnPopupEnabled
+        .collectAsState(initial = PreferencesRepository.DEFAULT_SCREEN_ON_POPUP_ENABLED)
+    val smartAvoidanceTier by preferencesRepository.smartAvoidanceTier
+        .collectAsState(initial = PreferencesRepository.DEFAULT_SMART_AVOIDANCE_TIER)
+    val isServiceEnabled by preferencesRepository.isServiceEnabled
+        .collectAsState(initial = true)
+    val wakeDiagVersion by WakeDiagnosticTracker.version
+        .collectAsState()
 
     var activeDndPicker by remember { mutableStateOf<DndPickerTarget?>(null) }
     var modeExpanded by remember { mutableStateOf(false) }
@@ -430,6 +465,7 @@ fun SettingsScreen(
                 var showIncrementalInfoDialog by remember { mutableStateOf(false) }
                 var showReleaseInfoDialog by remember { mutableStateOf(false) }
                 var showReleaseIncConfirmDialog by remember { mutableStateOf(false) }
+                var showOnThisDayInfoDialog by remember { mutableStateOf(false) }
                 val modeArrowRotation by animateFloatAsState(
                     targetValue = if (modeExpanded) 180f else 0f,
                     animationSpec = tween(220, easing = FastOutSlowInEasing),
@@ -737,6 +773,48 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    SectionDivider()
+                    SettingRow(
+                        label = stringResource(R.string.settings_on_this_day_label),
+                        labelExtra = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_warning),
+                                contentDescription = stringResource(R.string.settings_on_this_day_info_title),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(start = 2.dp)
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showOnThisDayInfoDialog = true }
+                                    .padding(4.dp)
+                            )
+                        },
+                        trailing = {
+                            LiquidGlassSwitch(
+                                checked = onThisDayEnabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch {
+                                        preferencesRepository.setOnThisDayEnabled(enabled)
+                                        SessionPreloader.invalidatePreparedRound()
+                                    }
+                                }
+                            )
+                        }
+                    )
+                }
+                if (showOnThisDayInfoDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showOnThisDayInfoDialog = false },
+                        title = { Text(stringResource(R.string.settings_on_this_day_info_title)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.settings_on_this_day_info_body),
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp
+                            )
+                        },
+                        confirmButton = {}
+                    )
                 }
                 if (showAlbumInfoDialog) {
                     AlertDialog(
@@ -836,6 +914,7 @@ fun SettingsScreen(
             item {
                 var showTempDndInfoDialog by remember { mutableStateOf(false) }
                 var showDndInfoDialog by remember { mutableStateOf(false) }
+                var showEpilogueInfoDialog by remember { mutableStateOf(false) }
                 PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
                     Row(
                         modifier = Modifier
@@ -863,6 +942,121 @@ fun SettingsScreen(
                                 scope.launch { preferencesRepository.setNearbyPhotosCount(newValue) }
                             }
                         )
+                    }
+                    SectionDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = !screenOnPopupEnabled
+                                scope.launch {
+                                    preferencesRepository.setScreenOnPopupEnabled(next)
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_screen_on_popup_label),
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (screenOnPopupEnabled) R.string.settings_screen_on_popup_on_desc
+                                    else R.string.settings_screen_on_popup_off_desc
+                                ),
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        LiquidGlassSwitch(
+                            checked = screenOnPopupEnabled,
+                            onCheckedChange = { enabled ->
+                                scope.launch {
+                                    preferencesRepository.setScreenOnPopupEnabled(enabled)
+                                }
+                            }
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = screenOnPopupEnabled,
+                        enter = expandVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) + fadeIn(tween(200)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                        SettingsNestedBox {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_avoidance_title),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = stringResource(smartAvoidanceBadgeRes(smartAvoidanceTier)),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (smartAvoidanceTier.isEnabled) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    SmartAvoidanceTier.ordered.forEach { tier ->
+                                        IncrementalScopeChip(
+                                            label = stringResource(smartAvoidanceChipRes(tier)),
+                                            selected = smartAvoidanceTier == tier,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                scope.launch {
+                                                    preferencesRepository.setSmartAvoidanceTier(tier)
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (smartAvoidanceTier.isEnabled) {
+                                        stringResource(
+                                            R.string.settings_avoidance_desc_active,
+                                            stringResource(smartAvoidanceChipRes(smartAvoidanceTier))
+                                        )
+                                    } else {
+                                        stringResource(R.string.settings_avoidance_desc_off)
+                                    },
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                     SectionDivider()
                     SettingRow(
@@ -951,6 +1145,47 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    SectionDivider()
+                    SettingRow(
+                        label = stringResource(R.string.settings_epilogue_label),
+                        labelExtra = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_warning),
+                                contentDescription = stringResource(R.string.settings_epilogue_info_title),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(start = 2.dp)
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showEpilogueInfoDialog = true }
+                                    .padding(4.dp)
+                            )
+                        },
+                        trailing = {
+                            LiquidGlassSwitch(
+                                checked = completionEpilogueEnabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch {
+                                        preferencesRepository.setCompletionEpilogueEnabled(enabled)
+                                    }
+                                }
+                            )
+                        }
+                    )
+                }
+                if (showEpilogueInfoDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showEpilogueInfoDialog = false },
+                        title = { Text(stringResource(R.string.settings_epilogue_info_title)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.settings_epilogue_info_body),
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp
+                            )
+                        },
+                        confirmButton = {}
+                    )
                 }
                 if (showTempDndInfoDialog) {
                     AlertDialog(
@@ -1298,9 +1533,11 @@ fun SettingsScreen(
                 }
             }
 
-            // ⑧ 其他次级入口（语言切换、使用引导、快捷方式教程、检查更新、关于）
+            // ⑧ 其他次级入口（语言切换、换机备份恢复、使用引导、快捷方式教程、检查更新、关于）
             item {
                 var languageExpanded by remember { mutableStateOf(false) }
+                var backupExpanded by remember { mutableStateOf(false) }
+                var isBackupWorking by remember { mutableStateOf(false) }
                 var showUpdateDialog by remember { mutableStateOf(false) }
                 var currentLanguage by remember { mutableStateOf(LocaleHelper.getLanguage(context)) }
                 val langArrowRotation by animateFloatAsState(
@@ -1308,6 +1545,59 @@ fun SettingsScreen(
                     animationSpec = tween(220, easing = FastOutSlowInEasing),
                     label = "languageChevron"
                 )
+                val backupArrowRotation by animateFloatAsState(
+                    targetValue = if (backupExpanded) 180f else 0f,
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    label = "backupChevron"
+                )
+                val exportBackupLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument("application/json")
+                ) { destUri: Uri? ->
+                    if (destUri != null) {
+                        isBackupWorking = true
+                        scope.launch {
+                            val res = DaylitBackupManager.exportToUri(context, destUri)
+                            isBackupWorking = false
+                            Toast.makeText(
+                                context.applicationContext,
+                                context.getString(
+                                    if (res.isSuccess) R.string.settings_backup_export_ok
+                                    else R.string.settings_backup_export_failed
+                                ),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+                val importBackupLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { srcUri: Uri? ->
+                    if (srcUri != null) {
+                        isBackupWorking = true
+                        scope.launch {
+                            val res = DaylitBackupManager.importFromUri(context, srcUri)
+                            isBackupWorking = false
+                            res.onSuccess { summary ->
+                                Toast.makeText(
+                                    context.applicationContext,
+                                    context.getString(
+                                        R.string.settings_backup_import_ok,
+                                        summary.restoredTagsCount,
+                                        summary.restoredLikesCount,
+                                        summary.restoredLocksCount
+                                    ),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }.onFailure {
+                                Toast.makeText(
+                                    context.applicationContext,
+                                    context.getString(R.string.settings_backup_import_failed),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                }
                 PaletteCard(contentPadding = PaddingValues(vertical = 6.dp)) {
                     ExpandableSettingRow(
                         label = stringResource(R.string.settings_language),
@@ -1362,6 +1652,80 @@ fun SettingsScreen(
                         }
                     }
                     SectionDivider()
+                    ExpandableSettingRow(
+                        label = stringResource(R.string.settings_backup_title),
+                        value = stringResource(R.string.settings_backup_value),
+                        arrowRotation = backupArrowRotation,
+                        onClick = { backupExpanded = !backupExpanded }
+                    )
+                    AnimatedVisibility(
+                        visible = backupExpanded,
+                        enter = expandVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) + fadeIn(tween(200)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                        SettingsNestedBox {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_backup_desc),
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    LiquidGlassButton(
+                                        onClick = {
+                                            exportBackupLauncher.launch(
+                                                DaylitBackupManager.suggestedBackupFileName()
+                                            )
+                                        },
+                                        enabled = !isBackupWorking,
+                                        variant = LiquidGlassButtonVariant.PRIMARY,
+                                        cornerRadius = 11.dp,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(38.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.settings_backup_export_btn),
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    LiquidGlassButton(
+                                        onClick = {
+                                            importBackupLauncher.launch(
+                                                arrayOf("application/json", "application/octet-stream", "*/*")
+                                            )
+                                        },
+                                        enabled = !isBackupWorking,
+                                        variant = LiquidGlassButtonVariant.SECONDARY,
+                                        cornerRadius = 11.dp,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(38.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.settings_backup_import_btn),
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    SectionDivider()
                     SettingRow(
                         label = stringResource(R.string.main_open_guide),
                         onClick = {
@@ -1378,6 +1742,129 @@ fun SettingsScreen(
                             context.startActivity(Intent(context, ShortcutGuideActivity::class.java))
                         }
                     )
+                    SectionDivider()
+                    var showWakeDiagDialog by remember { mutableStateOf(false) }
+                    val wakeDiagCount = remember(wakeDiagVersion) {
+                        WakeDiagnosticTracker.count()
+                    }
+                    SettingRow(
+                        label = stringResource(R.string.settings_wake_diag_title),
+                        value = if (wakeDiagCount > 0) {
+                            stringResource(R.string.settings_wake_diag_count, wakeDiagCount)
+                        } else {
+                            stringResource(R.string.settings_wake_diag_empty)
+                        },
+                        onClick = { showWakeDiagDialog = true }
+                    )
+                    if (showWakeDiagDialog) {
+                        val diagReport = remember(
+                            wakeDiagVersion,
+                            smartAvoidanceTier,
+                            screenOnPopupEnabled,
+                            isServiceEnabled,
+                            tempDndEnabled,
+                            dndEnabled
+                        ) {
+                            WakeDiagnosticTracker.buildReport(
+                                context = context,
+                                tier = smartAvoidanceTier,
+                                screenOnPopupEnabled = screenOnPopupEnabled,
+                                serviceEnabled = isServiceEnabled,
+                                tempDndEnabled = tempDndEnabled,
+                                scheduledDndEnabled = dndEnabled
+                            )
+                        }
+                        AlertDialog(
+                            onDismissRequest = { showWakeDiagDialog = false },
+                            title = {
+                                Text(
+                                    text = stringResource(R.string.settings_wake_diag_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            text = {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_wake_diag_hint),
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 290.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                        border = BorderStroke(
+                                            width = 0.7.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                        )
+                                    ) {
+                                        SelectionContainer {
+                                            Text(
+                                                text = diagReport,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.sp,
+                                                lineHeight = 16.sp,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .verticalScroll(rememberScrollState())
+                                                    .padding(10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            dismissButton = {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (wakeDiagCount > 0) {
+                                        TextButton(
+                                            onClick = {
+                                                WakeDiagnosticTracker.clear()
+                                                Toast.makeText(
+                                                    context.applicationContext,
+                                                    context.getString(R.string.settings_wake_diag_cleared_toast),
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.settings_wake_diag_clear_btn),
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                    TextButton(onClick = { showWakeDiagDialog = false }) {
+                                        Text(stringResource(R.string.cd_close))
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("DaylitWakeDiagnostics", diagReport))
+                                        Toast.makeText(
+                                            context.applicationContext,
+                                            context.getString(R.string.settings_wake_diag_copied_toast),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_wake_diag_copy_btn),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        )
+                    }
                     SectionDivider()
                     SettingRow(
                         label = stringResource(R.string.about_check_update),

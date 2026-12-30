@@ -19,3 +19,6 @@ keystore.properties
 keystore/
 *.jks
 *.keystore
+
+# 本地 CMake 第三方预编译依赖目录（构建时按 README 拉取或由 F-Droid srclibs 源码编译）
+app/src/main/jni/thirdparty/

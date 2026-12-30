@@ -4,6 +4,7 @@ import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -148,6 +149,7 @@ import com.changakira.daylit.data.incremental.IncrementalPhotoTracker
 import com.changakira.daylit.data.model.PhotoInfo
 import com.changakira.daylit.data.model.PhotoReminder
 import com.changakira.daylit.data.repository.MediaNoteRepository
+import com.changakira.daylit.data.repository.MediaOcrRepository
 import com.changakira.daylit.data.repository.PhotoReminderRepository
 import com.changakira.daylit.data.repository.PhotoRepository
 import com.changakira.daylit.data.repository.PreferencesRepository
@@ -183,7 +185,11 @@ import com.changakira.daylit.data.repository.DeferOption
 import com.changakira.daylit.data.repository.DeleteEffect
 import com.changakira.daylit.data.repository.SortingMode
 import com.changakira.daylit.ui.components.EmbeddedMediaNoteSheet
+import com.changakira.daylit.ui.components.EmbeddedPrivacyShareSheet
+import com.changakira.daylit.ui.components.InPlaceOcrCanvasOverlay
+import com.changakira.daylit.ui.components.InPlaceOcrFloatingToolbar
 import com.changakira.daylit.ui.components.LiquidGlass
+import com.changakira.daylit.ui.components.rememberInPlaceOcrSession
 import com.changakira.daylit.ui.components.LiquidGlassBackdrop
 import com.changakira.daylit.ui.components.LiquidGlassButton
 import com.changakira.daylit.ui.components.LiquidGlassButtonVariant
@@ -197,7 +203,10 @@ import com.changakira.daylit.ui.confirm.PhotoDeleteItem
 import com.changakira.daylit.ui.confirm.PhotoMoveItem
 import com.changakira.daylit.ui.theme.ThemeState
 import com.changakira.daylit.util.NotificationHelper
+import com.changakira.daylit.util.OcrPlatformEngine
+import com.changakira.daylit.util.OnThisDayHelper
 import com.changakira.daylit.util.PermissionHelper
+import com.changakira.daylit.util.PrivacyShareHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -272,6 +281,7 @@ fun FloatingWindowContent(
     val preferencesRepository = remember { PreferencesRepository(context) }
     val reviewRepository = remember { ReviewRepository(context) }
     val mediaNoteRepository = remember { MediaNoteRepository(context) }
+    val mediaOcrRepository = remember { MediaOcrRepository(context) }
     val photoReminderRepository = remember { PhotoReminderRepository(context) }
     val scope = rememberCoroutineScope()
 
@@ -297,7 +307,11 @@ fun FloatingWindowContent(
     }
     val activeRemindersByUri by photoReminderRepository.activeRemindersByUriFlow
         .collectAsState(initial = emptyMap())
+    val ocrTextMap by mediaOcrRepository.ocrTextMapFlow
+        .collectAsState(initial = emptyMap())
     var editingNotePhoto by remember { mutableStateOf<PhotoInfo?>(null) }
+    var ocrTargetPhoto by remember { mutableStateOf<PhotoInfo?>(null) }
+    var shareTargetSelection by remember { mutableStateOf<PhotoSelection?>(null) }
     var reminderEditorTarget by remember { mutableStateOf<Pair<PhotoInfo, ReminderWheelOption>?>(null) }
     var sheetVisible by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
@@ -405,7 +419,9 @@ fun FloatingWindowContent(
     DisposableEffect(onRegisterBackHandler) {
         onRegisterBackHandler {
             when {
+                shareTargetSelection != null -> shareTargetSelection = null
                 reminderEditorTarget != null -> reminderEditorTarget = null
+                ocrTargetPhoto != null -> ocrTargetPhoto = null
                 editingNotePhoto != null -> editingNotePhoto = null
                 showMovePicker -> showMovePicker = false
                 else -> closeWithAnimation(onDismiss)
@@ -414,12 +430,12 @@ fun FloatingWindowContent(
         onDispose { }
     }
 
-    DisposableEffect(editingNotePhoto != null || reminderEditorTarget != null) {
-        if (editingNotePhoto != null || reminderEditorTarget != null) {
+    DisposableEffect(editingNotePhoto != null || reminderEditorTarget != null || ocrTargetPhoto != null || shareTargetSelection != null) {
+        if (editingNotePhoto != null || reminderEditorTarget != null || ocrTargetPhoto != null || shareTargetSelection != null) {
             onFocusableChange(true)
         }
         onDispose {
-            if (!showMovePicker && editingNotePhoto == null && reminderEditorTarget == null) {
+            if (!showMovePicker && editingNotePhoto == null && reminderEditorTarget == null && ocrTargetPhoto == null && shareTargetSelection == null) {
                 onFocusableChange(false)
             }
         }
@@ -433,8 +449,13 @@ fun FloatingWindowContent(
                 // 静默预热目标相册缓存，确保点击「移动」瞬间首帧直出完整列表、无动画中途重组卡顿
                 photoRepository.getAllAlbums()
             }
+            val photoInfos = photos.map { it.photoInfo }
             runCatching {
-                mediaNoteRepository.reconcileAgainstPhotos(photos.map { it.photoInfo })
+                mediaNoteRepository.reconcileAgainstPhotos(photoInfos)
+            }
+            runCatching {
+                mediaOcrRepository.reconcileAgainstPhotos(photoInfos)
+                mediaOcrRepository.indexOpportunistically(photoInfos, maxCount = 6)
             }
         }
     }
@@ -513,6 +534,16 @@ fun FloatingWindowContent(
         }
 
         if (chosenMoves.isEmpty() && safeDeleteUris.isEmpty()) {
+            val reviewedCount = snapshotQueue.count { it.action != PhotoAction.DEFER }
+            scope.launch {
+                if (reviewedCount > 0 && preferencesRepository.completionEpilogueEnabled.first()) {
+                    Toast.makeText(
+                        context.applicationContext,
+                        context.getString(R.string.epilogue_toast_kept_or_moved, reviewedCount),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
             SessionStore.finish(context)
             closeWithAnimation(onDismiss)
             return
@@ -520,6 +551,9 @@ fun FloatingWindowContent(
 
         if (PermissionHelper.canDeleteWithoutConfirm(context)) {
             isConfirmProcessing = true
+            val deleteSizeByUri = safeDeletes.associate {
+                it.photoInfo.uri to it.photoInfo.size.coerceAtLeast(0L)
+            }
             scope.launch(Dispatchers.IO) {
                 var movedSuccessCount = 0
                 val moveFailedUris = mutableListOf<String>()
@@ -547,8 +581,10 @@ fun FloatingWindowContent(
                     emptySet()
                 }
                 val deletedGoneCount = deletedGoneUris.size
+                val freedBytes = deletedGoneUris.sumOf { deleteSizeByUri[it] ?: 0L }
                 if (deletedGoneUris.isNotEmpty()) {
                     runCatching { photoReminderRepository.cancelAndDeleteByUris(deletedGoneUris) }
+                    runCatching { mediaOcrRepository.removeForUris(deletedGoneUris) }
                 }
                 val stillThere = if (deletedGoneCount < safeDeleteUris.size) deleteFailed else emptyList()
                 if (stillThere.isNotEmpty()) {
@@ -558,6 +594,9 @@ fun FloatingWindowContent(
                 val handledCount = movedSuccessCount + deletedGoneCount
                 if (handledCount > 0) {
                     val after = preferencesRepository.addHandledPhotos(handledCount)
+                    if (freedBytes > 0L) {
+                        preferencesRepository.addFreedBytes(freedBytes)
+                    }
                     PreferencesRepository.deletedMilestone(after - handledCount, after)?.let { milestone ->
                         NotificationHelper.showDeletedMilestone(context.applicationContext, milestone)
                     }
@@ -565,7 +604,18 @@ fun FloatingWindowContent(
                     SessionPreloader.prepareAsync(context.applicationContext, forceSync = true)
                 }
 
+                val showEpilogue = preferencesRepository.completionEpilogueEnabled.first()
                 val summaryMessage = when {
+                    showEpilogue && freedBytes > 0L ->
+                        context.getString(
+                            R.string.epilogue_toast_with_freed,
+                            PreferencesRepository.formatStorageSize(freedBytes)
+                        )
+                    showEpilogue && movedSuccessCount > 0 && moveFailedUris.isEmpty() ->
+                        context.getString(
+                            R.string.epilogue_toast_moved_put_down,
+                            movedSuccessCount
+                        )
                     movedSuccessCount > 0 && deletedGoneCount > 0 ->
                         context.getString(R.string.confirm_toast_moved_and_deleted, movedSuccessCount, deletedGoneCount)
                     movedSuccessCount > 0 && moveFailedUris.isNotEmpty() ->
@@ -717,10 +767,14 @@ fun FloatingWindowContent(
             val canUseStock = activeMode.includesStockPhotos && albums.isNotEmpty()
             if (canUseStock || priorityUriSet.isNotEmpty() || liveSleepingRecords.isNotEmpty()) {
                 var totalStockCount = 0
+                var allStockInScope: List<PhotoInfo> = emptyList()
+                var reviewedSet: Set<String> = emptySet()
                 val eligibleStock = if (canUseStock) {
                     val uniquePhotos = photoRepository.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
+                    allStockInScope = uniquePhotos
                     totalStockCount = uniquePhotos.size
                     val reviewed = reviewRepository.getReviewedUris()
+                    reviewedSet = reviewed
                     uniquePhotos.filterNot {
                         it.uri in reviewed || it.uri in priorityUriSet || it.uri in liveSleepingUriSet
                     }
@@ -743,6 +797,25 @@ fun FloatingWindowContent(
                     isLoading = false
                     return@LaunchedEffect
                 }
+                val nowMs = System.currentTimeMillis()
+                val todayDateKey = OnThisDayHelper.formatDateKey(nowMs)
+                val onThisDayMatch = if (preferencesRepository.onThisDayEnabled.first() &&
+                    preferencesRepository.lastOnThisDayDate.first() != todayDateKey
+                ) {
+                    val pool = if (allStockInScope.isNotEmpty()) {
+                        allStockInScope
+                    } else {
+                        photoRepository.getAllPhotosFromAlbums(albums).distinctBy { it.uri }
+                    }
+                    OnThisDayHelper.findBestOnThisDayPhoto(
+                        candidates = pool,
+                        excludedUris = priorityUriSet + liveSleepingUriSet,
+                        reviewedUris = reviewedSet,
+                        nowMillis = nowMs
+                    )
+                } else {
+                    null
+                }
                 val planned = SessionPreloader.planRoundSelections(
                     pendingIncUris = pendingIncUris,
                     incPhotos = incPhotos,
@@ -753,7 +826,8 @@ fun FloatingWindowContent(
                     includeStock = canUseStock,
                     sessionCount = sessionCount,
                     unlimitedIncremental = unlimitedInc,
-                    shuffleStock = true
+                    shuffleStock = true,
+                    onThisDayMatch = onThisDayMatch
                 )
                 if (planned.selections.isNotEmpty()) {
                     SessionStore.startRound(context, planned.selections)
@@ -763,6 +837,9 @@ fun FloatingWindowContent(
                     }
                     if (planned.consumedDeferredUris.isNotEmpty()) {
                         preferencesRepository.removeDeferredUris(planned.consumedDeferredUris)
+                    }
+                    if (onThisDayMatch != null && planned.selections.any { it.onThisDayYearsAgo > 0 }) {
+                        preferencesRepository.setLastOnThisDayDate(todayDateKey)
                     }
                     photos = SessionStore.queue
                     currentIndex = 0
@@ -955,7 +1032,7 @@ fun FloatingWindowContent(
                 shape = sheetShape,
                 color = sheetContainerColor,
                 tonalElevation = if (liquidGlassEnabled) 0.dp else 1.dp,
-                shadowElevation = if (liquidGlassEnabled) 16.dp else 12.dp,
+                shadowElevation = 0.dp,
                 border = sheetBorder
             ) {
                 val sheetBackdrop = rememberLiquidGlassBackdrop()
@@ -965,7 +1042,7 @@ fun FloatingWindowContent(
                             .fillMaxSize()
                             .liquidGlassSource(
                                 backdrop = sheetBackdrop,
-                                enabled = showMovePicker || editingNotePhoto != null || reminderEditorTarget != null,
+                                enabled = showMovePicker || editingNotePhoto != null || reminderEditorTarget != null || shareTargetSelection != null,
                                 backgroundColor = sheetContainerColor
                             )
                     ) {
@@ -1124,6 +1201,14 @@ fun FloatingWindowContent(
                                 }
                             } else if (photos.isNotEmpty()) {
                                 val safeIndex = currentIndex.coerceIn(0, photos.size)
+                                LaunchedEffect(safeIndex) {
+                                    if (ocrTargetPhoto != null) {
+                                        val curUri = photos.getOrNull(safeIndex)?.photoInfo?.uri
+                                        if (curUri != ocrTargetPhoto?.uri) {
+                                            ocrTargetPhoto = null
+                                        }
+                                    }
+                                }
                                 // 相比顶部把手（48dp / 450dp/s）适度严格，既稳定防误触又顺手易关
                                 val imageDismissThresholdPx = remember(density) { with(density) { 82.dp.toPx() } }
                                 val imageMinFlickPx = remember(density) { with(density) { 34.dp.toPx() } }
@@ -1135,11 +1220,14 @@ fun FloatingWindowContent(
                                     deleteEffect = deleteEffect,
                                     deferAnimationEnabled = deferAnimationEnabled,
                                     liquidGlassEnabled = liquidGlassEnabled,
-                                    hideTopActions = showMovePicker || editingNotePhoto != null || reminderEditorTarget != null,
+                                    hideTopActions = showMovePicker || editingNotePhoto != null || reminderEditorTarget != null || shareTargetSelection != null,
                                     likedUris = likedUriSet,
                                     lockedUris = lockedPhotoUris,
                                     lockedAlbums = lockedAlbums,
                                     notesMap = notesMap,
+                                    ocrTextMap = ocrTextMap,
+                                    activeOcrPhoto = ocrTargetPhoto,
+                                    mediaOcrRepository = mediaOcrRepository,
                                     activeRemindersByUri = activeRemindersByUri,
                                     deselectedConfirmUris = deselectedConfirmUris,
                                     isConfirmProcessing = isConfirmProcessing,
@@ -1154,6 +1242,17 @@ fun FloatingWindowContent(
                                     onCancelConfirmRound = { cancelConfirmRound() },
                                     onEditNote = { targetPhoto ->
                                         editingNotePhoto = targetPhoto
+                                    },
+                                    onExtractText = { targetPhoto ->
+                                        ocrTargetPhoto = if (ocrTargetPhoto?.uri == targetPhoto.uri) null else targetPhoto
+                                    },
+                                    onExitOcr = {
+                                        ocrTargetPhoto = null
+                                    },
+                                    onUpdatePhotoNote = { targetPhoto, updatedNote ->
+                                        scope.launch {
+                                            mediaNoteRepository.setNote(targetPhoto, updatedNote)
+                                        }
                                     },
                                     onRequestReminder = { targetPhoto, wheelOption ->
                                         reminderEditorTarget = targetPhoto to wheelOption
@@ -1192,26 +1291,22 @@ fun FloatingWindowContent(
                                     },
                                     onSharePhoto = { targetSelection ->
                                         if (!isClosing) {
-                                            val pos = photos.indexOfFirst { it.photoInfo.uri == targetSelection.photoInfo.uri }
-                                                .takeIf { it >= 0 } ?: currentIndex
-                                            SessionStore.setIndex(context, pos)
-                                            closeWithAnimation {
-                                                runCatching {
-                                                    val uri = Uri.parse(targetSelection.photoInfo.uri)
-                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                        type = if (targetSelection.photoInfo.isVideo) "video/*" else "image/*"
-                                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                    }
-                                                    val chooser = Intent.createChooser(
-                                                        shareIntent,
-                                                        context.getString(R.string.gallery_share)
-                                                    ).apply {
-                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    }
-                                                    context.startActivity(chooser)
+                                            if (targetSelection.photoInfo.isVideo) {
+                                                val pos = photos.indexOfFirst { it.photoInfo.uri == targetSelection.photoInfo.uri }
+                                                    .takeIf { it >= 0 } ?: currentIndex
+                                                SessionStore.setIndex(context, pos)
+                                                closeWithAnimation {
+                                                    PrivacyShareHelper.launchShareChooser(
+                                                        context = context,
+                                                        shareUri = Uri.parse(targetSelection.photoInfo.uri),
+                                                        isVideo = true,
+                                                        chooserTitle = context.getString(R.string.gallery_share),
+                                                        newTask = true
+                                                    )
+                                                    onDismiss()
                                                 }
-                                                onDismiss()
+                                            } else {
+                                                shareTargetSelection = targetSelection
                                             }
                                         }
                                     },
@@ -1532,6 +1627,81 @@ fun FloatingWindowContent(
                                                     ),
                                                     Toast.LENGTH_SHORT
                                                 ).show()
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 悬浮窗内嵌隐私脱敏分享面板（支持剥离定位/设备 EXIF 与文字/框选毛玻璃打码）
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = shareTargetSelection != null,
+                        modifier = Modifier.fillMaxSize(),
+                        enter = fadeIn(tween(160)) + slideInVertically(
+                            animationSpec = spring(
+                                dampingRatio = 0.88f,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            initialOffsetY = { it / 6 }
+                        ),
+                        exit = fadeOut(tween(130)) + slideOutVertically(
+                            animationSpec = tween(150, easing = FastOutSlowInEasing),
+                            targetOffsetY = { it / 6 }
+                        )
+                    ) {
+                        val activeShareSel = shareTargetSelection
+                        var isShareEditorExpanded by remember(activeShareSel?.photoInfo?.uri) { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(if (isShareEditorExpanded) Color.Transparent else Color.Black.copy(alpha = 0.34f))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    if (!isShareEditorExpanded) {
+                                        shareTargetSelection = null
+                                    }
+                                }
+                                .padding(
+                                    horizontal = if (isShareEditorExpanded) 0.dp else 16.dp,
+                                    vertical = if (isShareEditorExpanded) 0.dp else 18.dp
+                                ),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            if (activeShareSel != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .then(if (isShareEditorExpanded) Modifier.fillMaxSize() else Modifier)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { /* 拦截卡片内部点击 */ }
+                                ) {
+                                    EmbeddedPrivacyShareSheet(
+                                        photo = activeShareSel.photoInfo,
+                                        preferencesRepository = preferencesRepository,
+                                        onDismiss = { shareTargetSelection = null },
+                                        onExpandedChange = { expanded -> isShareEditorExpanded = expanded },
+                                        onShareReady = { finalShareUri ->
+                                            shareTargetSelection = null
+                                            if (!isClosing) {
+                                                val pos = photos.indexOfFirst {
+                                                    it.photoInfo.uri == activeShareSel.photoInfo.uri
+                                                }.takeIf { it >= 0 } ?: currentIndex
+                                                SessionStore.setIndex(context, pos)
+                                                closeWithAnimation {
+                                                    PrivacyShareHelper.launchShareChooser(
+                                                        context = context,
+                                                        shareUri = finalShareUri,
+                                                        isVideo = false,
+                                                        chooserTitle = context.getString(R.string.gallery_share),
+                                                        newTask = true
+                                                    )
+                                                    onDismiss()
+                                                }
                                             }
                                         }
                                     )
@@ -2287,6 +2457,9 @@ fun PhotoViewerContent(
     lockedUris: Set<String> = emptySet(),
     lockedAlbums: Set<String> = emptySet(),
     notesMap: Map<String, String> = emptyMap(),
+    ocrTextMap: Map<String, String> = emptyMap(),
+    activeOcrPhoto: PhotoInfo? = null,
+    mediaOcrRepository: MediaOcrRepository? = null,
     activeRemindersByUri: Map<String, PhotoReminder> = emptyMap(),
     deselectedConfirmUris: Set<String> = emptySet(),
     isConfirmProcessing: Boolean = false,
@@ -2294,6 +2467,9 @@ fun PhotoViewerContent(
     onExecuteConfirmRound: () -> Unit = {},
     onCancelConfirmRound: () -> Unit = {},
     onEditNote: (PhotoInfo) -> Unit = {},
+    onExtractText: (PhotoInfo) -> Unit = {},
+    onExitOcr: () -> Unit = {},
+    onUpdatePhotoNote: (PhotoInfo, String) -> Unit = { _, _ -> },
     onRequestReminder: (PhotoInfo, ReminderWheelOption) -> Unit = { _, _ -> },
     onToggleLike: (String) -> Unit = {},
     onToggleLock: (PhotoSelection) -> Unit = {},
@@ -2312,6 +2488,10 @@ fun PhotoViewerContent(
 ) {
     val context = LocalContext.current
     val viewerScope = rememberCoroutineScope()
+    // 卡片从底部滑入的前 200ms 防撞保护期：防止用户恰好在弹窗起飞瞬间落指误触底部保留/删除
+    val mountedAtRealtimeMs = remember { SystemClock.elapsedRealtime() }
+    fun isEntryGuardCleared(): Boolean =
+        (SystemClock.elapsedRealtime() - mountedAtRealtimeMs) >= 200L
     val totalCount = photos.size
     val confirmPageIndex = totalCount
     val safePage = currentIndex.coerceIn(0, confirmPageIndex)
@@ -2323,6 +2503,18 @@ fun PhotoViewerContent(
     val albumName = photoSelection.photoInfo.albumName
     val nearbyEnabled = !photoSelection.fromNearby
     val targetDecodeWidthPx = remember { SessionPreloader.photoViewportWidthPx() }
+    val isInPlaceOcrActive = !isConfirmPage &&
+        activeOcrPhoto?.uri == activeUri &&
+        mediaOcrRepository != null
+    val ocrSessionState = if (mediaOcrRepository != null) {
+        rememberInPlaceOcrSession(
+            photo = if (isInPlaceOcrActive) photoSelection.photoInfo else null,
+            active = isInPlaceOcrActive,
+            mediaOcrRepository = mediaOcrRepository
+        )
+    } else {
+        null
+    }
 
     val pendingMoves = remember(photos) {
         photos.mapNotNull { sel ->
@@ -2532,6 +2724,24 @@ fun PhotoViewerContent(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                        if (photoSelection.onThisDayYearsAgo > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (photoSelection.onThisDayExact) R.string.float_on_this_day_exact
+                                        else R.string.float_on_this_day_nearby,
+                                        photoSelection.onThisDayYearsAgo
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                 )
                             }
                         }
@@ -2855,7 +3065,7 @@ fun PhotoViewerContent(
                         enabled = !isConfirmPage,
                         backgroundColor = pagerCanvasBg
                     ),
-                userScrollEnabled = !activePageZoomed && !deferWheelActive && !reminderWheelActive && !isConfirmProcessing,
+                userScrollEnabled = !isInPlaceOcrActive && !activePageZoomed && !deferWheelActive && !reminderWheelActive && !isConfirmProcessing,
                 pageSpacing = 12.dp,
                 beyondViewportPageCount = 1,
                 flingBehavior = pagerFlingBehavior,
@@ -2881,6 +3091,8 @@ fun PhotoViewerContent(
                 }
                 val pageSelection = photos.getOrNull(page) ?: return@HorizontalPager
                 val photoUriString = pageSelection.photoInfo.uri
+                val isPageOcrActive = isInPlaceOcrActive && page == safePhotoIndex && ocrSessionState != null
+                val latestIsPageOcrActive by rememberUpdatedState(isPageOcrActive)
                 val scrollState = rememberScrollState()
                 val scanProgress = remember(photoUriString) { Animatable(0f) }
                 var isScanning by remember(photoUriString) { mutableStateOf(false) }
@@ -2990,8 +3202,8 @@ fun PhotoViewerContent(
                         .pointerInput(photoUriString) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                // 图片处于放大查看状态时不触发长按定位，避免与平移/双指缩放冲突
-                                if (zoomScale.value > 1.02f) return@awaitEachGesture
+                                // 图片处于放大查看或原位 OCR 选字状态时不触发长按定位，避免与平移/选词冲突
+                                if (zoomScale.value > 1.02f || latestIsPageOcrActive) return@awaitEachGesture
                                 val startPos = down.position
                                 val slop = viewConfiguration.touchSlop
                                 var cancelled = false
@@ -3151,6 +3363,7 @@ fun PhotoViewerContent(
                                                     }
                                                 }
                                             } else if (
+                                                !latestIsPageOcrActive &&
                                                 primary != null &&
                                                 !zoomGestureActive &&
                                                 !hadMultiTouch &&
@@ -3254,7 +3467,7 @@ fun PhotoViewerContent(
                                             }
                                         } else {
                                             val pressDur = upTime - downTime
-                                            if (pressDur in 0L..STRICT_DOUBLE_TAP_MAX_PRESS_MS) {
+                                            if (!latestIsPageOcrActive && pressDur in 0L..STRICT_DOUBLE_TAP_MAX_PRESS_MS) {
                                                 lastTapDownMs = downTime
                                                 lastTapUpMs = upTime
                                                 lastTapPos = downPos
@@ -3329,16 +3542,31 @@ fun PhotoViewerContent(
                                     1f
                                 }
                                 if (pageSelection.photoInfo.isVideo && imageUri != null) {
-                                    InlineVideoPlayer(
-                                        uriString = photoUriString,
-                                        isActive = pagerState.currentPage == page && deletingUri == null,
-                                        initialDurationMs = pageSelection.photoInfo.durationMs,
-                                        autoPlay = false,
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(viewportHeightDp)
-                                            .graphicsLayer { alpha = dustMediaAlpha }
-                                    )
+                                    ) {
+                                        InlineVideoPlayer(
+                                            uriString = photoUriString,
+                                            isActive = pagerState.currentPage == page && deletingUri == null && !isPageOcrActive,
+                                            initialDurationMs = pageSelection.photoInfo.durationMs,
+                                            autoPlay = false,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer { alpha = dustMediaAlpha }
+                                        )
+                                        if (isPageOcrActive && ocrSessionState != null) {
+                                            InPlaceOcrCanvasOverlay(
+                                                state = ocrSessionState,
+                                                currentZoomScale = zoomScale.value,
+                                                fitAspectRatio = ocrSessionState.imageAspectRatio.takeIf { it > 0f },
+                                                allowVerticalScrollPassthrough = false,
+                                                onExitOcrMode = onExitOcr,
+                                                modifier = Modifier.matchParentSize()
+                                            )
+                                        }
+                                    }
                                 } else if (imageUri != null) {
                                     val request = remember(imageUri, context, targetDecodeWidthPx) {
                                         ImageRequest.Builder(context)
@@ -3364,15 +3592,27 @@ fun PhotoViewerContent(
                                             null
                                         }
                                     }
-                                    AsyncImage(
-                                        model = request,
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .graphicsLayer { alpha = dustMediaAlpha },
-                                        contentScale = ContentScale.FillWidth,
-                                        colorFilter = photoColorFilter
-                                    )
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        AsyncImage(
+                                            model = request,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .graphicsLayer { alpha = dustMediaAlpha },
+                                            contentScale = ContentScale.FillWidth,
+                                            colorFilter = photoColorFilter
+                                        )
+                                        if (isPageOcrActive && ocrSessionState != null) {
+                                            InPlaceOcrCanvasOverlay(
+                                                state = ocrSessionState,
+                                                currentZoomScale = zoomScale.value,
+                                                fitAspectRatio = null,
+                                                allowVerticalScrollPassthrough = scrollState.maxValue > 0 && !isZoomed,
+                                                onExitOcrMode = onExitOcr,
+                                                modifier = Modifier.matchParentSize()
+                                            )
+                                        }
+                                    }
                                 } else {
                                     Text(
                                         text = stringResource(R.string.float_load_failed),
@@ -3682,8 +3922,8 @@ fun PhotoViewerContent(
             val currentTags = remember(currentNote) { MediaNoteRepository.parseTags(currentNote) }
             val hasCurrentNote = currentTags.isNotEmpty()
 
-            // 左下角实时多标签液态玻璃胶囊组（每个分号分割标签独立成胶囊，轻点即可增改标签；确认页隐藏）
-            if (!isConfirmPage && hasCurrentNote) {
+            // 左下角实时多标签液态玻璃胶囊组（每个分号分割标签独立成胶囊，轻点即可增改标签；确认页或原位识图期间隐藏）
+            if (!isConfirmPage && hasCurrentNote && !isInPlaceOcrActive) {
                 FlowRow(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -3756,7 +3996,28 @@ fun PhotoViewerContent(
             val lockAmberColor = Color(0xFFD99A2B)
             val floatingOrbSize = 38.dp
             androidx.compose.animation.AnimatedVisibility(
-                visible = !isConfirmPage && sideActionsVisible,
+                visible = isInPlaceOcrActive && ocrSessionState != null,
+                enter = fadeIn(tween(150)) + slideInVertically(tween(170)) { it / 2 },
+                exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+            ) {
+                if (ocrSessionState != null) {
+                    InPlaceOcrFloatingToolbar(
+                        state = ocrSessionState,
+                        currentNote = currentNote,
+                        backdrop = photoBackdrop,
+                        onUpdateNote = { updated ->
+                            onUpdatePhotoNote(photoSelection.photoInfo, updated)
+                        },
+                        onExit = onExitOcr
+                    )
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !isConfirmPage && sideActionsVisible && !isInPlaceOcrActive,
                 enter = fadeIn(tween(170)) + scaleIn(tween(180), initialScale = 0.90f),
                 exit = fadeOut(tween(130)) + scaleOut(tween(140), targetScale = 0.90f),
                 modifier = Modifier
@@ -3765,8 +4026,43 @@ fun PhotoViewerContent(
             ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                verticalArrangement = Arrangement.spacedBy(if (OcrPlatformEngine.isSupported) 8.dp else 9.dp)
             ) {
+                // ①-0 离线文字识别（OCR）按钮（仅 full 渠道显示；已有识别文字时微微高亮）
+                if (OcrPlatformEngine.isSupported) {
+                    val hasCurrentOcrText = ocrTextMap.containsKey(currentPhotoUri)
+                    val ocrTint = if (hasCurrentOcrText) {
+                        lerp(glassOrbTint, MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f), 0.44f)
+                    } else {
+                        glassOrbTint
+                    }
+                    LiquidGlassIconOrb(
+                        size = floatingOrbSize,
+                        backdrop = photoBackdrop,
+                        glassEnabled = liquidGlassEnabled,
+                        isDark = viewerIsDark,
+                        tint = ocrTint,
+                        solidFallbackColor = if (hasCurrentOcrText) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f)
+                        } else {
+                            solidOrbBg
+                        },
+                        border = orbRimBorder,
+                        onClick = { onExtractText(photoSelection.photoInfo) }
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ocr_text),
+                            contentDescription = stringResource(R.string.ocr_action_label),
+                            tint = if (hasCurrentOcrText) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
                 // ① 备注按钮（统一 38dp 精准圆径）
                 val noteTint = if (hasCurrentNote) {
                     lerp(glassOrbTint, MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f), 0.48f)
@@ -4330,9 +4626,9 @@ fun PhotoViewerContent(
                         contentColor = keepFg,
                         shape = actionShape,
                         border = keepBorder,
-                        onTap = { onAction(PhotoAction.KEEP) },
+                        onTap = { if (isEntryGuardCleared()) onAction(PhotoAction.KEEP) },
                         onHoldStart = {
-                            if (deletingUri == null && deferringUri == null) {
+                            if (isEntryGuardCleared() && deletingUri == null && deferringUri == null) {
                                 rapidHoldAction = PhotoAction.KEEP
                             }
                         },
@@ -4347,7 +4643,7 @@ fun PhotoViewerContent(
                     )
 
                     LiquidGlassButton(
-                        onClick = { onAction(PhotoAction.MARK_MOVE) },
+                        onClick = { if (isEntryGuardCleared()) onAction(PhotoAction.MARK_MOVE) },
                         variant = if (moveActive) LiquidGlassButtonVariant.PRIMARY else LiquidGlassButtonVariant.SECONDARY,
                         cornerRadius = 12.dp,
                         contentPadding = compactPadding,
@@ -4363,7 +4659,7 @@ fun PhotoViewerContent(
                     }
 
                     LiquidGlassButton(
-                        onClick = { onAction(PhotoAction.VIEW_NEARBY) },
+                        onClick = { if (isEntryGuardCleared()) onAction(PhotoAction.VIEW_NEARBY) },
                         enabled = nearbyEnabled,
                         variant = LiquidGlassButtonVariant.NEUTRAL,
                         cornerRadius = 12.dp,
@@ -4398,9 +4694,9 @@ fun PhotoViewerContent(
                         contentColor = deleteFg,
                         shape = actionShape,
                         border = actionGlassBorder,
-                        onTap = { runDeleteEffectThenAction() },
+                        onTap = { if (isEntryGuardCleared()) runDeleteEffectThenAction() },
                         onHoldStart = {
-                            if (deletingUri == null && deferringUri == null) {
+                            if (isEntryGuardCleared() && deletingUri == null && deferringUri == null) {
                                 rapidHoldAction = PhotoAction.MARK_DELETE
                             }
                         },

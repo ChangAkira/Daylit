@@ -315,7 +315,7 @@ fun ReminderFloatingContent(
                         shape = sheetShape,
                         color = sheetContainerColor,
                         tonalElevation = if (liquidGlassEnabled) 0.dp else 1.dp,
-                        shadowElevation = if (liquidGlassEnabled) 16.dp else 12.dp,
+                        shadowElevation = 0.dp,
                         border = sheetBorder
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {

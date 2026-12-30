@@ -186,6 +186,36 @@ enum class DeferOption(
 }
 
 /**
+ * 亮屏解锁后的「智能操作避让」静置观察档位：
+ * - [COMPACT]：灵敏 · 0.8 秒（800ms）
+ * - [STANDARD]：标准 · 1.2 秒（1200ms，默认）
+ * - [RELAXED]：宽松 · 1.8 秒（1800ms）
+ * - [OFF]：关闭避让（0ms，解锁后立即弹出整理卡片，不挂载触屏哨兵，兼作极端定制系统的兼容兜底）
+ */
+enum class SmartAvoidanceTier(
+    val id: String,
+    val timeoutMs: Long
+) {
+    COMPACT("compact", 800L),
+    STANDARD("standard", 1200L),
+    RELAXED("relaxed", 1800L),
+    OFF("off", 0L);
+
+    val isEnabled: Boolean
+        get() = timeoutMs > 0L
+
+    companion object {
+        val ordered: List<SmartAvoidanceTier> = listOf(COMPACT, STANDARD, RELAXED, OFF)
+        val default: SmartAvoidanceTier = STANDARD
+
+        fun fromId(id: String?): SmartAvoidanceTier {
+            if (id.isNullOrBlank()) return default
+            return ordered.firstOrNull { it.id == id } ?: default
+        }
+    }
+}
+
+/**
  * 被延迟处理的照片记录。
  * - 按轮数延迟：[dueAtRound] 非空，当新整理轮次号 >= dueAtRound 时重新加入整理队列；
  * - 按天数延迟：[dueAtMillis] 非空，当当前时间戳 >= dueAtMillis 时重新加入整理队列。
@@ -232,6 +262,7 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_ALBUM_COVER_OVERRIDES = stringPreferencesKey("album_cover_overrides")
         private val KEY_ALBUM_SORT_ORDER = stringPreferencesKey("album_sort_order")
         private val KEY_CUSTOM_ALBUM_ORDER = stringPreferencesKey("custom_album_order")
+        private val KEY_PINNED_ALBUM_KEYS = stringPreferencesKey("pinned_album_keys")
         private val KEY_CREATED_ALBUMS = stringPreferencesKey("created_album_paths")
         private val KEY_INCREMENTAL_ENABLED = booleanPreferencesKey("incremental_enabled")
         private val KEY_INCREMENTAL_SCOPE = stringPreferencesKey("incremental_scope")
@@ -249,6 +280,16 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_LOCKED_ALBUMS = stringSetPreferencesKey("locked_albums")
         private val KEY_LIGHT_DUST_BEST_SCORE = intPreferencesKey("light_dust_best_score")
         private val KEY_AUTOSTART_REMINDER_DISMISSED = booleanPreferencesKey("autostart_reminder_dismissed")
+        private val KEY_OCR_CHARGING_AUTO_ENABLED = booleanPreferencesKey("ocr_charging_auto_enabled")
+        private val KEY_OCR_SELECTED_ALBUMS = stringSetPreferencesKey("ocr_selected_albums")
+        private val KEY_PRIVACY_SHARE_STRIP_EXIF = booleanPreferencesKey("privacy_share_strip_exif")
+        private val KEY_ON_THIS_DAY_ENABLED = booleanPreferencesKey("on_this_day_enabled")
+        private val KEY_LAST_ON_THIS_DAY_DATE = stringPreferencesKey("last_on_this_day_date")
+        private val KEY_TOTAL_FREED_BYTES = longPreferencesKey("total_freed_bytes")
+        private val KEY_HAS_PRE_V37_SORT_HISTORY = booleanPreferencesKey("has_pre_v37_sort_history")
+        private val KEY_COMPLETION_EPILOGUE_ENABLED = booleanPreferencesKey("completion_epilogue_enabled")
+        private val KEY_SCREEN_ON_POPUP_ENABLED = booleanPreferencesKey("screen_on_popup_enabled")
+        private val KEY_SMART_AVOIDANCE_TIER = stringPreferencesKey("smart_avoidance_tier")
 
         fun isItemLocked(
             uri: String,
@@ -266,6 +307,24 @@ class PreferencesRepository(private val context: Context) {
         val DEFAULT_DELETE_EFFECT = DeleteEffect.default
         const val DEFAULT_DEFER_ANIMATION_ENABLED = true
         const val DEFAULT_UNLIMITED_INCREMENTAL = true
+        const val DEFAULT_ON_THIS_DAY_ENABLED = true
+        const val DEFAULT_COMPLETION_EPILOGUE_ENABLED = true
+        const val DEFAULT_PRIVACY_SHARE_STRIP_EXIF = true
+        const val DEFAULT_SCREEN_ON_POPUP_ENABLED = true
+        val DEFAULT_SMART_AVOIDANCE_TIER = SmartAvoidanceTier.default
+
+        fun formatStorageSize(bytes: Long): String {
+            val safe = bytes.coerceAtLeast(0L)
+            return when {
+                safe >= 1024L * 1024L * 1024L ->
+                    String.format(java.util.Locale.US, "%.2f GB", safe / (1024.0 * 1024.0 * 1024.0))
+                safe >= 1024L * 1024L ->
+                    String.format(java.util.Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
+                safe >= 1024L ->
+                    String.format(java.util.Locale.US, "%d KB", (safe / 1024L).coerceAtLeast(1L))
+                else -> "${safe} B"
+            }
+        }
         const val DEFAULT_CUSTOM_BG_BLUR_DP = 10f
         const val DEFAULT_CUSTOM_BG_MASK_ALPHA = 0.42f
         val DEFAULT_CUSTOM_BG_MASK_STYLE = CustomBgMaskStyle.PALE_WHITE
@@ -817,6 +876,50 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    val pinnedAlbumKeys: Flow<List<String>> = context.dataStore.data.map { preferences ->
+        val raw = preferences[KEY_PINNED_ALBUM_KEYS].orEmpty()
+        if (raw.isBlank()) emptyList()
+        else raw.split(LINE_DELIMITER).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }.distinctUntilChanged()
+
+    suspend fun toggleAlbumPin(stableKey: String): Boolean {
+        val clean = stableKey.trim()
+        if (clean.isEmpty() || clean == PhotoRepository.LIKE_ALBUM_STABLE_KEY) return false
+        var nowPinned = false
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_PINNED_ALBUM_KEYS].orEmpty()
+                .split(LINE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            val updated = if (clean in current) {
+                nowPinned = false
+                current.filterNot { it == clean }
+            } else {
+                nowPinned = true
+                listOf(clean) + current
+            }
+            preferences[KEY_PINNED_ALBUM_KEYS] = updated.joinToString(LINE_DELIMITER)
+        }
+        return nowPinned
+    }
+
+    suspend fun removePinnedAlbumKey(stableKey: String) {
+        val clean = stableKey.trim()
+        if (clean.isEmpty()) return
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_PINNED_ALBUM_KEYS].orEmpty()
+                .split(LINE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (clean in current) {
+                preferences[KEY_PINNED_ALBUM_KEYS] = current
+                    .filterNot { it == clean }
+                    .joinToString(LINE_DELIMITER)
+            }
+        }
+    }
+
     suspend fun migrateAlbumPreferencesOnRename(
         oldName: String,
         newName: String,
@@ -847,6 +950,14 @@ class PreferencesRepository(private val context: Context) {
                     val migrated = customOrder.map { if (it == oldKey) newKey else it }.distinct()
                     preferences[KEY_CUSTOM_ALBUM_ORDER] = migrated.joinToString(LINE_DELIMITER)
                 }
+                val pinnedKeys = preferences[KEY_PINNED_ALBUM_KEYS].orEmpty()
+                    .split(LINE_DELIMITER)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (oldKey in pinnedKeys) {
+                    val migratedPins = pinnedKeys.map { if (it == oldKey) newKey else it }.distinct()
+                    preferences[KEY_PINNED_ALBUM_KEYS] = migratedPins.joinToString(LINE_DELIMITER)
+                }
             }
             val incAlbums = preferences[KEY_INCREMENTAL_ALBUMS] ?: emptySet()
             if (oldName in incAlbums) {
@@ -869,7 +980,9 @@ class PreferencesRepository(private val context: Context) {
      */
     suspend fun copyAlbumPreferencesOnPartialRename(
         oldName: String,
-        newName: String
+        newName: String,
+        oldKey: String = "",
+        newKey: String = ""
     ) {
         if (oldName.isBlank() || newName.isBlank() || oldName == newName) return
         context.dataStore.edit { preferences ->
@@ -892,6 +1005,15 @@ class PreferencesRepository(private val context: Context) {
             val locked = preferences[KEY_LOCKED_ALBUMS] ?: emptySet()
             if (oldName in locked) {
                 preferences[KEY_LOCKED_ALBUMS] = locked + newName
+            }
+            if (oldKey.isNotBlank() && newKey.isNotBlank() && oldKey != newKey) {
+                val pinned = preferences[KEY_PINNED_ALBUM_KEYS].orEmpty()
+                    .split(LINE_DELIMITER)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (oldKey in pinned && newKey !in pinned) {
+                    preferences[KEY_PINNED_ALBUM_KEYS] = (pinned + newKey).distinct().joinToString(LINE_DELIMITER)
+                }
             }
         }
     }
@@ -1282,6 +1404,235 @@ class PreferencesRepository(private val context: Context) {
             val prev = preferences[KEY_LIGHT_DUST_BEST_SCORE] ?: 0
             if (score > prev) {
                 preferences[KEY_LIGHT_DUST_BEST_SCORE] = score
+            }
+        }
+    }
+
+    val ocrChargingAutoEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_OCR_CHARGING_AUTO_ENABLED] ?: false
+    }.distinctUntilChanged()
+
+    suspend fun setOcrChargingAutoEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_OCR_CHARGING_AUTO_ENABLED] = enabled
+        }
+    }
+
+    val ocrSelectedAlbums: Flow<Set<String>> = context.dataStore.data.map { preferences ->
+        preferences[KEY_OCR_SELECTED_ALBUMS] ?: emptySet()
+    }.distinctUntilChanged()
+
+    suspend fun setOcrSelectedAlbums(albums: Set<String>) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_OCR_SELECTED_ALBUMS] = albums
+        }
+    }
+
+    val privacyShareStripExif: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_PRIVACY_SHARE_STRIP_EXIF] ?: DEFAULT_PRIVACY_SHARE_STRIP_EXIF
+    }.distinctUntilChanged()
+
+    suspend fun setPrivacyShareStripExif(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_PRIVACY_SHARE_STRIP_EXIF] = enabled
+        }
+    }
+
+    val onThisDayEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_ON_THIS_DAY_ENABLED] ?: DEFAULT_ON_THIS_DAY_ENABLED
+    }.distinctUntilChanged()
+
+    suspend fun setOnThisDayEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_ON_THIS_DAY_ENABLED] = enabled
+        }
+    }
+
+    val lastOnThisDayDate: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[KEY_LAST_ON_THIS_DAY_DATE].orEmpty()
+    }.distinctUntilChanged()
+
+    suspend fun setLastOnThisDayDate(dateKey: String) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_LAST_ON_THIS_DAY_DATE] = dateKey.trim()
+        }
+    }
+
+    val totalFreedBytes: Flow<Long> = context.dataStore.data.map { preferences ->
+        preferences[KEY_TOTAL_FREED_BYTES] ?: 0L
+    }.distinctUntilChanged()
+
+    val hasPreV37SortHistory: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_HAS_PRE_V37_SORT_HISTORY] ?: false
+    }.distinctUntilChanged()
+
+    suspend fun ensurePreV37HistoryFlagInitialized(isUpgradedInstall: Boolean) {
+        context.dataStore.edit { preferences ->
+            if (preferences[KEY_HAS_PRE_V37_SORT_HISTORY] == null) {
+                val handled = preferences[KEY_TOTAL_DELETED] ?: 0
+                val freed = preferences[KEY_TOTAL_FREED_BYTES] ?: 0L
+                val lastSeenVer = preferences[KEY_LAST_SEEN_CHANGELOG_VERSION].orEmpty()
+                val sawOlderVer = lastSeenVer.isNotBlank() && lastSeenVer != "3.7"
+                val hasLegacy = handled > 0 && (isUpgradedInstall || sawOlderVer || freed == 0L)
+                preferences[KEY_HAS_PRE_V37_SORT_HISTORY] = hasLegacy
+            }
+        }
+    }
+
+    suspend fun addFreedBytes(bytes: Long): Long {
+        if (bytes <= 0L) return totalFreedBytes.first()
+        var after = bytes
+        context.dataStore.edit { preferences ->
+            after = (preferences[KEY_TOTAL_FREED_BYTES] ?: 0L) + bytes
+            preferences[KEY_TOTAL_FREED_BYTES] = after
+        }
+        return after
+    }
+
+    val completionEpilogueEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_COMPLETION_EPILOGUE_ENABLED] ?: DEFAULT_COMPLETION_EPILOGUE_ENABLED
+    }.distinctUntilChanged()
+
+    suspend fun setCompletionEpilogueEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_COMPLETION_EPILOGUE_ENABLED] = enabled
+        }
+    }
+
+    val screenOnPopupEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_SCREEN_ON_POPUP_ENABLED] ?: DEFAULT_SCREEN_ON_POPUP_ENABLED
+    }.distinctUntilChanged()
+
+    suspend fun setScreenOnPopupEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_SCREEN_ON_POPUP_ENABLED] = enabled
+        }
+    }
+
+    val smartAvoidanceTier: Flow<SmartAvoidanceTier> = context.dataStore.data.map { preferences ->
+        SmartAvoidanceTier.fromId(preferences[KEY_SMART_AVOIDANCE_TIER])
+    }.distinctUntilChanged()
+
+    suspend fun setSmartAvoidanceTier(tier: SmartAvoidanceTier) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_SMART_AVOIDANCE_TIER] = tier.id
+        }
+    }
+
+    /**
+     * 供「本地单文件换机备份」导入恢复时一次性合并/写回核心偏好、已重绑的喜欢顺序、上锁集合与相册封面。
+     */
+    suspend fun restoreFromBackupSnapshot(
+        photosPerSessionVal: Int?,
+        nearbyPhotosCountVal: Int?,
+        sortingModeVal: SortingMode?,
+        incrementalOnlyScopeVal: IncrementalScope?,
+        unlimitedIncrementalVal: Boolean?,
+        enabledAlbumsVal: Set<String>?,
+        incrementalAlbumsVal: Set<String>?,
+        flaggedAlbumsVal: Set<String>?,
+        incrementalFlaggedAlbumsVal: Set<String>?,
+        dndEnabledVal: Boolean?,
+        dndStartVal: Int?,
+        dndEndVal: Int?,
+        themePaletteVal: String?,
+        liquidGlassVal: Boolean?,
+        deleteEffectVal: DeleteEffect?,
+        deferAnimVal: Boolean?,
+        albumSortOrderVal: AlbumSortOrder?,
+        customAlbumOrderVal: List<String>?,
+        pinnedAlbumKeysVal: List<String>? = null,
+        createdAlbumsVal: List<String>?,
+        ocrChargingAutoVal: Boolean?,
+        ocrSelectedAlbumsVal: Set<String>?,
+        privacyShareStripExifVal: Boolean?,
+        onThisDayEnabledVal: Boolean?,
+        completionEpilogueEnabledVal: Boolean?,
+        screenOnPopupEnabledVal: Boolean? = null,
+        smartAvoidanceTierVal: SmartAvoidanceTier? = null,
+        totalDeletedVal: Int?,
+        totalFreedBytesVal: Long?,
+        reboundLikedUris: List<String>,
+        reboundLockedUris: Set<String>,
+        restoredLockedAlbums: Set<String>,
+        reboundCoverOverrides: Map<String, String>
+    ) {
+        context.dataStore.edit { preferences ->
+            photosPerSessionVal?.let { preferences[KEY_PHOTOS_PER_SESSION] = it.coerceIn(1, 50) }
+            nearbyPhotosCountVal?.let { preferences[KEY_NEARBY_PHOTOS_COUNT] = it.coerceIn(1, 50) }
+            sortingModeVal?.let { mode ->
+                preferences[KEY_SORTING_MODE] = mode.id
+                preferences[KEY_INCREMENTAL_ENABLED] = mode.isIncrementalEnabled
+            }
+            incrementalOnlyScopeVal?.let { preferences[KEY_INCREMENTAL_ONLY_SCOPE] = it.id }
+            unlimitedIncrementalVal?.let { preferences[KEY_UNLIMITED_INCREMENTAL] = it }
+            enabledAlbumsVal?.let { preferences[KEY_ENABLED_ALBUMS] = it }
+            incrementalAlbumsVal?.let { preferences[KEY_INCREMENTAL_ALBUMS] = it }
+            flaggedAlbumsVal?.let { preferences[KEY_FLAGGED_ALBUMS] = it }
+            incrementalFlaggedAlbumsVal?.let { preferences[KEY_INCREMENTAL_FLAGGED_ALBUMS] = it }
+            dndEnabledVal?.let { preferences[KEY_DND_ENABLED] = it }
+            dndStartVal?.let { preferences[KEY_DND_START] = it.coerceIn(0, 1439) }
+            dndEndVal?.let { preferences[KEY_DND_END] = it.coerceIn(0, 1439) }
+            themePaletteVal?.takeIf { it.isNotBlank() }?.let { preferences[KEY_THEME_PALETTE] = it }
+            liquidGlassVal?.let { preferences[KEY_LIQUID_GLASS_ENABLED] = it }
+            deleteEffectVal?.let { preferences[KEY_DELETE_EFFECT] = it.id }
+            deferAnimVal?.let { preferences[KEY_DEFER_ANIMATION_ENABLED] = it }
+            albumSortOrderVal?.let { preferences[KEY_ALBUM_SORT_ORDER] = it.id }
+            customAlbumOrderVal?.let { list ->
+                preferences[KEY_CUSTOM_ALBUM_ORDER] = list.map { it.trim() }.filter { it.isNotEmpty() }
+                    .distinct()
+                    .joinToString(LINE_DELIMITER)
+            }
+            pinnedAlbumKeysVal?.let { list ->
+                val existing = preferences[KEY_PINNED_ALBUM_KEYS].orEmpty()
+                    .split(LINE_DELIMITER)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                val merged = (list.map { it.trim() }.filter { it.isNotEmpty() } + existing).distinct()
+                preferences[KEY_PINNED_ALBUM_KEYS] = merged.joinToString(LINE_DELIMITER)
+            }
+            createdAlbumsVal?.let { list ->
+                val existing = preferences[KEY_CREATED_ALBUMS].orEmpty()
+                    .split(LINE_DELIMITER)
+                    .filter { it.isNotBlank() }
+                val merged = normalizeCreatedAlbumPaths(list + existing)
+                preferences[KEY_CREATED_ALBUMS] = merged.joinToString(LINE_DELIMITER)
+            }
+            ocrChargingAutoVal?.let { preferences[KEY_OCR_CHARGING_AUTO_ENABLED] = it }
+            ocrSelectedAlbumsVal?.let { preferences[KEY_OCR_SELECTED_ALBUMS] = it }
+            privacyShareStripExifVal?.let { preferences[KEY_PRIVACY_SHARE_STRIP_EXIF] = it }
+            onThisDayEnabledVal?.let { preferences[KEY_ON_THIS_DAY_ENABLED] = it }
+            completionEpilogueEnabledVal?.let { preferences[KEY_COMPLETION_EPILOGUE_ENABLED] = it }
+            screenOnPopupEnabledVal?.let { preferences[KEY_SCREEN_ON_POPUP_ENABLED] = it }
+            smartAvoidanceTierVal?.let { preferences[KEY_SMART_AVOIDANCE_TIER] = it.id }
+
+            if (totalDeletedVal != null && totalDeletedVal > (preferences[KEY_TOTAL_DELETED] ?: 0)) {
+                preferences[KEY_TOTAL_DELETED] = totalDeletedVal
+            }
+            if (totalFreedBytesVal != null && totalFreedBytesVal > (preferences[KEY_TOTAL_FREED_BYTES] ?: 0L)) {
+                preferences[KEY_TOTAL_FREED_BYTES] = totalFreedBytesVal
+            }
+
+            if (reboundLikedUris.isNotEmpty()) {
+                val curLiked = preferences[KEY_LIKED_PHOTOS].orEmpty()
+                    .split(LINE_DELIMITER)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                val mergedLiked = (reboundLikedUris + curLiked).distinct()
+                preferences[KEY_LIKED_PHOTOS] = mergedLiked.joinToString(LINE_DELIMITER)
+            }
+            if (reboundLockedUris.isNotEmpty()) {
+                val curLocked = preferences[KEY_LOCKED_PHOTO_URIS] ?: emptySet()
+                preferences[KEY_LOCKED_PHOTO_URIS] = curLocked + reboundLockedUris
+            }
+            if (restoredLockedAlbums.isNotEmpty()) {
+                val curAlbLocks = preferences[KEY_LOCKED_ALBUMS] ?: emptySet()
+                preferences[KEY_LOCKED_ALBUMS] = curAlbLocks + restoredLockedAlbums
+            }
+            if (reboundCoverOverrides.isNotEmpty()) {
+                val curCovers = parseCoverOverrides(preferences[KEY_ALBUM_COVER_OVERRIDES]).toMutableMap()
+                curCovers.putAll(reboundCoverOverrides)
+                preferences[KEY_ALBUM_COVER_OVERRIDES] = encodeCoverOverrides(curCovers)
             }
         }
     }

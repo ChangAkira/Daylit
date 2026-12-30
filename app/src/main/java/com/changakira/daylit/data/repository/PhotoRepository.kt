@@ -41,6 +41,7 @@ import java.io.FileOutputStream
 class PhotoRepository(private val context: Context) {
     private val database = AppDatabase.getDatabase(context)
     private val mediaNoteRepository = MediaNoteRepository(context)
+    private val mediaOcrRepository by lazy { MediaOcrRepository(context.applicationContext) }
     private val preferencesRepository by lazy { PreferencesRepository(context.applicationContext) }
     private val reviewRepository by lazy { ReviewRepository(context.applicationContext) }
     private val photoReminderRepository by lazy { PhotoReminderRepository(context.applicationContext) }
@@ -270,40 +271,58 @@ class PhotoRepository(private val context: Context) {
         }
 
         /**
-         * 对全部相册页列表排序：特殊「喜欢」相册永远置于最顶端，不参与任何用户排序或自定义顺序。
+         * 对全部相册页列表排序：
+         * - 第 1 层：特殊「喜欢」相册永远置于最顶端，不参与任何用户排序或自定义顺序；
+         * - 第 2 层：用户已置顶相册（[pinnedKeys]）在任意排序方式下均紧随「喜欢」相册之后置顶展示；
+         * - 第 3 层：其余未置顶相册按当前排序方式排列。
          */
         fun sortGalleryAlbums(
             albums: List<GalleryAlbumSummary>,
             sortOrder: AlbumSortOrder,
-            customOrderKeys: List<String> = emptyList()
+            customOrderKeys: List<String> = emptyList(),
+            pinnedKeys: List<String> = emptyList()
         ): List<GalleryAlbumSummary> {
             val (likeAlbums, normalAlbums) = albums.partition { it.bucketId == LIKE_ALBUM_BUCKET_ID }
-            val sortedNormal = when (sortOrder) {
-                AlbumSortOrder.RECENT_DESC -> normalAlbums.sortedWith(
-                    compareByDescending<GalleryAlbumSummary> { it.latestDateAdded }
-                        .thenByDescending { it.photoCount }
-                        .thenBy { it.name.lowercase() }
-                )
-                AlbumSortOrder.COUNT_DESC, AlbumSortOrder.BY_TAG -> normalAlbums.sortedWith(
-                    compareByDescending<GalleryAlbumSummary> { it.photoCount }
-                        .thenByDescending { it.latestDateAdded }
-                        .thenBy { it.name.lowercase() }
-                )
-                AlbumSortOrder.NAME_ASC -> normalAlbums.sortedWith(
-                    compareBy<GalleryAlbumSummary> { it.name.lowercase() }
-                        .thenByDescending { it.photoCount }
-                )
-                AlbumSortOrder.CUSTOM -> {
-                    val rankMap = customOrderKeys.withIndex().associate { (idx, k) -> k to idx }
-                    normalAlbums.sortedWith(
+            val pinnedSet = pinnedKeys.asSequence().map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
+            val pinnedRankMap = pinnedKeys.withIndex().associate { (idx, k) -> k.trim() to idx }
+            val rankMap = customOrderKeys.withIndex().associate { (idx, k) -> k to idx }
+
+            fun sortGroup(group: List<GalleryAlbumSummary>, isPinnedGroup: Boolean): List<GalleryAlbumSummary> {
+                if (group.size <= 1) return group
+                return when (sortOrder) {
+                    AlbumSortOrder.RECENT_DESC -> group.sortedWith(
+                        compareByDescending<GalleryAlbumSummary> { it.latestDateAdded }
+                            .thenByDescending { it.photoCount }
+                            .thenBy { it.name.lowercase() }
+                    )
+                    AlbumSortOrder.COUNT_DESC, AlbumSortOrder.BY_TAG -> group.sortedWith(
+                        compareByDescending<GalleryAlbumSummary> { it.photoCount }
+                            .thenByDescending { it.latestDateAdded }
+                            .thenBy { it.name.lowercase() }
+                    )
+                    AlbumSortOrder.NAME_ASC -> group.sortedWith(
+                        compareBy<GalleryAlbumSummary> { it.name.lowercase() }
+                            .thenByDescending { it.photoCount }
+                    )
+                    AlbumSortOrder.CUSTOM -> group.sortedWith(
                         compareBy<GalleryAlbumSummary> {
-                            rankMap[galleryAlbumStableKey(it.bucketId, it.relativePath, it.name)] ?: Int.MAX_VALUE
+                            val key = galleryAlbumStableKey(it.bucketId, it.relativePath, it.name)
+                            rankMap[key] ?: if (isPinnedGroup) (pinnedRankMap[key] ?: Int.MAX_VALUE) else Int.MAX_VALUE
                         }.thenByDescending { it.latestDateAdded }
                             .thenBy { it.name.lowercase() }
                     )
                 }
             }
-            return likeAlbums + sortedNormal
+
+            if (pinnedSet.isEmpty()) {
+                return likeAlbums + sortGroup(normalAlbums, isPinnedGroup = false)
+            }
+            val (pinnedAlbums, unpinnedAlbums) = normalAlbums.partition {
+                galleryAlbumStableKey(it.bucketId, it.relativePath, it.name) in pinnedSet
+            }
+            return likeAlbums +
+                sortGroup(pinnedAlbums, isPinnedGroup = true) +
+                sortGroup(unpinnedAlbums, isPinnedGroup = false)
         }
 
         fun buildNewAlbumRelativePath(albumName: String): String {
@@ -1579,6 +1598,7 @@ class PhotoRepository(private val context: Context) {
     ) {
         if (oldUri == newUri || !newUri.startsWith("content://")) return
         runCatching { mediaNoteRepository.migrateUriOnMove(oldUri, newUri) }
+        runCatching { mediaOcrRepository.migrateUriOnMove(oldUri, newUri) }
         runCatching { preferencesRepository.migratePhotoUri(oldUri, newUri) }
         runCatching { reviewRepository.migrateUri(oldUri, newUri) }
         runCatching { photoReminderRepository.migrateUriOnMove(oldUri, newUri, newAlbumName) }
@@ -1967,6 +1987,7 @@ class PhotoRepository(private val context: Context) {
                         com.changakira.daylit.data.model.DeletedPhotoRecord(uri = uri)
                     )
                     runCatching { mediaNoteRepository.removeNotesForUris(listOf(uri)) }
+                    runCatching { mediaOcrRepository.removeForUris(listOf(uri)) }
                     return@withContext true
                 }
             } catch (e: SecurityException) {
@@ -1989,6 +2010,7 @@ class PhotoRepository(private val context: Context) {
                             com.changakira.daylit.data.model.DeletedPhotoRecord(uri = uri)
                         )
                         runCatching { mediaNoteRepository.removeNotesForUris(listOf(uri)) }
+                        runCatching { mediaOcrRepository.removeForUris(listOf(uri)) }
                         return@withContext true
                     } else {
                         val selection = "${MediaStore.Images.Media._ID} = ?"
@@ -2003,6 +2025,7 @@ class PhotoRepository(private val context: Context) {
                                 com.changakira.daylit.data.model.DeletedPhotoRecord(uri = uri)
                             )
                             runCatching { mediaNoteRepository.removeNotesForUris(listOf(uri)) }
+                            runCatching { mediaOcrRepository.removeForUris(listOf(uri)) }
                             return@withContext true
                         }
                     }
@@ -2037,6 +2060,7 @@ class PhotoRepository(private val context: Context) {
                             com.changakira.daylit.data.model.DeletedPhotoRecord(uri = uri)
                         )
                         runCatching { mediaNoteRepository.removeNotesForUris(listOf(uri)) }
+                        runCatching { mediaOcrRepository.removeForUris(listOf(uri)) }
                         return@withContext true
                     }
                 }

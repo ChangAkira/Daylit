@@ -44,6 +44,8 @@ class FloatingWindowManager(private val context: Context) {
     private var layoutParams: WindowManager.LayoutParams? = null
     private var backAction: (() -> Unit)? = null
 
+    fun isShowing(): Boolean = rootContainer != null
+
     fun show() {
         showInternal(reminderId = null)
     }
@@ -346,6 +348,8 @@ object FloatingWindowController {
         val appCtx = context.applicationContext
         return manager ?: FloatingWindowManager(appCtx).also { manager = it }
     }
+
+    fun isShowing(): Boolean = manager?.isShowing() == true
 
     fun show(context: Context) {
         ensureManager(context).show()
